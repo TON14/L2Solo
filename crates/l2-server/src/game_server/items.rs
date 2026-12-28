@@ -1113,30 +1113,40 @@ impl GameRuntime {
                 .hot_world
                 .get_entity(player_id)
                 .is_some_and(|snap| (snap.flags & FLAG_ALIVE) != 0);
-            if !alive {
+            if !alive
+                || !super::skills::can_apply_skill_summon_npc(
+                    &self.world_data,
+                    state,
+                    player_id,
+                    skill_id,
+                )
+            {
                 queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
                 return;
             }
-            let spawned = super::skills::apply_skill_summon_npc(
+            let after_items = if item_skill.consume {
+                let consumed = self.store.lock().ok().and_then(|mut st| {
+                    st.consume_item(char_id, item_obj_id, 1, true).ok()?;
+                    st.character_by_id(char_id).map(|ch| ch.items)
+                });
+                let Some(items) = consumed else {
+                    queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                    return;
+                };
+                Some(items)
+            } else {
+                None
+            };
+            let _ = super::skills::apply_skill_summon_npc(
                 &self.world_data,
                 state,
                 player_id,
                 skill_id,
                 outbound,
             );
-            if spawned.is_empty() {
-                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
-                return;
-            }
-            if item_skill.consume {
-                let after_items = self.store.lock().ok().and_then(|mut st| {
-                    st.consume_item(char_id, item_obj_id, 1, true).ok()?;
-                    st.character_by_id(char_id).map(|ch| ch.items)
-                });
-                if let Some(items) = after_items {
-                    let list_pkt = build_items_list_sorted_packet(false, &items);
-                    queue_send(&mut state.sessions, conn_id, &list_pkt, outbound);
-                }
+            if let Some(items) = after_items {
+                let list_pkt = build_items_list_sorted_packet(false, &items);
+                queue_send(&mut state.sessions, conn_id, &list_pkt, outbound);
             }
             return;
         }

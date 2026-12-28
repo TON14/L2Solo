@@ -2278,9 +2278,7 @@ impl WorldStore {
     }
 
     /// Atomically verifies sequential skill level progression, debits `sp_cost`,
-    /// optionally consumes 1 unequipped non-pet spellbook across stacks, and upserts
-    /// `skill` inside a single `IMMEDIATE` transaction.
-    /// Rolls back completely on bad level, insufficient SP, missing spellbook, or any SQLite error.
+    /// optionally consumes `book_item_id` (count 1) across stacks, and upserts `skill`.
     #[must_use = "check the returned acquire result; discarding it risks silent SP/book desync"]
     pub fn acquire_skill_atomic(
         &mut self,
@@ -2289,7 +2287,27 @@ impl WorldStore {
         book_item_id: Option<u32>,
         skill: &NewSkillSpec,
     ) -> Result<AcquireSkillOutcome, AcquireSkillError> {
-        if skill.level < 1 || sp_cost < 0 {
+        self.acquire_skill_atomic_with_count(
+            character_id,
+            sp_cost,
+            book_item_id.map(|bid| (bid, 1)),
+            skill,
+        )
+    }
+
+    /// Atomically verifies sequential skill level progression, debits `sp_cost`,
+    /// optionally consumes `count` unequipped non-pet copies of `item_id` across
+    /// stacks, and upserts `skill` inside a single `IMMEDIATE` transaction.
+    /// Rolls back completely on bad level, insufficient SP, missing items, or any SQLite error.
+    #[must_use = "check the returned acquire result; discarding it risks silent SP/book desync"]
+    pub fn acquire_skill_atomic_with_count(
+        &mut self,
+        character_id: i64,
+        sp_cost: i64,
+        book_item: Option<(u32, i64)>,
+        skill: &NewSkillSpec,
+    ) -> Result<AcquireSkillOutcome, AcquireSkillError> {
+        if skill.level < 1 || sp_cost < 0 || book_item.is_some_and(|(_, cnt)| cnt < 1) {
             return Err(AcquireSkillError::InvalidInput("invalid_skill_level_or_sp_cost"));
         }
         let t0 = self.sqlite_write_start();
@@ -2325,8 +2343,8 @@ impl WorldStore {
             return Err(AcquireSkillError::InsufficientSp);
         }
         let mut consumed_book = false;
-        if let Some(bid) = book_item_id {
-            if let Err(err) = tx_consume_item_across_stacks(&tx, character_id, bid, 1) {
+        if let Some((bid, count)) = book_item {
+            if let Err(err) = tx_consume_item_across_stacks(&tx, character_id, bid, count) {
                 return if err.kind() == io::ErrorKind::InvalidInput {
                     Err(AcquireSkillError::MissingItem)
                 } else {

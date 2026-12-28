@@ -834,6 +834,12 @@ pub(super) fn award_skills_for_class_and_level(
         ) else {
             continue;
         };
+        // Never grant item-gated multi-level skills (e.g. Expand Dwarven Craft 1368) for free.
+        if l2_skills_core::lifecycle::skill_learn_item_override(entry.self_id, requested.level)
+            .is_some()
+        {
+            continue;
+        }
         let Some(def) = world_data.skill_def(entry.self_id) else {
             continue;
         };

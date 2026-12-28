@@ -313,10 +313,122 @@ fn c4_skill_tree_base_classes_include_expertise_and_common_craft_only() {
             "base class {cid} Create Common Item (1320)"
         );
     }
-    // Expand Dwarven Craft (1368) requires Proof of Catching a Fish (7609) and must stay out of
-    // auto-learn / 0-SP tree.json until fishing-ticket acquisition gating is modeled.
-    assert!(levels_of(53, 1368).is_none());
+    // Expand Dwarven Craft (1368) is present on Dwarven Fighter (classId 53) only,
+    // and enforces exact C4 Proof of Catching a Fish (7609) counts per level (never free).
+    let expected_expand_dwarven: Vec<(i64, i64, i64)> = vec![
+        (1, 5, 0),
+        (2, 20, 0),
+        (3, 28, 0),
+        (4, 36, 0),
+        (5, 43, 0),
+        (6, 49, 0),
+        (7, 55, 0),
+        (8, 62, 0),
+    ];
+    assert_eq!(
+        levels_of(53, 1368).as_deref(),
+        Some(expected_expand_dwarven.as_slice()),
+        "Dwarven Fighter (53) Expand Dwarven Craft (1368) levels"
+    );
     assert!(levels_of(0, 1368).is_none());
+
+    let expected_ticket_counts = [
+        (1, 2_000_i64),
+        (2, 4_000),
+        (3, 6_000),
+        (4, 10_000),
+        (5, 10_000),
+        (6, 10_000),
+        (7, 20_000),
+        (8, 20_000),
+    ];
+    for (lv, count) in expected_ticket_counts {
+        assert_eq!(
+            l2_skills_core::lifecycle::skill_learn_item_override(1368, lv),
+            Some((7609, count)),
+            "1368 lv{lv} ticket count"
+        );
+    }
+
+    let tmp_db = std::env::temp_dir().join(format!(
+        "l2solo_expand_dwarven_1368_{}.sqlite",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&tmp_db);
+    let (mut store, _) = l2_server::persistence::WorldStore::open(&tmp_db).expect("open temp store");
+    store.ensure_account("headless_1368", "pass").expect("account");
+    let ch = store
+        .create_character(l2_server::persistence::NewCharacterSpec {
+            username: "headless_1368".to_string(),
+            name: "HeadlessDw1368".to_string(),
+            race: 4,
+            sex: 0,
+            class_id: 53,
+            hair: 0,
+            hair_color: 0,
+            face: 0,
+            level: 20,
+            hp: 100.0,
+            max_hp: 100.0,
+            mp: 100.0,
+            max_mp: 100.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            loc_x: 0,
+            loc_y: 0,
+            loc_z: 0,
+            starter_items: Vec::new(),
+            starter_skills: Vec::new(),
+            starter_shortcuts: Vec::new(),
+        })
+        .expect("create dwarf");
+    let spec1 = l2_server::persistence::NewSkillSpec {
+        self_id: 1368,
+        name: "Expand Dwarven Craft".to_string(),
+        passive: true,
+        level: 1,
+    };
+    let spec2 = l2_server::persistence::NewSkillSpec {
+        self_id: 1368,
+        name: "Expand Dwarven Craft".to_string(),
+        passive: true,
+        level: 2,
+    };
+    let ticket_item = |amount: i64| l2_server::persistence::AddItemSpec {
+        self_id: 7609,
+        name: "Proof of Catching a Fish".to_string(),
+        amount,
+        enchant: 0,
+        slot: 0,
+        stackable: true,
+    };
+    store.add_item(ch.id, ticket_item(1)).expect("add 1 ticket");
+    // 1 ticket fails lv1.
+    assert_eq!(
+        store.acquire_skill_atomic_with_count(ch.id, 0, Some((7609, 2_000)), &spec1),
+        Err(l2_server::persistence::AcquireSkillError::MissingItem)
+    );
+    // 1999 tickets fails lv1.
+    store.add_item(ch.id, ticket_item(1_998)).expect("add 1998 tickets");
+    assert_eq!(
+        store.acquire_skill_atomic_with_count(ch.id, 0, Some((7609, 2_000)), &spec1),
+        Err(l2_server::persistence::AcquireSkillError::MissingItem)
+    );
+    // 2000 tickets passes lv1 and leaves 0 tickets.
+    store.add_item(ch.id, ticket_item(1)).expect("add 1 ticket to reach 2000");
+    assert!(store
+        .acquire_skill_atomic_with_count(ch.id, 0, Some((7609, 2_000)), &spec1)
+        .is_ok());
+    // 0 tickets fails lv2 (multi-level gating enforced beyond known_lv == 0).
+    assert_eq!(
+        store.acquire_skill_atomic_with_count(ch.id, 0, Some((7609, 4_000)), &spec2),
+        Err(l2_server::persistence::AcquireSkillError::MissingItem)
+    );
+    store.add_item(ch.id, ticket_item(4_000)).expect("add 4000 tickets");
+    assert!(store
+        .acquire_skill_atomic_with_count(ch.id, 0, Some((7609, 4_000)), &spec2)
+        .is_ok());
+    let _ = fs::remove_file(&tmp_db);
 }
 
 #[test]

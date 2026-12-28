@@ -515,7 +515,7 @@ fn target_is_valid(
         if session.known_npcs.contains(&target_id)
             && let Some(npc) = state.npc_world.npcs.get(&target_id)
             && !npc.dead
-            && npc.template.is_attackable()
+            && l2_skills_core::lifecycle::is_unlockable_chest_kind(&npc.template.kind)
             && let Some(snap) = state.hot_world.get_entity(target_id)
         {
             return Ok((
@@ -2756,15 +2756,23 @@ pub(super) fn tick_player_skill_cast(
                 let door_in_view = super::siege::castle_door_target(state, cast.target_id).is_some_and(|(dx, dy, _, _)| {
                     distance_2d(f64::from(psnap.x), f64::from(psnap.y), dx, dy) < WORLD_CLIENT_VIEW_RADIUS
                 });
+                let eff_range = if cast.effect_range > 0.0 {
+                    cast.effect_range
+                } else {
+                    400.0
+                };
                 let npc_in_view = !door_in_view
-                    && state.npc_world.npcs.get(&cast.target_id).is_some_and(|n| !n.dead)
+                    && state.npc_world.npcs.get(&cast.target_id).is_some_and(|n| {
+                        !n.dead
+                            && l2_skills_core::lifecycle::is_unlockable_chest_kind(&n.template.kind)
+                    })
                     && state.hot_world.get_entity(cast.target_id).is_some_and(|nsnap| {
                         distance_2d(
                             f64::from(psnap.x),
                             f64::from(psnap.y),
                             f64::from(nsnap.x),
                             f64::from(nsnap.y),
-                        ) < WORLD_CLIENT_VIEW_RADIUS
+                        ) < eff_range
                     });
                 let in_view = door_in_view || npc_in_view;
                 (in_view, in_view)
@@ -4469,12 +4477,9 @@ pub(super) fn apply_skill_give_contribution(
     let Some(amount) = l2_skills_core::lifecycle::skill_contribution_amount(skill_id) else {
         return false;
     };
-    if !state
-        .npc_world
-        .npcs
-        .get(&target_id)
-        .is_some_and(|npc| !npc.dead)
-    {
+    if !state.npc_world.npcs.get(&target_id).is_some_and(|npc| {
+        !npc.dead && l2_skills_core::lifecycle::is_unlockable_chest_kind(&npc.template.kind)
+    }) {
         return false;
     }
     let caster_level = state
@@ -4487,6 +4492,21 @@ pub(super) fn apply_skill_give_contribution(
         .npc_world
         .record_npc_damage_contrib(target_id, caster_id, caster_level, amount);
     true
+}
+
+/// Returns whether `caster_id` can execute `i_summon_npc` for `skill_id` without
+/// exceeding per-player or global temporary-NPC caps.
+pub(super) fn can_apply_skill_summon_npc(
+    world_data: &LoadedWorldData,
+    state: &WorldState,
+    caster_id: u32,
+    skill_id: u32,
+) -> bool {
+    let Some((template_id, count, _)) = l2_skills_core::lifecycle::summon_npc_spec(skill_id)
+    else {
+        return false;
+    };
+    super::npc_world::can_spawn_summoned_skill_npc(world_data, state, caster_id, template_id, count)
 }
 
 /// Applies `i_summon_npc` (`2003`/`2004` gourds, `2137`/`2138` Christmas trees),
@@ -4509,6 +4529,7 @@ pub(super) fn apply_skill_summon_npc(
     super::npc_world::spawn_summoned_skill_npc(
         world_data,
         state,
+        caster_id,
         template_id,
         count,
         f64_to_i32(f64::from(csnap.x)),
@@ -14142,7 +14163,26 @@ mod tests {
         let (mut world_data, store, mut state, player_id, mob_id) = mystic_test_world(62.0, -90400);
         state.sessions.get_mut(&1).unwrap().known_npcs.insert(mob_id);
 
-        // 1. i_give_contribution (27, 2065, 2229): positive adds 10.0 each; negative rejects skill 1 and dead NPC.
+        // 1. i_give_contribution (27, 2065, 2229): rejects normal Monster/Boss, accepts Chest.
+        let unlock_sem = resolve_rule(27, 1, "Unlock", 1.0, 0.0, false, 40.0);
+        std::sync::Arc::make_mut(&mut state.npc_world.npcs.get_mut(&mob_id).unwrap().template).kind =
+            "Monster".to_string();
+        assert_eq!(
+            target_is_valid(&state, 1, player_id, 27, mob_id, &unlock_sem, false),
+            Err(Some(CONSOLE_INCORRECT_TARGET))
+        );
+        assert!(!apply_skill_give_contribution(&mut state, player_id, 27, mob_id));
+        std::sync::Arc::make_mut(&mut state.npc_world.npcs.get_mut(&mob_id).unwrap().template).kind =
+            "Boss".to_string();
+        assert_eq!(
+            target_is_valid(&state, 1, player_id, 27, mob_id, &unlock_sem, false),
+            Err(Some(CONSOLE_INCORRECT_TARGET))
+        );
+        assert!(!apply_skill_give_contribution(&mut state, player_id, 27, mob_id));
+
+        std::sync::Arc::make_mut(&mut state.npc_world.npcs.get_mut(&mob_id).unwrap().template).kind =
+            "Chest".to_string();
+        assert!(target_is_valid(&state, 1, player_id, 27, mob_id, &unlock_sem, false).is_ok());
         assert!(!apply_skill_give_contribution(&mut state, player_id, 1, mob_id));
         assert!(apply_skill_give_contribution(&mut state, player_id, 27, mob_id));
         assert!(apply_skill_give_contribution(&mut state, player_id, 2065, mob_id));
@@ -14162,13 +14202,23 @@ mod tests {
         }
         let mut out = Vec::new();
         assert!(apply_skill_summon_npc(&world_data, &mut state, player_id, 1, &mut out).is_empty());
+        assert!(!can_apply_skill_summon_npc(&world_data, &state, player_id, 1));
         for (sid, expect_tmpl) in [(2003u32, 12_774u32), (2004, 12_777), (2137, 12_619), (2138, 12_620)] {
+            assert!(can_apply_skill_summon_npc(&world_data, &state, player_id, sid));
             let spawned = apply_skill_summon_npc(&world_data, &mut state, player_id, sid, &mut out);
             assert_eq!(spawned.len(), 1, "skill {sid} must spawn 1 NPC");
             let meta = state.npc_world.quest_spawns.get(&spawned[0]).expect("temp spawn metadata");
             assert_eq!(meta.template_id, expect_tmpl);
             assert!(meta.despawn_at_ms < u64::MAX, "summoned NPC must schedule despawn");
+            assert_eq!(state.npc_world.skill_summon_owner.get(&spawned[0]), Some(&player_id));
         }
+        // Per-player cap (16) blocks 17th summon for player_id without blocking another player.
+        for _ in 4..l2_skills_core::lifecycle::MAX_SUMMON_NPCS_PER_PLAYER {
+            assert_eq!(apply_skill_summon_npc(&world_data, &mut state, player_id, 2137, &mut out).len(), 1);
+        }
+        assert!(!can_apply_skill_summon_npc(&world_data, &state, player_id, 2137));
+        assert!(apply_skill_summon_npc(&world_data, &mut state, player_id, 2137, &mut out).is_empty());
+        assert!(can_apply_skill_summon_npc(&world_data, &state, player_id + 1, 2137));
 
         // 3. i_save_position (4108/4689): saves caster origin on landing so fear stays anchored after caster moves.
         world_data.add_test_skill(SkillDef {
@@ -14278,5 +14328,27 @@ mod tests {
         assert_eq!(super::super::effects::npc_fear_origin(&state, mob_id, 50_000), None);
         state.npc_world.remove_npc_runtime_state(mob_id);
         assert!(!state.npc_world.saved_positions.contains_key(&mob_id));
+
+        // Logout (despawn_session_actor) and lethal non-combat death must prune saved_positions.
+        super::super::effects::save_effect_origin_position(&mut state, player_id, 11.0, 22.0, 33.0);
+        assert!(state.npc_world.saved_positions.contains_key(&player_id));
+        super::super::movement::apply_lethal_non_combat_death(
+            &world_data,
+            &store,
+            &mut state,
+            1,
+            i64::from(player_id),
+            player_id,
+            0,
+            FLAG_ALIVE,
+            60_000,
+            false,
+            &mut out,
+        );
+        assert!(!state.npc_world.saved_positions.contains_key(&player_id));
+        super::super::effects::save_effect_origin_position(&mut state, player_id, 44.0, 55.0, 66.0);
+        assert!(state.npc_world.saved_positions.contains_key(&player_id));
+        super::super::session::despawn_session_actor(&mut state, &store, 1, &mut out);
+        assert!(!state.npc_world.saved_positions.contains_key(&player_id));
     }
 }

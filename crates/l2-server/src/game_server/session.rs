@@ -43,6 +43,9 @@ pub(super) fn despawn_session_actor(
         .get(&conn_id)
         .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
     {
+        if let Ok(entity_id) = u32::try_from(char_id) {
+            state.npc_world.saved_positions.remove(&entity_id);
+        }
         super::seven_signs::on_festival_member_exit(state, char_id, outbound);
         super::quests::on_session_removed(state, char_id, outbound);
         let now_ms = state.wall_clock.now_ms();

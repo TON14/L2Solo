@@ -1074,6 +1074,34 @@ pub const fn same_pledge_satisfied(caster_clan_id: i64, target_clan_id: i64) -> 
 /// Maximum number of NPC instances that a single `i_summon_npc` execution may spawn.
 pub const MAX_SUMMON_NPC_COUNT: u32 = 64;
 
+/// Maximum concurrent active `i_summon_npc` instances owned by a single player.
+pub const MAX_SUMMON_NPCS_PER_PLAYER: usize = 16;
+
+/// Maximum concurrent active `i_summon_npc` instances server-wide.
+pub const MAX_SUMMON_NPCS_GLOBAL: usize = 512;
+
+/// Returns the exact `(item_id, count)` required to learn `skill_id` at `level`
+/// for skills that consume multi-copy reagents on every level (and must never be
+/// granted for free by `auto_learn_skills`).
+#[inline]
+pub const fn skill_learn_item_override(skill_id: u32, level: i32) -> Option<(u32, i64)> {
+    match (skill_id, level) {
+        (1368, 1) => Some((7609, 2_000)),
+        (1368, 2) => Some((7609, 4_000)),
+        (1368, 3) => Some((7609, 6_000)),
+        (1368, 4 | 5 | 6) => Some((7609, 10_000)),
+        (1368, 7 | 8) => Some((7609, 20_000)),
+        _ => None,
+    }
+}
+
+/// Returns `true` when an NPC template `kind` represents a C4 unlockable treasure
+/// chest or box (`Mimic`, `Treasure Box`, `Invader Box`), excluding regular mobs and bosses.
+#[inline]
+pub fn is_unlockable_chest_kind(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("Chest")
+}
+
 /// Returns the NPC contribution amount added by `i_give_contribution` skills
 /// (`27` Unlock, `2065` Box Key, `2229` Treasure Chest Key).
 #[inline]
@@ -1906,5 +1934,22 @@ mod tests {
         assert!(is_save_position_skill(4108));
         assert!(is_save_position_skill(4689));
         assert!(!is_save_position_skill(1092));
+
+        // Unlockable chest kind & Expand Dwarven Craft per-level ticket counts
+        assert!(is_unlockable_chest_kind("Chest"));
+        assert!(is_unlockable_chest_kind("chest"));
+        assert!(!is_unlockable_chest_kind("Monster"));
+        assert!(!is_unlockable_chest_kind("Boss"));
+        assert!(!is_unlockable_chest_kind("Guard"));
+        assert_eq!(skill_learn_item_override(1368, 1), Some((7609, 2_000)));
+        assert_eq!(skill_learn_item_override(1368, 2), Some((7609, 4_000)));
+        assert_eq!(skill_learn_item_override(1368, 3), Some((7609, 6_000)));
+        assert_eq!(skill_learn_item_override(1368, 4), Some((7609, 10_000)));
+        assert_eq!(skill_learn_item_override(1368, 5), Some((7609, 10_000)));
+        assert_eq!(skill_learn_item_override(1368, 6), Some((7609, 10_000)));
+        assert_eq!(skill_learn_item_override(1368, 7), Some((7609, 20_000)));
+        assert_eq!(skill_learn_item_override(1368, 8), Some((7609, 20_000)));
+        assert_eq!(skill_learn_item_override(1368, 9), None);
+        assert_eq!(skill_learn_item_override(3, 1), None);
     }
 }

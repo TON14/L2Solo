@@ -1479,6 +1479,7 @@ fn apply_damage_to_player(
         let mut had_effects = false;
         let mut remaining_effects: Vec<super::effects::ActiveEffect> = Vec::new();
         let mut was_in_water = false;
+        state.npc_world.saved_positions.remove(&player_id);
         if let Some(session) = state.sessions.get_mut(&target_conn) {
             session.player_approach = None;
             session.pending_resurrect = None;

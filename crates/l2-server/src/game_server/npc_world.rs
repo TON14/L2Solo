@@ -218,6 +218,8 @@ pub(super) struct NpcWorld {
     /// Saved caster origin positions set by `i_save_position` skills (`4108`, `4689`),
     /// keyed by affected target entity id so fear flee keeps using the cast origin.
     pub saved_positions: HashMap<u32, (f64, f64, f64)>,
+    /// Owner entity id for each active `i_summon_npc` runtime NPC id (used for per-player cap).
+    pub skill_summon_owner: HashMap<u32, u32>,
     pub summons: HashMap<u32, super::summon::SummonState>,
     pub owner_to_summon: HashMap<i64, u32>,
     pub active_combat_npcs: Vec<u32>,
@@ -306,6 +308,7 @@ impl NpcWorld {
             drop_attacker_levels: HashMap::new(),
             npc_damage_contrib: HashMap::new(),
             saved_positions: HashMap::new(),
+            skill_summon_owner: HashMap::new(),
             summons: HashMap::new(),
             owner_to_summon: HashMap::new(),
             active_combat_npcs: Vec::new(),
@@ -355,6 +358,7 @@ impl NpcWorld {
         self.drop_attacker_levels.clear();
         self.npc_damage_contrib.clear();
         self.saved_positions.clear();
+        self.skill_summon_owner.clear();
         self.npc_pet_damage.clear();
         self.saved_cubics.clear();
         self.npc_hate.clear();
@@ -400,6 +404,7 @@ impl NpcWorld {
         self.npc_hate.remove(&npc_id);
         self.npc_damage_contrib.remove(&npc_id);
         self.saved_positions.remove(&npc_id);
+        self.skill_summon_owner.remove(&npc_id);
         self.npc_skill_cooldowns.remove(&npc_id);
         self.npc_last_debuff_at_ms.remove(&npc_id);
         self.social_assist_spawn_at_ms.remove(&npc_id);
@@ -2216,12 +2221,42 @@ pub(super) fn spawn_quest_npc(
 /// by `i_summon_npc` skills (`2003`, `2004`, `2137`, `2138`).
 const SKILL_SUMMON_NPC_TAG: i32 = -1;
 
+/// Returns whether `owner_id` may spawn `count` instances of `template_id`
+/// via `i_summon_npc` without exceeding per-player or global caps.
+pub(super) fn can_spawn_summoned_skill_npc(
+    world_data: &LoadedWorldData,
+    state: &WorldState,
+    owner_id: u32,
+    template_id: u32,
+    count: u32,
+) -> bool {
+    if count == 0 || !world_data.npc_templates.contains_key(&template_id) {
+        return false;
+    }
+    let want = count.min(l2_skills_core::lifecycle::MAX_SUMMON_NPC_COUNT) as usize;
+    let global_active = state
+        .npc_world
+        .skill_summon_owner
+        .keys()
+        .filter(|nid| state.npc_world.npcs.contains_key(nid))
+        .count();
+    let owner_active = state
+        .npc_world
+        .skill_summon_owner
+        .iter()
+        .filter(|&(nid, &oid)| oid == owner_id && state.npc_world.npcs.contains_key(nid))
+        .count();
+    global_active.saturating_add(want) <= l2_skills_core::lifecycle::MAX_SUMMON_NPCS_GLOBAL
+        && owner_active.saturating_add(want) <= l2_skills_core::lifecycle::MAX_SUMMON_NPCS_PER_PLAYER
+}
+
 /// Spawns `count` temporary public NPC instances from `i_summon_npc` at `(x, y, z)`,
-/// capped at `MAX_SUMMON_NPC_COUNT` active skill-summoned NPCs.
+/// clamped per cast to `MAX_SUMMON_NPC_COUNT` and bounded by per-player and global caps.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_summoned_skill_npc(
     world_data: &LoadedWorldData,
     state: &mut WorldState,
+    owner_id: u32,
     template_id: u32,
     count: u32,
     x: i32,
@@ -2230,20 +2265,10 @@ pub(super) fn spawn_summoned_skill_npc(
     despawn_delay_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) -> Vec<u32> {
-    let cap = l2_skills_core::lifecycle::MAX_SUMMON_NPC_COUNT as usize;
-    let clamped = (count.min(l2_skills_core::lifecycle::MAX_SUMMON_NPC_COUNT)) as usize;
+    let clamped = count.min(l2_skills_core::lifecycle::MAX_SUMMON_NPC_COUNT) as usize;
     let mut spawned = Vec::with_capacity(clamped);
     for _ in 0..clamped {
-        let existing = state
-            .npc_world
-            .quest_spawns
-            .values()
-            .filter(|meta| {
-                meta.owner_char_id == PUBLIC_TEMP_SPAWN_OWNER
-                    && meta.quest_id == SKILL_SUMMON_NPC_TAG
-            })
-            .count();
-        if existing >= cap {
+        if !can_spawn_summoned_skill_npc(world_data, state, owner_id, template_id, 1) {
             break;
         }
         if let Some(npc_id) = spawn_temp_npc_inner(
@@ -2258,6 +2283,7 @@ pub(super) fn spawn_summoned_skill_npc(
             despawn_delay_ms,
             outbound,
         ) {
+            state.npc_world.skill_summon_owner.insert(npc_id, owner_id);
             spawned.push(npc_id);
         } else {
             break;
