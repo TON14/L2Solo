@@ -2,6 +2,10 @@
 //!
 //! Covers missing core combat, actor, item, pledge, party, trade, friend, siege-unit, and GM view
 //! packets with typed structs and exact field layouts.
+//!
+//! All encoders are standalone typed protocol codecs awaiting subsystem hookup (no live
+//! send-site wiring in this module). Frames are finalized with `finish(false)` (4-byte
+//! zero-padding only); the transport layer appends checksum/XOR framing separately.
 
 use crate::wire::PacketWriter;
 
@@ -52,13 +56,13 @@ pub struct GmViewWarehouseItemEntry {
     pub item_db_id: i32,
 }
 
-/// One row in `FriendList` (`0x7a`).
+/// One row in `FriendList` (`0x7a`, canonical `dSdd` order matching `0xfa`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FriendListEntry<'a> {
-    pub object_id: i32,
+    pub char_db_id: i32,
     pub name: &'a str,
     pub is_online: i32,
-    pub char_db_id: i32,
+    pub object_id: i32,
 }
 
 /// Found payload for `PledgeExtendedInfo` (`0x84`, `cSddSddddddd`).
@@ -268,7 +272,7 @@ pub fn encode_char_delete_fail(reason_code: i32) -> Vec<u8> {
 pub fn encode_inventory_update(items: &[InventoryUpdateEntry]) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x27, 8 + items.len() * 30);
     w.write_h_u16(items.len().min(u16::MAX as usize) as u16);
-    for it in items {
+    for it in items.iter().take(u16::MAX as usize) {
         w.write_h(it.change_type);
         w.write_h(it.item_type1);
         w.write_d(it.object_id);
@@ -314,15 +318,6 @@ pub fn encode_pledge_quit() -> Vec<u8> {
 pub fn encode_party_withdraw_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x3b, 8);
     w.write_d(result);
-    w.finish(false)
-}
-
-/// Encodes control tower status triple (`0x3b`, `cddd`).
-pub fn encode_control_tower_status(tower_id: i32, state: i32, level: i32) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0x3b, 16);
-    w.write_d(tower_id);
-    w.write_d(state);
-    w.write_d(level);
     w.finish(false)
 }
 
@@ -383,15 +378,17 @@ pub fn encode_friend_add_result(result: i32) -> Vec<u8> {
     w.finish(false)
 }
 
-/// Encodes `FriendList` (`0x7a`, `cdb` with `dSdd` rows).
-pub fn encode_friend_list(friends: &[FriendListEntry<'_>]) -> Vec<u8> {
+/// Encodes `FriendList` (`0x7a`, `cdb` with canonical `dSdd` rows: `[char_db_id, name, online, object_id]`).
+///
+/// Named distinctly from `social_responses::encode_friend_list` (`0xfa`).
+pub fn encode_friend_list_0x7a(friends: &[FriendListEntry<'_>]) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x7a, 12 + friends.len() * 32);
     w.write_d(friends.len() as i32);
     for f in friends {
-        w.write_d(f.object_id);
+        w.write_d(f.char_db_id);
         w.write_s(f.name);
         w.write_d(f.is_online);
-        w.write_d(f.char_db_id);
+        w.write_d(f.object_id);
     }
     w.finish(false)
 }
@@ -600,12 +597,12 @@ pub fn encode_gm_view_quest_info(
     );
     w.write_s(target_name);
     w.write_h_u16(quests.len().min(u16::MAX as usize) as u16);
-    for q in quests {
+    for q in quests.iter().take(u16::MAX as usize) {
         w.write_d(q.quest_id);
         w.write_d(q.state);
     }
     w.write_h_u16(quest_items.len().min(u16::MAX as usize) as u16);
-    for qi in quest_items {
+    for qi in quest_items.iter().take(u16::MAX as usize) {
         w.write_d(qi.item_id);
         w.write_d(qi.count);
         w.write_d(qi.unknown1);
@@ -626,7 +623,7 @@ pub fn encode_gm_view_item_list(
     w.write_d(inventory_limit);
     w.write_h(show_window);
     w.write_h_u16(items.len().min(u16::MAX as usize) as u16);
-    for it in items {
+    for it in items.iter().take(u16::MAX as usize) {
         w.write_h(it.item_type1);
         w.write_d(it.object_id);
         w.write_d(it.item_id);
@@ -641,7 +638,9 @@ pub fn encode_gm_view_item_list(
     w.finish(false)
 }
 
-/// Encodes `GMViewWarehouseWithdrawList` (`0x95`, `cSdhb` with `hdddhhdhhhd` rows).
+/// Encodes `GMViewWarehouseWithdrawList` (`0x95`, `cSdhb` with 11-field `hdddhhdhhhd` rows for
+/// equippable items; note C4 also emits a compact 7-field `hdddhhd` row variant for non-equippable
+/// items when omitted fields are zero/unused).
 pub fn encode_gm_view_warehouse_withdraw_list(
     target_name: &str,
     adena: i32,
@@ -651,7 +650,7 @@ pub fn encode_gm_view_warehouse_withdraw_list(
     w.write_s(target_name);
     w.write_d(adena);
     w.write_h_u16(items.len().min(u16::MAX as usize) as u16);
-    for it in items {
+    for it in items.iter().take(u16::MAX as usize) {
         w.write_h(it.item_type1);
         w.write_d(it.object_id);
         w.write_d(it.item_id);
@@ -672,6 +671,14 @@ mod tests {
     use super::*;
     use crate::wire::PacketReader;
 
+    fn assert_eof_zero_padded(r: &mut PacketReader<'_>) {
+        let expected_pad = (4 - (r.offset() % 4)) % 4;
+        assert_eq!(r.remaining(), expected_pad, "unexpected trailing payload bytes");
+        if expected_pad > 0 {
+            assert!(r.read_b(expected_pad).unwrap().iter().all(|&b| b == 0));
+        }
+    }
+
     #[test]
     fn scalar_and_string_core_packets() {
         let npc_say = encode_npc_say(10, 0, 30001, "Hello");
@@ -682,16 +689,24 @@ mod tests {
             (10, 0, 30001)
         );
         assert_eq!(r.read_s().unwrap(), "Hello");
+        assert_eof_zero_padded(&mut r);
 
-        assert_eq!(encode_attack_out_of_range()[0], 0x08);
-        assert_eq!(encode_attack_in_cool_time()[0], 0x09);
-        assert_eq!(encode_attack_dead_target()[0], 0x0a);
-        assert_eq!(encode_auth_login_abort()[0], 0x14);
-        assert_eq!(encode_new_character_success()[0], 0x18);
-        assert_eq!(encode_pledge_quit()[0], 0x36);
-        assert_eq!(encode_trade_press_other_ok()[0], 0x75);
-        assert_eq!(encode_trade_press_own_ok()[0], 0x7c);
-        assert_eq!(encode_skill_acquire_start()[0], 0x8e);
+        for (pkt, op) in [
+            (encode_attack_out_of_range(), 0x08),
+            (encode_attack_in_cool_time(), 0x09),
+            (encode_attack_dead_target(), 0x0a),
+            (encode_auth_login_abort(), 0x14),
+            (encode_new_character_success(), 0x18),
+            (encode_pledge_quit(), 0x36),
+            (encode_trade_press_other_ok(), 0x75),
+            (encode_trade_press_own_ok(), 0x7c),
+            (encode_skill_acquire_start(), 0x8e),
+        ] {
+            let mut r = PacketReader::new(&pkt);
+            assert_eq!(r.opcode(), Some(op));
+            assert_eq!(pkt.len(), 4);
+            assert_eof_zero_padded(&mut r);
+        }
 
         let drop_pkt = encode_drop_item(1, 2, 57, 10, 20, 30, 1, 500, 0);
         let mut r = PacketReader::new(&drop_pkt);
@@ -699,6 +714,7 @@ mod tests {
         for expected in [1, 2, 57, 10, 20, 30, 1, 500, 0] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
+        assert_eof_zero_padded(&mut r);
 
         for (pkt, op, val) in [
             (encode_char_delete_fail(2), 0x24, 2),
@@ -717,15 +733,8 @@ mod tests {
             let mut r = PacketReader::new(&pkt);
             assert_eq!(r.opcode(), Some(op));
             assert_eq!(r.read_d().unwrap(), val);
+            assert_eof_zero_padded(&mut r);
         }
-
-        let tower = encode_control_tower_status(100, 1, 3);
-        let mut r = PacketReader::new(&tower);
-        assert_eq!(r.opcode(), Some(0x3b));
-        assert_eq!(
-            (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
-            (100, 1, 3)
-        );
 
         let prompt = encode_check_prompt(1, 2, 3);
         let mut r = PacketReader::new(&prompt);
@@ -734,12 +743,14 @@ mod tests {
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (1, 2, 3)
         );
+        assert_eof_zero_padded(&mut r);
 
         let target_res = encode_menu_target_user_result("Alice", 0);
         let mut r = PacketReader::new(&target_res);
         assert_eq!(r.opcode(), Some(0x70));
         assert_eq!(r.read_s().unwrap(), "Alice");
         assert_eq!(r.read_d().unwrap(), 0);
+        assert_eof_zero_padded(&mut r);
 
         let nick_res = encode_pledge_set_nickname_result("Alice", "Guard", 1);
         let mut r = PacketReader::new(&nick_res);
@@ -747,6 +758,7 @@ mod tests {
         assert_eq!(r.read_s().unwrap(), "Alice");
         assert_eq!(r.read_s().unwrap(), "Guard");
         assert_eq!(r.read_d().unwrap(), 1);
+        assert_eof_zero_padded(&mut r);
     }
 
     #[test]
@@ -778,24 +790,39 @@ mod tests {
         );
         assert_eq!(r.read_d().unwrap(), 0);
         assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (0, 0));
+        assert_eof_zero_padded(&mut r);
 
-        let fl = encode_friend_list(&[FriendListEntry {
-            object_id: 1,
-            name: "Bob",
-            is_online: 1,
-            char_db_id: 42,
-        }]);
+        let fl = encode_friend_list_0x7a(&[
+            FriendListEntry {
+                char_db_id: 42,
+                name: "Bob",
+                is_online: 1,
+                object_id: 1009,
+            },
+            FriendListEntry {
+                char_db_id: 77,
+                name: "Offline",
+                is_online: 0,
+                object_id: 0,
+            },
+        ]);
         let mut r = PacketReader::new(&fl);
         assert_eq!(r.opcode(), Some(0x7a));
-        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 1));
+        assert_eq!(r.read_d().unwrap(), 2);
+        assert_eq!(r.read_d().unwrap(), 42);
         assert_eq!(r.read_s().unwrap(), "Bob");
-        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 42));
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 1009));
+        assert_eq!(r.read_d().unwrap(), 77);
+        assert_eq!(r.read_s().unwrap(), "Offline");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (0, 0));
+        assert_eof_zero_padded(&mut r);
 
         let pe_miss = encode_pledge_extended_info_missing("NoClan");
         let mut r = PacketReader::new(&pe_miss);
         assert_eq!(r.opcode(), Some(0x84));
         assert_eq!(r.read_s().unwrap(), "NoClan");
         assert_eq!(r.read_d().unwrap(), 0);
+        assert_eof_zero_padded(&mut r);
 
         let pe = encode_pledge_extended_info(&PledgeExtendedInfo {
             name: "MyClan",
@@ -818,6 +845,7 @@ mod tests {
         for expected in [5, 3, 0, 9, 8, 2, 1500] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
+        assert_eof_zero_padded(&mut r);
 
         let npc = encode_siege_npc_info(&SiegeNpcInfo {
             object_id: 77,
@@ -851,6 +879,7 @@ mod tests {
         for expected in [50000, 40000, 1, 0] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
+        assert_eof_zero_padded(&mut r);
 
         let mut core_d_fields = [0i32; 71];
         core_d_fields[0] = 1;
@@ -924,6 +953,7 @@ mod tests {
         assert_eq!((r.read_c().unwrap(), r.read_c().unwrap()), (0, 1));
         assert_eq!(r.read_d().unwrap(), 99);
         assert_eq!((r.read_c().unwrap(), r.read_c().unwrap()), (0, 4));
+        assert_eof_zero_padded(&mut r);
 
         let gm_pledge = encode_gm_view_pledge_info(&GmViewPledgeInfo {
             target_name: "T",
@@ -968,6 +998,7 @@ mod tests {
         for expected in [50, 2, 0, 0, 99] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
+        assert_eof_zero_padded(&mut r);
 
         let gm_sk = encode_gm_view_skill_info(
             "T",
@@ -985,6 +1016,7 @@ mod tests {
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (1, 5, 141)
         );
+        assert_eof_zero_padded(&mut r);
 
         let gm_q = encode_gm_view_quest_info(
             "T",
@@ -1008,6 +1040,7 @@ mod tests {
         for expected in [750, 2, 0, 0] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
+        assert_eof_zero_padded(&mut r);
 
         let gm_il = encode_gm_view_item_list(
             "T",
@@ -1042,6 +1075,7 @@ mod tests {
         );
         assert_eq!(r.read_d().unwrap(), 128);
         assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (3, 0));
+        assert_eof_zero_padded(&mut r);
 
         let gm_wh = encode_gm_view_warehouse_withdraw_list(
             "T",
@@ -1076,5 +1110,6 @@ mod tests {
             (0, 0, 0)
         );
         assert_eq!(r.read_d().unwrap(), 888);
+        assert_eof_zero_padded(&mut r);
     }
 }

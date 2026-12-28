@@ -4,6 +4,10 @@
 //! existing fishing, storage, enchant-skill, manor-setting, auto-shot, and Olympiad codecs.
 //! Every encoder uses typed parameter structs and writes the exact wire field widths
 //! (`c`, `h`, `d`, `f`, `S`, `b`) without unsafe code or external dependencies.
+//!
+//! All encoders are standalone typed protocol codecs awaiting subsystem hookup (no live
+//! send-site wiring in this module). Frames are finalized with `finish(false)` (4-byte
+//! zero-padding only); the transport layer appends checksum/XOR framing separately.
 
 use crate::wire::PacketWriter;
 
@@ -256,13 +260,11 @@ fn write_manor_reward_pair(w: &mut PacketWriter, reward1: &[i32], reward2: &[i32
 /// Encodes `ExRegMax` (`0xfe:0x0001`, `chb` with `dddf` body).
 pub fn encode_ex_reg_max(count: i32, duration_sec: i32, interval_sec: i32, ratio: f64) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 32);
-    w.write_h_u16(0x0001);
-    let mut inner = Vec::with_capacity(20);
-    inner.extend_from_slice(&count.to_le_bytes());
-    inner.extend_from_slice(&duration_sec.to_le_bytes());
-    inner.extend_from_slice(&interval_sec.to_le_bytes());
-    inner.extend_from_slice(&ratio.to_le_bytes());
-    w.write_b(&inner);
+    w.write_h_u16(0x0001)
+        .write_d(count)
+        .write_d(duration_sec)
+        .write_d(interval_sec)
+        .write_f(ratio);
     w.finish(false)
 }
 
@@ -743,13 +745,13 @@ pub fn encode_ex_event_match_manage(manage: &EventMatchManage<'_>) -> Vec<u8> {
 /// Encodes `ExMultiPartyCommandChannelInfo` (`0xfe:0x0030`, `chSddb` with `Sd` entries).
 pub fn encode_ex_multi_party_command_channel_info(
     leader_name: &str,
-    loot_mode: i32,
+    total_members: i32,
     parties: &[CommandChannelPartyEntry<'_>],
 ) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 24 + leader_name.len() * 2 + parties.len() * 24);
     w.write_h_u16(0x0030);
     w.write_s(leader_name);
-    w.write_d(loot_mode);
+    w.write_d(total_members);
     w.write_d(parties.len() as i32);
     for p in parties {
         w.write_s(p.leader_name);
@@ -770,47 +772,57 @@ mod tests {
         (r, sub)
     }
 
+    fn assert_eof_zero_padded(r: &mut PacketReader<'_>) {
+        let expected_pad = (4 - (r.offset() % 4)) % 4;
+        assert_eq!(r.remaining(), expected_pad, "unexpected trailing payload bytes");
+        if expected_pad > 0 {
+            assert!(r.read_b(expected_pad).unwrap().iter().all(|&b| b == 0));
+        }
+    }
+
     #[test]
     fn simple_empty_and_scalar_ex_packets() {
         let p = encode_ex_event_match_gm_test();
-        let (r, sub) = read_ex_header(&p);
+        let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x000d);
-        assert_eq!(r.remaining(), 1);
+        assert_eof_zero_padded(&mut r);
 
         let p = encode_ex_close_party_room();
-        let (r, sub) = read_ex_header(&p);
+        let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x000f);
-        assert_eq!(r.remaining(), 1);
+        assert_eof_zero_padded(&mut r);
 
         let p = encode_ex_show_quest_info();
-        let (r, sub) = read_ex_header(&p);
+        let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x0019);
-        assert_eq!(r.remaining(), 1);
+        assert_eof_zero_padded(&mut r);
 
         let p = encode_ex_show_quest_mark(105);
         let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x001a);
         assert_eq!(r.read_d().unwrap(), 105);
+        assert_eof_zero_padded(&mut r);
 
         let p = encode_ex_open_mpcc();
-        let (r, sub) = read_ex_header(&p);
+        let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x0025);
-        assert_eq!(r.remaining(), 1);
+        assert_eof_zero_padded(&mut r);
 
         let p = encode_ex_close_mpcc();
-        let (r, sub) = read_ex_header(&p);
+        let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x0026);
-        assert_eq!(r.remaining(), 1);
+        assert_eof_zero_padded(&mut r);
 
         let p = encode_ex_ask_join_mpcc("Leader");
         let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x0027);
         assert_eq!(r.read_s().unwrap(), "Leader");
+        assert_eof_zero_padded(&mut r);
 
         let p = encode_ex_mail_arrived();
-        let (r, sub) = read_ex_header(&p);
+        let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x002d);
-        assert_eq!(r.remaining(), 1);
+        assert_eof_zero_padded(&mut r);
     }
 
     #[test]
@@ -822,12 +834,14 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 30);
         assert_eq!(r.read_d().unwrap(), 3);
         assert_eq!(r.read_f().unwrap(), 1.5);
+        assert_eof_zero_padded(&mut r);
 
         let off = encode_ex_event_match_observer_off(7);
         let (mut r, sub) = read_ex_header(&off);
         assert_eq!(sub, 0x0003);
         assert_eq!(r.read_d().unwrap(), 7);
         assert_eq!(r.read_c().unwrap(), 0);
+        assert_eof_zero_padded(&mut r);
 
         let on = encode_ex_event_match_observer_on(&EventMatchObserverOn {
             match_id: 7,
@@ -849,12 +863,14 @@ mod tests {
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (100, -200, -3000)
         );
+        assert_eof_zero_padded(&mut r);
 
         let msg = encode_ex_event_match_message(3, "Start!");
         let (mut r, sub) = read_ex_header(&msg);
         assert_eq!(sub, 0x0004);
         assert_eq!(r.read_c().unwrap(), 3);
         assert_eq!(r.read_s().unwrap(), "Start!");
+        assert_eof_zero_padded(&mut r);
 
         let score = encode_ex_event_match_score(7, 5, 4);
         let (mut r, sub) = read_ex_header(&score);
@@ -863,11 +879,13 @@ mod tests {
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (7, 5, 4)
         );
+        assert_eof_zero_padded(&mut r);
 
         let create = encode_ex_event_match_create(42);
         let (mut r, sub) = read_ex_header(&create);
         assert_eq!(sub, 0x0007);
         assert_eq!(r.read_d().unwrap(), 42);
+        assert_eof_zero_padded(&mut r);
 
         let ui = encode_ex_event_match_user_info(&EventMatchUserInfo {
             object_id: 1001,
@@ -894,6 +912,7 @@ mod tests {
             (40, 50, 60)
         );
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (75, 88));
+        assert_eof_zero_padded(&mut r);
 
         let info = encode_ex_event_match_info(&EventMatchInfo {
             match_id: 9,
@@ -913,12 +932,14 @@ mod tests {
             (1, 2, 3)
         );
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (400, 300));
+        assert_eof_zero_padded(&mut r);
 
         let unlocked = encode_ex_event_match_team_unlocked(9, 2);
         let (mut r, sub) = read_ex_header(&unlocked);
         assert_eq!(sub, 0x000c);
         assert_eq!(r.read_d().unwrap(), 9);
         assert_eq!(r.read_c().unwrap(), 2);
+        assert_eof_zero_padded(&mut r);
     }
 
     #[test]
@@ -934,6 +955,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 3);
         assert_eq!(r.read_s().unwrap(), "Alpha");
         assert_eq!(r.read_s().unwrap(), "Beta");
+        assert_eof_zero_padded(&mut r);
 
         let team = encode_ex_event_match_team_info(
             3,
@@ -963,6 +985,7 @@ mod tests {
         for expected in [1, 2, 3, 4, 5, 6, 78, 92, 0, 1] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
+        assert_eof_zero_padded(&mut r);
 
         let spelled = encode_ex_event_match_spelled_info(
             3,
@@ -982,6 +1005,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 1204);
         assert_eq!(r.read_h().unwrap(), 2);
         assert_eq!(r.read_d().unwrap(), 1200);
+        assert_eof_zero_padded(&mut r);
 
         let manage = encode_ex_event_match_manage(&EventMatchManage {
             match_id: 3,
@@ -1013,6 +1037,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 50);
         assert_eq!(r.read_s().unwrap(), "Cap");
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (88, 78));
+        assert_eof_zero_padded(&mut r);
     }
 
     #[test]
@@ -1042,6 +1067,7 @@ mod tests {
             ),
             (15, 40, 2, 1)
         );
+        assert_eof_zero_padded(&mut r);
 
         let managed = encode_ex_manage_party_room_member(&ManagePartyRoomMember {
             update_type: 2,
@@ -1065,6 +1091,7 @@ mod tests {
             ),
             (15, 41, 2, 0)
         );
+        assert_eof_zero_padded(&mut r);
 
         let manor = encode_ex_show_manor_list(&[ManorListEntry {
             manor_id: 1,
@@ -1074,6 +1101,7 @@ mod tests {
         assert_eq!(sub, 0x001b);
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 1));
         assert_eq!(r.read_s().unwrap(), "gludio");
+        assert_eof_zero_padded(&mut r);
 
         let seed = encode_ex_show_seed_info(
             true,
@@ -1110,6 +1138,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 1864);
         assert_eq!(r.read_c().unwrap(), 2);
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1865, 1866));
+        assert_eof_zero_padded(&mut r);
 
         let crop = encode_ex_show_crop_info(
             false,
@@ -1147,6 +1176,7 @@ mod tests {
         assert_eq!(r.read_c().unwrap(), 0);
         assert_eq!(r.read_c().unwrap(), 1);
         assert_eq!(r.read_d().unwrap(), 1872);
+        assert_eof_zero_padded(&mut r);
 
         let def = encode_ex_show_manor_default_info(
             false,
@@ -1175,6 +1205,7 @@ mod tests {
         assert_eq!(r.read_c().unwrap(), 1);
         assert_eq!(r.read_d().unwrap(), 1864);
         assert_eq!(r.read_c().unwrap(), 0);
+        assert_eof_zero_padded(&mut r);
 
         let proc_list = encode_ex_show_procure_crop_list(
             1,
@@ -1205,6 +1236,7 @@ mod tests {
             (1, 30, 400)
         );
         assert_eq!((r.read_c().unwrap(), r.read_d().unwrap()), (2, 5000));
+        assert_eof_zero_padded(&mut r);
 
         let detail = encode_ex_show_procure_crop_detail(
             5068,
@@ -1223,6 +1255,7 @@ mod tests {
         );
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (50, 600));
         assert_eq!(r.read_c().unwrap(), 1);
+        assert_eof_zero_padded(&mut r);
 
         let heroes = encode_ex_hero_list(&[HeroListEntry {
             name: "HeroOne",
@@ -1242,6 +1275,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 123);
         assert_eq!(r.read_s().unwrap(), "AllyA");
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (456, 2));
+        assert_eof_zero_padded(&mut r);
 
         let prim = encode_ex_server_primitive(&ServerPrimitivePacket {
             name: "debug",
@@ -1297,6 +1331,7 @@ mod tests {
             ),
             (1, 2, 3, 4, 5, 6)
         );
+        assert_eof_zero_padded(&mut r);
 
         let crest_missing = encode_ex_pledge_crest_missing(10, 20);
         let (mut r, sub) = read_ex_header(&crest_missing);
@@ -1305,6 +1340,7 @@ mod tests {
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (10, 20, 0)
         );
+        assert_eof_zero_padded(&mut r);
 
         let crest = encode_ex_pledge_crest(10, 20, &[1, 2, 3, 4]);
         let (mut r, sub) = read_ex_header(&crest);
@@ -1314,10 +1350,11 @@ mod tests {
             (10, 20, 4)
         );
         assert_eq!(r.read_b(4).unwrap(), &[1, 2, 3, 4]);
+        assert_eof_zero_padded(&mut r);
 
         let mpcc = encode_ex_multi_party_command_channel_info(
             "CmdLead",
-            1,
+            14,
             &[CommandChannelPartyEntry {
                 leader_name: "PartyA",
                 leader_object_id: 99,
@@ -1326,8 +1363,9 @@ mod tests {
         let (mut r, sub) = read_ex_header(&mpcc);
         assert_eq!(sub, 0x0030);
         assert_eq!(r.read_s().unwrap(), "CmdLead");
-        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 1));
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (14, 1));
         assert_eq!(r.read_s().unwrap(), "PartyA");
         assert_eq!(r.read_d().unwrap(), 99);
+        assert_eof_zero_padded(&mut r);
     }
 }
