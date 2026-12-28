@@ -113,6 +113,7 @@ const NPC_SPAWN_FILES: &[&str] = &[
     "c4_raid_bosses.json",
     "c4_quest_content.json",
     "c4_quest_600_spawns.json",
+    "c4_quest_ketra_varka.json",
     "c4_high_quest_npcs.json",
     "clan_halls.json",
     "c4_heine.json",

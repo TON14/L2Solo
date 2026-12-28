@@ -46,13 +46,13 @@ const KETRA_ALLIANCE_NPCS: &[i32] = &[8371];
 const KETRA_WAR_NPCS: &[i32] = &[8370];
 const KETRA_MAGIC1_NPCS: &[i32] = &[8371, 8372, 8561];
 const KETRA_MAGIC2_NPCS: &[i32] = &[8372, 8560];
-const KETRA_ALLIANCE_ITEMS: &[i32] = &[7216, 7217, 7218];
+const KETRA_ALLIANCE_ITEMS: &[i32] = &[7211, 7212, 7213, 7214, 7215, 7216, 7217, 7218];
 
 const VARKA_ALLIANCE_NPCS: &[i32] = &[8378];
 const VARKA_WAR_NPCS: &[i32] = &[8377];
 const VARKA_MAGIC1_NPCS: &[i32] = &[8378, 8379, 8559];
 const VARKA_MAGIC2_NPCS: &[i32] = &[8379, 8558];
-const VARKA_ALLIANCE_ITEMS: &[i32] = &[7226, 7227, 7228];
+const VARKA_ALLIANCE_ITEMS: &[i32] = &[7221, 7222, 7223, 7224, 7225, 7226, 7227, 7228];
 
 #[derive(Clone, Copy)]
 struct FactionSpec {
@@ -275,7 +275,11 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
         start_npcs,
         kill_npcs,
         quest_items: quest_items_for(id),
-        quest_spawns: &[],
+        quest_spawns: match id {
+            610 => &[10316],
+            616 => &[10306],
+            _ => &[],
+        },
         has_on_kill: !kill_npcs.is_empty(),
         has_on_abort: true,
         needs_adena_rate: false,
@@ -421,10 +425,17 @@ fn alliance_on_talk(f: &FactionSpec, ctx: &MidQuestContext, npc_id: i32) -> MidQ
             &link(qid, "upgrade", &format!("Receive Mark of Alliance Lv.{next}")),
         ));
     }
+    let totem_hint = match req_totem {
+        Some(7219) => " and 1 Totem of Valor",
+        Some(7220) => " and 1 Totem of Wisdom",
+        Some(7229) => " and 1 Feather of Valor",
+        Some(7230) => " and 1 Feather of Wisdom",
+        _ => "",
+    };
     MidQuestOutcome::html_only(page(
         f.label,
         &format!(
-            "Next tier ({next}) requires {req_g} grunt, {req_c} captain, and {req_o} officer badges."
+            "Next tier ({next}) requires {req_g} grunt, {req_c} captain, and {req_o} officer badges{totem_hint}."
         ),
         &link(qid, "quit", "End alliance"),
     ))
@@ -770,7 +781,10 @@ pub fn on_event(
                     .sound(SOUND_ACCEPT);
                 out.with_html(page(f.label, "Hunt enemy soldiers and bring back their trophies.", ""))
             }
-            "exchange" if ctx.is_started() && ctx.count(f.war_item) >= WAR_TURNIN_QTY => {
+            "exchange"
+                if ctx.is_started()
+                    && alliance_level(ctx, f.marks) >= 1
+                    && ctx.count(f.war_item) >= WAR_TURNIN_QTY => {
                 let mut out = MidQuestOutcome::none();
                 out.apply_step(step_spec(
                     vec![(f.war_item, WAR_TURNIN_QTY)],
@@ -1008,7 +1022,11 @@ pub fn on_kill(
     if id == f.alliance_qid {
         return alliance_on_kill(f, ctx, npc_id, rng);
     }
-    if id == f.war_qid && f.war_mobs.contains(&npc_id) && rng_int(100, rng()) < 70 {
+    if id == f.war_qid
+        && alliance_level(ctx, f.marks) >= 1
+        && f.war_mobs.contains(&npc_id)
+        && rng_int(100, rng()) < 70
+    {
         let mut out = MidQuestOutcome::none();
         out.apply_step(step_spec(
             Vec::new(),

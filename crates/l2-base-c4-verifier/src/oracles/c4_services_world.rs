@@ -12476,7 +12476,8 @@ fn complete_q235_via_live_rpcs(
     db_path: &Path,
     timeout: Duration,
 ) -> Result<(), (String, Option<String>)> {
-    // Prerequisite drop/quest items from unspawned Q234/Q373 stages (5011, 6019, 6029, 6322).
+    // Prerequisite items from Q234 (5011), Q373 (6019, 6029), and Q235 Chimera Piece drop (6322);
+    // Q373 NPCs/mobs and minion 965 are spawned in world, granted here to skip multi-hour drop grinding.
     for item_id in [5011, 6019, 6029, 6322] {
         d9_admin_give_item(cli, char_name, item_id, 1, timeout).map_err(fail_msg)?;
     }
@@ -12890,6 +12891,15 @@ fn check_d6_subclass_system(
         admin_change_class(&mut elf, 20, timeout).map_err(fail_msg)?;
         admin_set_level(&mut elf, 76, timeout).map_err(fail_msg)?;
         admin_change_class(&mut elf, 99, timeout).map_err(fail_msg)?;
+        admin_give_adena(&mut elf, "HeadlessSubEl", 1_000_000, timeout).map_err(fail_msg)?;
+        let elf_inv = admin_shop_buy(&mut elf, "weapon-d", 123, 1, timeout).map_err(fail_msg)?;
+        let elf_saber_oid = elf_inv
+            .iter()
+            .find(|i| i.item_id == 123)
+            .map(|i| i.object_id)
+            .ok_or_else(|| fail_msg("missing Saber 123 for HeadlessSubEl"))?;
+        elf.use_item(elf_saber_oid).map_err(fail_msg)?;
+        elf.pump(Duration::from_millis(200));
         complete_q235_via_live_rpcs(&mut elf, elf_ui.actor_id, "HeadlessSubEl", db_path, timeout)?;
         let _ = talk_to_npc_at(
             &mut elf,

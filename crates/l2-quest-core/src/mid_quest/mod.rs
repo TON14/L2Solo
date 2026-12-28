@@ -1258,11 +1258,35 @@ mod tests {
         assert!(on_event(605, &dual, "upgrade", &mut fixed_rng(0.0)).actions.is_empty());
         assert!(on_kill(605, &dual, 1350, &mut fixed_rng(0.0)).actions.is_empty());
 
-        // Q606/Q612 war trophy exchange: 100 manes/molars -> 20 horns/seeds.
+        // Dynamic altar bosses are advertised in meta.quest_spawns, and aborting Q605/Q611 strips marks + badges.
+        assert_eq!(meta(610).unwrap().quest_spawns, &[10316]);
+        assert_eq!(meta(616).unwrap().quest_spawns, &[10306]);
+        assert!(on_abort(605, &k5).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if (7211..=7218).all(|id| quest_items.contains(&id)))));
+        assert!(on_abort(611, &k5).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if (7221..=7228).all(|id| quest_items.contains(&id)))));
+
+        // Lv4/Lv5 alliance hint text names the required Valor/Wisdom totem or feather.
+        for (qid, npc, mark3, mark4, valor_name, wisdom_name) in [
+            (605, 8371, 7213, 7214, "Totem of Valor", "Totem of Wisdom"),
+            (611, 8378, 7223, 7224, "Feather of Valor", "Feather of Wisdom"),
+        ] {
+            let mut h4 = MidQuestContext { status: QuestStatus::Started, level: 76, active_npc_talk_id: npc, ..Default::default() };
+            h4.item_counts.insert(mark3, 1);
+            assert!(on_talk(qid, &h4, npc, &mut fixed_rng(0.0)).html.is_some_and(|h| h.contains(valor_name)));
+            let mut h5 = MidQuestContext { status: QuestStatus::Started, level: 76, active_npc_talk_id: npc, ..Default::default() };
+            h5.item_counts.insert(mark4, 1);
+            assert!(on_talk(qid, &h5, npc, &mut fixed_rng(0.0)).html.is_some_and(|h| h.contains(wisdom_name)));
+        }
+
+        // Q606/Q612 war trophy drops and exchanges require an active Alliance Mark (Lv1+).
         for (qid, elder, mark, mob, trophy, reward) in [
             (606, 8370, 7211, 1350, 7233, 7186),
             (612, 8377, 7221, 1324, 7234, 7187),
         ] {
+            let mut no_mark = MidQuestContext { status: QuestStatus::Started, level: 75, active_npc_talk_id: elder, ..Default::default() };
+            assert!(on_kill(qid, &no_mark, mob, &mut fixed_rng(0.0)).actions.is_empty());
+            no_mark.item_counts.insert(trophy, 100);
+            assert!(on_event(qid, &no_mark, "exchange", &mut fixed_rng(0.0)).actions.is_empty());
+
             let mut wctx = MidQuestContext { status: QuestStatus::Started, level: 75, active_npc_talk_id: elder, ..Default::default() };
             wctx.item_counts.insert(mark, 1);
             assert!(on_kill(qid, &wctx, mob, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(trophy, 1)])));
@@ -1353,8 +1377,10 @@ mod tests {
 
         let mut q626 = MidQuestContext { status: QuestStatus::Started, level: 65, ..Default::default() };
         q626.variables.insert("cond".to_owned(), "1".to_owned());
-        assert!(on_kill(626, &q626, 1658, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7169, 1)])));
-        assert!(on_kill(627, &q626, 1658, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7171, 1)])));
+        assert!(on_kill(626, &q626, 1520, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7169, 1)])));
+        assert!(on_kill(627, &q626, 1520, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7171, 1)])));
+        assert!(on_kill(626, &q626, 1658, &mut fixed_rng(0.0)).actions.is_empty());
+        assert!(on_kill(627, &q626, 1658, &mut fixed_rng(0.0)).actions.is_empty());
 
         let mut q632 = MidQuestContext { status: QuestStatus::Started, level: 65, ..Default::default() };
         q632.variables.insert("cond".to_owned(), "1".to_owned());

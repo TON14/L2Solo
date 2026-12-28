@@ -1466,6 +1466,9 @@ mod tests {
             )
             .unwrap()
         };
+        let mut out_menu_started = Vec::new();
+        handle_bypass_subclass(&runtime, &mut state, 1, &["subclass", "add-menu"], &mut out_menu_started);
+        assert!(extract_html(&out_menu_started).contains("Mimir's Elixir"));
         let mut out_add_started = Vec::new();
         handle_bypass_subclass(&runtime, &mut state, 1, &["subclass", "add", "12"], &mut out_add_started);
         assert!(extract_html(&out_add_started).contains("Mimir's Elixir"));
