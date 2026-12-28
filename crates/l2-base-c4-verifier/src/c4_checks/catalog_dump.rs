@@ -7224,8 +7224,8 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
     );
 
     // =========================================================================
-    // 37 FIXED ledger IDs (genuine compiled pure-core/catalog checks with
-    // positive + negative controls) + 1 honest PARTIAL ID (NEW-4.8)
+    // Ledger probes: genuine compiled pure-core checks with positive + negative
+    // controls; unmapped/partial items honestly report `passed: false`.
     // =========================================================================
 
     // P1-16: Clan hall door AOI arrival emits 0x4c+0x4d; toggle emits 0x4d only on state change.
@@ -7258,14 +7258,11 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         ),
     );
 
-    // NEW-1.13b: Canonical C4 resisted-skill system message ID (139).
-    let n113b_const = l2_hot_combat_core::effects::SYSMSG_RESISTED_SKILL;
-    let n113b_fn = l2_hot_combat_core::effects::resisted_skill_sysmsg_id();
-    let n113b_ok = n113b_const == 139 && n113b_fn == 139;
+    // NEW-1.13b: Constant-only resisted-skill system message ID (no pure-core predicate yet).
     record(
         "NEW-1.13b",
-        n113b_ok,
-        format!("SYSMSG_RESISTED_SKILL={n113b_const} fn={n113b_fn}"),
+        false,
+        "unmapped_in_pure_core: constant-only check (no pure-core predicate yet); verify via live server oracle".to_string(),
     );
 
     // NEW-2.6: Pet hunger (<50% -> 0.5x stats), autofeed (<55%), and starvation/offline precedence.
@@ -7385,24 +7382,27 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         format!("dismiss_order={n214_order:#x?} invite_reject_sysmsgs_ok={n214_ok}"),
     );
 
-    // NEW-3.1: Clan warehouse withdraw allows leader or CLAN_PRIV_VIEW_WAREHOUSE privilege holder.
-    let n31_ok = l2_clan_core::lifecycle::can_withdraw_clan_warehouse(true, 0)
-        && l2_clan_core::lifecycle::can_withdraw_clan_warehouse(
-            false,
-            l2_clan_core::lifecycle::CLAN_PRIV_VIEW_WAREHOUSE,
-        )
-        && l2_clan_core::lifecycle::can_withdraw_clan_warehouse(
+    // NEW-3.1: Probe the production clan warehouse access guard (`l2_trade_core::conservation::clan_warehouse_access_allowed`,
+    // wired in `l2-server/src/persistence.rs`).
+    let view_wh = l2_clan_core::lifecycle::CLAN_PRIV_VIEW_WAREHOUSE;
+    let other_privs = l2_clan_core::lifecycle::CLAN_PRIV_JOIN
+        | l2_clan_core::lifecycle::CLAN_PRIV_GIVE_TITLE
+        | l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST;
+    let n31_ok = !l2_trade_core::conservation::clan_warehouse_access_allowed(0, true, view_wh, view_wh)
+        && !l2_trade_core::conservation::clan_warehouse_access_allowed(0, false, view_wh, view_wh)
+        && !l2_trade_core::conservation::clan_warehouse_access_allowed(-1, true, view_wh, view_wh)
+        && l2_trade_core::conservation::clan_warehouse_access_allowed(1, true, 0, view_wh)
+        && !l2_trade_core::conservation::clan_warehouse_access_allowed(1, false, 0, view_wh)
+        && !l2_trade_core::conservation::clan_warehouse_access_allowed(1, false, other_privs, view_wh)
+        && l2_trade_core::conservation::clan_warehouse_access_allowed(1, false, view_wh, view_wh)
+        && l2_trade_core::conservation::clan_warehouse_access_allowed(
+            1,
             false,
             l2_clan_core::lifecycle::CLAN_PRIV_ALL,
+            view_wh,
         )
-        && !l2_clan_core::lifecycle::can_withdraw_clan_warehouse(false, 0)
-        && !l2_clan_core::lifecycle::can_withdraw_clan_warehouse(
-            false,
-            l2_clan_core::lifecycle::CLAN_PRIV_JOIN
-                | l2_clan_core::lifecycle::CLAN_PRIV_GIVE_TITLE
-                | l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
-        );
-    record("NEW-3.1", n31_ok, format!("clan_warehouse_withdraw_matrix_ok={n31_ok}"));
+        && l2_trade_core::conservation::clan_warehouse_access_allowed(5, false, view_wh, view_wh);
+    record("NEW-3.1", n31_ok, format!("clan_warehouse_access_allowed_matrix_ok={n31_ok}"));
 
     // NEW-4.3: Raid healer casts strictly below 50% HP (max=0, hp=0, NaN, inf rejected).
     let n43_ok = l2_hot_world_core::npc_ai::raid_healer_should_heal(49.0, 100.0)
@@ -7724,7 +7724,7 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
     record("NEW-4.7", n47_ok, format!("raid_leash_and_anti_glitch_tp_ok={n47_ok}"));
 
     // =========================================================================
-    // 6 newly-landed pure-core checks + 1 honest PARTIAL ID (NEW-4.8)
+    // Newly-landed pure-core checks + honest partial/unwired ledger items
     // =========================================================================
 
     // P1-M01: Guild Master direct talk routes through primary-service flags
@@ -7827,32 +7827,40 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         .all(l2_skills_core::lifecycle::is_remove_m_power_skill)
         && !l2_skills_core::lifecycle::is_remove_m_power_skill(1285)
         && !l2_skills_core::lifecycle::is_remove_m_power_skill(368);
-    let seed_cond_ok = (1288..=1294).all(|sid| {
+    let remove_seed_cond_ok = (1288..=1294).all(|sid| {
         resolve_rule(sid, 1, "Seed Combo", 0.0, 0.0, true, 0.0)
             .condition
             .is_some_and(|c| !c.elemental_seeds.is_empty())
     });
-    let n18_ok = target_me_ok && transmit_ok && remove_ok && seed_cond_ok;
+    let noblesse_seed_cond_ok = [1326_i32, 1327].into_iter().all(|sid| {
+        resolve_rule(sid, 1, "Noblesse", 0.0, 0.0, true, 0.0)
+            .condition
+            .is_some_and(|c| !c.elemental_seeds.is_empty())
+    });
     record(
         "NEW-1.8",
-        n18_ok,
+        false,
         format!(
-            "target_me={target_me_ok} transmit={transmit_ok} remove={remove_ok} seed_cond_1288_1294={seed_cond_ok} (368:{:?} 1285:{:?} 1289:{:?}; note 1326/1327 lack elemental_seeds cond)",
+            "runtime_gap: 1326/1327 lack elemental_seeds condition in skill_rules_data.rs (noblesse_seed_cond={noblesse_seed_cond_ok}) and is_transmit_m_power_skill/is_remove_m_power_skill classifiers are unused in l2-server (target_me={target_me_ok} transmit={transmit_ok} remove={remove_ok} seed_cond_1288_1294={remove_seed_cond_ok} 368:{:?} 1285:{:?} 1289:{:?})",
             sem_368.effect, sem_1285.effect, sem_1289.effect
         ),
     );
 
-    // NEW-1.12: mp_consume_diff, music_reuse_mul, summon-shot/pet-food/summon-pet classifiers,
-    // and fishing_mastery_level_cap.
+    // NEW-1.12: mp_consume_diff, music_reuse_mul, and fishing_mastery_level_cap are wired,
+    // but the 4 summon-shot/pet-food/summon-pet direct-cast classifiers remain deferred no-ops.
     let mut n112_mods = EffectStatModifiers::default();
     n112_mods.apply_stat("physicalMpConsumeDiff", 5.0);
     n112_mods.apply_stat("magicalMpConsumeDiff", -3.0);
     n112_mods.apply_stat("musicMpConsumeDiff", 4.0);
     n112_mods.apply_stat("musicReuseMul", 0.75);
-    let n112_ok = l2_skills_core::lifecycle::fishing_mastery_level_cap(-1) == 10
+    let n112_wired_ok = l2_skills_core::lifecycle::fishing_mastery_level_cap(-1) == 10
         && l2_skills_core::lifecycle::fishing_mastery_level_cap(0) == 10
         && l2_skills_core::lifecycle::fishing_mastery_level_cap(5) == 25
-        && l2_skills_core::lifecycle::is_summon_soul_shot_skill(2033)
+        && (n112_mods.physical_mp_consume_diff - 5.0).abs() < 1e-12
+        && (n112_mods.magic_mp_consume_diff + 3.0).abs() < 1e-12
+        && (n112_mods.music_mp_consume_diff - 4.0).abs() < 1e-12
+        && (n112_mods.music_reuse_mul - 0.75).abs() < 1e-12;
+    let n112_deferred_classifiers_ok = l2_skills_core::lifecycle::is_summon_soul_shot_skill(2033)
         && !l2_skills_core::lifecycle::is_summon_soul_shot_skill(2008)
         && l2_skills_core::lifecycle::is_summon_spirit_shot_skill(2008)
         && l2_skills_core::lifecycle::is_summon_spirit_shot_skill(2009)
@@ -7862,15 +7870,13 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
             .all(l2_skills_core::lifecycle::is_food_for_pet_skill)
         && !l2_skills_core::lifecycle::is_food_for_pet_skill(2046)
         && l2_skills_core::lifecycle::is_summon_pet_skill(2046)
-        && !l2_skills_core::lifecycle::is_summon_pet_skill(2048)
-        && (n112_mods.physical_mp_consume_diff - 5.0).abs() < 1e-12
-        && (n112_mods.magic_mp_consume_diff + 3.0).abs() < 1e-12
-        && (n112_mods.music_mp_consume_diff - 4.0).abs() < 1e-12
-        && (n112_mods.music_reuse_mul - 0.75).abs() < 1e-12;
+        && !l2_skills_core::lifecycle::is_summon_pet_skill(2048);
     record(
         "NEW-1.12",
-        n112_ok,
-        format!("fishing_cap_shots_pet_mp_diff_music_reuse_ok={n112_ok}"),
+        false,
+        format!(
+            "runtime_gap: direct-cast is_summon_soul_shot_skill/is_summon_spirit_shot_skill/is_food_for_pet_skill/is_summon_pet_skill remain deferred no-ops in skills.rs (classifiers_ok={n112_deferred_classifiers_ok}; mp_consume_diff+music_reuse_mul+fishing_mastery_level_cap wired_ok={n112_wired_ok})"
+        ),
     );
 
     // NEW-2.13: Cubic debuff land chance uses cubic_action_spec power via sqrt(power)/m_def*11
@@ -7970,60 +7976,12 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         ),
     );
 
-    // NEW-4.9: GeodataWorld::{is_flat_cell_16u, get_test_pos, set_static_field, static_water_bounds_at}
-    // (wired in geodata.rs + clan_hall.rs startup; NpcWorld::remove_npc_hate_if wired in combat.rs).
-    let n49_ok = {
-        let mut world = l2_geodata_core::GeodataWorld::new();
-        let (rx, ry) = (20, 18);
-        let mut index = vec![0i32; 65_536];
-        let mut bytes = vec![0u8];
-        bytes.extend_from_slice(&(-200i16).to_le_bytes());
-        let cliff_off = bytes.len() as i32;
-        bytes.push(0u8);
-        bytes.extend_from_slice(&(-184i16).to_le_bytes()); // +16u step cliff
-        index[(1 << 8) + 1] = cliff_off;
-        if world.register_region(rx, ry, index, bytes).is_ok() {
-            let flat_ok = world.is_flat_cell_16u(400, 400, -200) == Some(true)
-                && world.is_flat_cell_16u(120, 136, -200) == Some(false);
-            let mut rolls = [100u32, 200u32].into_iter();
-            let pos_ok = world
-                .get_test_pos(rx, ry, -200, || rolls.next().unwrap_or(0))
-                .is_some_and(|(tx, ty, tz)| {
-                    tz == -200 && world.is_flat_cell_16u(tx, ty, tz) == Some(true)
-                });
-            let wet_marked = world.set_static_field(
-                400,
-                400,
-                432,
-                432,
-                -250,
-                -100,
-                l2_geodata_core::STATIC_FIELD_WATER,
-                0x01,
-            );
-            let dry_marked = world.set_static_field(
-                800,
-                800,
-                832,
-                832,
-                -100,
-                0,
-                l2_geodata_core::STATIC_FIELD_WATER,
-                0x02,
-            );
-            let bounds_ok = wet_marked == 16
-                && dry_marked == 0
-                && world.static_water_bounds_at(408, 408) == Some((-250, -100))
-                && world.static_water_bounds_at(808, 808).is_none();
-            flat_ok && pos_ok && bounds_ok
-        } else {
-            false
-        }
-    };
+    // NEW-4.9: static_water_bounds_at is unwired in Base C4 and is_flat_cell_16u/get_test_pos
+    // are only exercised via bots (`nearest_walkable_point`).
     record(
         "NEW-4.9",
-        n49_ok,
-        format!("geodata_flat_test_pos_static_water_ok={n49_ok}"),
+        false,
+        "unmapped_in_pure_core: static_water_bounds_at unwired in Base C4 and is_flat_cell_16u/get_test_pos are bots-only (nearest_walkable_point)".to_string(),
     );
 
     probes
@@ -9772,13 +9730,15 @@ const BOAT_DEFS: &[BoatDef] = &[
 
         let skills = load_skills(&data_dir).expect("load_skills");
         let probes = load_ledger_probes(&skills);
-        let new48 = probes.get("NEW-4.8").expect("missing partial probe NEW-4.8");
-        assert!(!new48.passed, "NEW-4.8 must honestly report false on current HEAD");
+        for id in ["NEW-1.8", "NEW-1.12", "NEW-1.13b", "NEW-4.8", "NEW-4.9"] {
+            let p = probes.get(id).unwrap_or_else(|| panic!("missing honest-false probe {id}"));
+            assert!(!p.passed, "partial/unmapped item {id} must honestly report false on current HEAD");
+        }
         for id in [
-            "P1-10", "P1-11", "P1-16", "P1-M01", "NEW-1.1", "NEW-1.5", "NEW-1.6", "NEW-1.8",
-            "NEW-1.11", "NEW-1.12", "NEW-1.13b", "NEW-1.13c", "NEW-2.6", "NEW-2.7", "NEW-2.9",
-            "NEW-2.12", "NEW-2.13", "NEW-2.14", "NEW-3.1", "NEW-3.4", "NEW-3.10", "NEW-3.11",
-            "NEW-4.1", "NEW-4.2", "NEW-4.3", "NEW-4.4", "NEW-4.5", "NEW-4.6", "NEW-4.7", "NEW-4.9",
+            "P1-10", "P1-11", "P1-16", "P1-M01", "NEW-1.1", "NEW-1.5", "NEW-1.6", "NEW-1.11",
+            "NEW-1.13c", "NEW-2.6", "NEW-2.7", "NEW-2.9", "NEW-2.12", "NEW-2.13", "NEW-2.14",
+            "NEW-3.1", "NEW-3.4", "NEW-3.10", "NEW-3.11", "NEW-4.1", "NEW-4.2", "NEW-4.3",
+            "NEW-4.4", "NEW-4.5", "NEW-4.6", "NEW-4.7",
         ] {
             let p = probes.get(id).unwrap_or_else(|| panic!("missing fixed probe {id}"));
             assert!(p.passed, "fixed probe {id} failed: {}", p.detail);
