@@ -94,6 +94,7 @@ pub use npc_world::probe_npc_and_quest_regen;
 pub use quest_adapters::{probe_quest_family_context_fields, resolve_quest_action_item_give};
 pub use quests::{registered_handles_npc_for_quest, registered_has_quest, registered_npc_ids_for_quest, registered_quest_summary, RegisteredQuestSummary};
 pub use summon::{probe_summon_action_dispatch, SummonActionDispatchProbe};
+mod monrace;
 mod rift;
 mod session;
 mod seven_signs;
@@ -1905,6 +1906,7 @@ impl GameRuntime {
         arena::tick_arena_duel(&mut state, now_ms, &mut outbound);
         fishing::tick_fishing(&mut state, now_ms, &mut outbound);
         any_moved |= vehicles::tick_vehicles(&self.world_data, &self.store, &mut state, now_ms, dt_sec, &mut outbound);
+        monrace::tick_monrace(&mut state, now_ms, &mut outbound);
         let rift_now_ms = state.epoch_now_ms();
         rift::tick_rift(
             &self.world_data,
