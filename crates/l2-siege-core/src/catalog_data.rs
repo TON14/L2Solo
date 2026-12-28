@@ -5453,7 +5453,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 422.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5493,7 +5493,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 384.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5533,7 +5533,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 360.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5573,7 +5573,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 336.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5613,7 +5613,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 336.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5653,7 +5653,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 336.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5693,7 +5693,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 313.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5733,7 +5733,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 313.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5773,7 +5773,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 360.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5813,7 +5813,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 336.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5853,7 +5853,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 336.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5893,7 +5893,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 336.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5933,7 +5933,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 313.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -5973,7 +5973,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 313.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6013,12 +6013,12 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "innadril_siege_clan",
         help_radius: 1200,
-        exp: 313.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
         self_id: 12601,
-        kind: "Citizen",
+        kind: "Guard",
         name: "Raybell",
         title: "Sir",
         level: 70,
@@ -6053,7 +6053,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "",
         help_radius: 0,
-        exp: 490.0,
+        exp: 0.1,
         sp: 10.0,
     },
     SiegeNpcTemplateDef {
@@ -6093,7 +6093,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "",
         help_radius: 0,
-        exp: 40.0,
+        exp: 0.1,
         sp: 10.0,
     },
     SiegeNpcTemplateDef {
@@ -6133,7 +6133,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "",
         help_radius: 0,
-        exp: 490.0,
+        exp: 0.1,
         sp: 10.0,
     },
     SiegeNpcTemplateDef {
@@ -6173,12 +6173,12 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "",
         help_radius: 0,
-        exp: 490.0,
+        exp: 0.1,
         sp: 10.0,
     },
     SiegeNpcTemplateDef {
         self_id: 12792,
-        kind: "Citizen",
+        kind: "Guard",
         name: "Daven",
         title: "Messenger",
         level: 70,
@@ -6253,7 +6253,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 384.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6293,7 +6293,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 422.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6333,7 +6333,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 360.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6373,7 +6373,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 336.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6413,7 +6413,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 336.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6453,7 +6453,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 313.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6493,7 +6493,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 360.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6533,7 +6533,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 336.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6573,7 +6573,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 336.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6613,7 +6613,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 313.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6653,7 +6653,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 313.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6693,7 +6693,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 1200,
-        exp: 313.0,
+        exp: 0.1,
         sp: 1.0,
     },
     SiegeNpcTemplateDef {
@@ -6733,7 +6733,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 600,
-        exp: 313.0,
+        exp: 0.0,
         sp: 10.0,
     },
     SiegeNpcTemplateDef {
@@ -6773,7 +6773,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 600,
-        exp: 313.0,
+        exp: 0.0,
         sp: 10.0,
     },
     SiegeNpcTemplateDef {
@@ -6813,7 +6813,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "goddard_siege_clan",
         help_radius: 600,
-        exp: 313.0,
+        exp: 0.0,
         sp: 10.0,
     },
     SiegeNpcTemplateDef {
@@ -6853,7 +6853,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         reuse_time: 0,
         clan_name: "null",
         help_radius: 0,
-        exp: 313.0,
+        exp: 0.0,
         sp: 10.0,
     },
     SiegeNpcTemplateDef {

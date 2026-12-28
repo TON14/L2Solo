@@ -6456,7 +6456,19 @@ fn load_manor_services(
                     })
                     .unwrap_or_else(|| (default_name.to_string(), String::new()));
                 templates.entry(npc_id).or_insert_with(|| {
-                    Arc::new(synthetic_town_npc_template(npc_id, &name, &title, npc_kind))
+                    let mut tmpl = synthetic_town_npc_template(npc_id, &name, &title, npc_kind);
+                    if npc_id == 12_824 {
+                        // Canonical C4 Goddard mass gatekeeper stats.
+                        tmpl.level = 56;
+                        tmpl.max_hp = 2725.0;
+                        tmpl.max_mp = 918.8;
+                        tmpl.p_atk = 405.96;
+                        tmpl.p_def = 228.40;
+                        tmpl.m_atk = 277.22;
+                        tmpl.m_def = 167.13;
+                        tmpl.size = 23.5;
+                    }
+                    Arc::new(tmpl)
                 });
                 spawns.push(NpcSpawnArea {
                     self_id: format!("{role}_{castle_id}_{npc_id}"),
@@ -6698,10 +6710,10 @@ const ZIGGURAT_SPAWNS: &[(u32, i32, i32, i32, i32)] = &[
     (8107, -51920, 79104, -4736, 0),
     (8100, 117872, 132800, -4824, 32500),
     (8108, 118640, 132800, -4824, 16500),
-    (8101, 82688, 209216, -5432, 32500),
-    (8109, 83440, 209216, -5432, 16500),
-    (8102, 171936, -17600, -4896, 48457),
-    (8110, 172649, -17599, -4896, 32768),
+    (8101, 171936, -17600, -4899, 32500),
+    (8109, 172672, -17600, -4897, 0),
+    (8102, 82688, 209216, -5437, 32500),
+    (8110, 83440, 209216, -5440, 16500),
     (8114, 42590, 143933, -5376, 16384),
     (8120, 43375, 143937, -5376, 16384),
     (8115, 45800, 170296, -4976, 0),
@@ -6783,7 +6795,7 @@ fn append_synthetic_gatekeeper_spawns(out: &mut Vec<NpcSpawnArea>) {
                 head,
             }],
             total: 1,
-            respawn_sec: 15,
+            respawn_sec: 60,
             bias_sec: 0,
             period: SpawnPeriod::Always,
         })
@@ -7464,9 +7476,9 @@ mod tests {
             .values()
             .filter(|template| template.strong_type_max_hp_mul != 1.0)
             .collect();
-        assert_eq!(strong.len(), 848, "expected 848 Strong Type NPC templates");
+        assert_eq!(strong.len(), 853, "expected 853 Strong Type NPC templates");
         for (mul, expected) in [
-            (0.5_f64, 101_usize),
+            (0.5_f64, 106_usize),
             (2.0, 233),
             (3.0, 108),
             (4.0, 160),
@@ -7667,20 +7679,21 @@ mod tests {
         // + 2 Seven Signs Gnosis herald NPCs (8093 Preacher of Doom, 8094 Orator of Revelations) = 3,933.
         // + 600 enchanted summon templates (13253..=13852) in summons.json = 4,533.
         // + 1,048 active C4 NPC templates in c4_missing_active_npcs.json = 5,581.
-        assert_eq!(world.npc_templates.len(), 5581);
+        // + 8 fishing monster templates (13245..=13252) = 5,589.
+        assert_eq!(world.npc_templates.len(), 5589);
         // Added quest NPCs must carry collision.size (not silently fall back to 16.0).
         for &(id, expected_size) in &[
-            (8147_u32, 17.5_f64),
+            (8147_u32, 19.7_f64),
             (8256, 23.0),
-            (8371, 26.0),
-            (8378, 26.0),
-            (8453, 23.0),
-            (8508, 30.0),
-            (8516, 30.0),
-            (8520, 22.5),
-            (8661, 28.0),
-            (8665, 12.0),
-            (8706, 18.0),
+            (8371, 29.0),
+            (8378, 41.0),
+            (8453, 21.0),
+            (8508, 45.5),
+            (8516, 45.0),
+            (8520, 20.5),
+            (8661, 46.5),
+            (8665, 19.0),
+            (8706, 16.0),
         ] {
             let tpl = world
                 .npc_templates
@@ -8041,9 +8054,11 @@ mod tests {
         // (+150 animal, +60 construct -> +210 race bonus stat = 1,009; +90 undead = 458).
         // + 1,048 active C4 NPC templates in c4_missing_active_npcs.json carrying traits.race = 4,050
         // (+229 race bonus stat = 1,238; +586 undead = 1,044).
+        // + 8 fishing monster templates (13245..=13252) carrying traits.race = 4,058
+        // (+4 race bonus stat: beast/construct/plant = 1,242; +1 undead = 1,045).
         assert_eq!(
             templates.iter().filter(|t| !t.race.is_empty()).count(),
-            4050,
+            4058,
             "templates with traits.race"
         );
         assert_eq!(
@@ -8051,12 +8066,12 @@ mod tests {
                 .iter()
                 .filter(|t| l2_hot_combat_core::race_stat(&t.race).is_some())
                 .count(),
-            1238,
+            1242,
             "templates mapping to a race bonus stat"
         );
         assert_eq!(
             templates.iter().filter(|t| t.undead).count(),
-            1044,
+            1045,
             "undead templates under NpcTraits.isUndead"
         );
         // + 243 active C4 NPC templates with bound passive vulnerability/resistance

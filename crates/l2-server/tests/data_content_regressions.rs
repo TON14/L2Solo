@@ -171,7 +171,7 @@ fn minion_counts(file: &str, boss_id: i64) -> HashMap<i64, (i64, i64)> {
 #[test]
 fn issue_161_group_leader_minion_counts_match_c4() {
     let expected: &[MinionSuite] = &[
-        (1434, &[(1435, 1, 1), (1436, 4, 4), (1823, 2, 2), (1437, 1, 1)]),
+        (1434, &[(1435, 1, 1), (1436, 4, 4), (1823, 2, 2)]),
         (947, &[(945, 2, 2), (946, 1, 1)]),
         (950, &[(948, 1, 1), (949, 2, 2)]),
         (953, &[(951, 2, 2), (952, 1, 1)]),
@@ -849,7 +849,6 @@ fn c4_npc_con_scaled_max_hp_for_guards_summons_and_half_hp_mobs() {
         (12192, "Reanimated Man A", 2915.0),
         (12194, "Corrupted Man A", 2490.0),
         (7732, "Ol Mahum Pilgrim", 1279.0),
-        (922, "Maille Lizardman Warrior", 385.0),
         // Positive controls: unchanged CON-scaled guard and monster templates.
         (8292, "Andrei", 4551.0),
         (122, "Aracne", 2245.18),
@@ -874,6 +873,13 @@ fn c4_npc_con_scaled_max_hp_for_guards_summons_and_half_hp_mobs() {
         world.npc_templates[&7039].effective_max_hp(),
         world.npc_templates[&8292].effective_max_hp()
     );
+    // 922 carries C4 Strong Type 0.5x (skill 4311) with pre-0.5x stored maxHp so effective HP is 385.
+    let liz = world.npc_templates.get(&922).expect("missing NPC template 922");
+    assert_eq!(liz.name, "Maille Lizardman Warrior");
+    assert_eq!(liz.base_con, 43);
+    assert_eq!(liz.strong_type_max_hp_mul, 0.5);
+    assert_eq!(liz.max_hp, 770.0);
+    assert_eq!(liz.effective_max_hp(), 385.0);
 }
 
 #[test]
