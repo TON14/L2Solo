@@ -5157,11 +5157,17 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
 
     let mut special_teleporters: HashMap<u32, Vec<SpecialTeleporterDef>> = HashMap::new();
     let mut seen_special_keys: HashSet<(u32, String)> = HashSet::new();
-    if let Some(sp_rows) = root.get("specialTeleporters") {
-        let sp_arr = sp_rows
-            .as_array()
-            .ok_or_else(|| tp_schema_err(&path, "'specialTeleporters' must be an array"))?;
-        for (idx, row) in sp_arr.iter().enumerate() {
+    let sp_arr = root
+        .get("specialTeleporters")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'specialTeleporters' array"))?;
+    if sp_arr.is_empty() {
+        return Err(tp_schema_err(
+            &path,
+            "'specialTeleporters' array must not be empty",
+        ));
+    }
+    for (idx, row) in sp_arr.iter().enumerate() {
             let ctx = format!("specialTeleporters[{idx}]");
             let npc_id = tp_req_u32(row, "npcId", &path, &ctx)?;
             let category = tp_req_str(row, "category", &path, &ctx)?;
@@ -5242,7 +5248,6 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
                     list,
                     routes,
                 });
-        }
     }
 
     Ok(TeleportCatalog {
@@ -6370,11 +6375,14 @@ pub fn load_seven_signs_npcs(
             })
             .collect();
     }
-    if let Some(pt_val) = root.get("priestTravel") {
-        let pt_obj = pt_val
-            .as_object()
-            .ok_or_else(|| tp_schema_err(&path, "'priestTravel' must be an object"))?;
-        for (npc_key, rows_val) in pt_obj {
+    let pt_obj = root
+        .get("priestTravel")
+        .and_then(JsonValue::as_object)
+        .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'priestTravel' object"))?;
+    if pt_obj.is_empty() {
+        return Err(tp_schema_err(&path, "'priestTravel' object must not be empty"));
+    }
+    for (npc_key, rows_val) in pt_obj {
             let npc_id = npc_key.parse::<u32>().map_err(|_| {
                 tp_schema_err(&path, format!("priestTravel key '{npc_key}' is not a valid u32"))
             })?;
@@ -6393,10 +6401,10 @@ pub fn load_seven_signs_npcs(
                 let parts = row
                     .as_array()
                     .ok_or_else(|| tp_schema_err(&path, format!("{ctx} must be an array")))?;
-                if parts.len() < 5 {
+                if parts.len() != 5 {
                     return Err(tp_schema_err(
                         &path,
-                        format!("{ctx} expected at least 5 elements"),
+                        format!("{ctx} expected exactly 5 elements"),
                     ));
                 }
                 let name = parts[0]
@@ -6433,7 +6441,6 @@ pub fn load_seven_signs_npcs(
                 });
             }
             catalog.priest_travel.insert(npc_id, dests);
-        }
     }
 
     if let Some(monsters) = root.get("monsters").and_then(JsonValue::as_object) {
@@ -7427,6 +7434,7 @@ pub fn load_npc_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadErr
             "c4_heine.json",
             "c4_goddard_rune.json",
             "c4_symbol_makers.json",
+            "c4_special_teleporters.json",
         ] {
             let p = spawns_dir.join(fname);
             if p.exists() {

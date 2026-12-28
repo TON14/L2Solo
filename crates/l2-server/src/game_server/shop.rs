@@ -334,12 +334,15 @@ fn check_restricted_shop_access(
     if let Some(castle_id) = super::siege::chamberlain_castle_id(world_data, npc_self_id)
         .or_else(|| world_data.castle_services.role_castle_id("mercenary", npc_self_id))
     {
-        let clan_id = store
-            .lock()
-            .ok()
-            .and_then(|st| st.character_by_id(char_id))
-            .map(|ch| ch.clan_id)
-            .unwrap_or(0);
+        let clan_id = match store.lock() {
+            Ok(st) => st.character_by_id(char_id).map_or(0, |ch| ch.clan_id),
+            Err(err) => {
+                eprintln!(
+                    "l2-server: store lock poisoned during restricted shop check for npc {npc_self_id}: {err}"
+                );
+                return Err("Castle shop is temporarily unavailable.");
+            }
+        };
         if !super::siege::is_castle_owner(state, castle_id, clan_id) {
             return Err("Only the castle owner clan may purchase from this shop.");
         }
@@ -481,8 +484,12 @@ pub(super) fn handle_bypass_buy_shop(
 
     let mut prices = HashMap::with_capacity(entries.len());
     let mut base_prices = HashMap::with_capacity(entries.len());
+    let mut seen_item_ids = HashSet::with_capacity(entries.len());
     let mut rows = Vec::with_capacity(entries.len() * PURCHASE_LIST_F64_STRIDE);
     for (self_id, entry_base_price) in entries {
+        if !seen_item_ids.insert(self_id) {
+            continue;
+        }
         let Some(wire) = runtime.world_data.item_wire.get(&self_id) else {
             continue;
         };
@@ -2158,5 +2165,102 @@ mod tests {
         let (list_id, _) = open_buy_shop(&runtime, &mut state, conn_id);
         let buy_ops = buy_one_line(&runtime, &mut state, conn_id, list_id, first_buy_item(12833) as u32, 1);
         assert!(buy_ops.contains(&0x1b), "active owner CH must buy successfully, got {buy_ops:?}");
+    }
+
+    #[test]
+    fn purchase_list_deduplicates_item_ids_in_first_seen_order() {
+        let (_temp, runtime, conn_id, char_id, _) = setup_lector_shop_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let (px, py, pz) = {
+            let s = state.hot_world.get_entity(char_id as u32).unwrap();
+            (s.x.round() as i32, s.y.round() as i32, s.z.round() as i32)
+        };
+        let owner_clan = runtime
+            .store
+            .lock()
+            .unwrap()
+            .create_clan("DedupOwnerClan", char_id)
+            .unwrap();
+        super::siege::ensure_castles_initialized(&mut state.sim, &runtime.store, 0);
+        set_castle(&mut state, 1, Some(owner_clan.id), 0, 0);
+        let now_sec = state.epoch_now_ms() / 1000;
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .upsert_clan_hall(&crate::persistence::ClanHallRow {
+                hall_id: 43,
+                owner_clan_id: owner_clan.id,
+                state: 0,
+                item_level: 2,
+                service_due_at: now_sec + 3600,
+                ..Default::default()
+            })
+            .unwrap();
+
+        let talk_npc = |rt: &GameRuntime, st: &mut WorldState, npc_id: u32| {
+            let oid = super::super::teleport::tests::spawn_npc_in_world(&rt.world_data, st, npc_id, px, py, pz);
+            let name = st.npc_world.npcs[&oid].template.name.clone();
+            let title = st.npc_world.npcs[&oid].template.title.clone();
+            st.sessions.get_mut(&conn_id).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                self_id: npc_id,
+                object_id: oid,
+                name,
+                title,
+            });
+        };
+
+        for npc_id in [12833u32, 12316u32, 7002u32] {
+            talk_npc(&runtime, &mut state, npc_id);
+            let mut out = Vec::new();
+            runtime.on_html_link(&mut state, conn_id, "buy-shop npc", &mut out);
+            let pkts = packets_from(&out);
+            assert_eq!(
+                pkts.iter().map(|p| p[0]).collect::<Vec<_>>(),
+                vec![0x11, 0x25],
+                "expected PurchaseList for npc {npc_id}"
+            );
+            let mut r = PacketReader::new(&pkts[0]);
+            let _adena = r.read_d().unwrap();
+            let _list_id = r.read_d().unwrap();
+            let count = r.read_h().unwrap() as usize;
+            let mut seen = HashSet::new();
+            let mut ordered = Vec::with_capacity(count);
+            for _ in 0..count {
+                let _class1 = r.read_h().unwrap();
+                let _temp_id = r.read_d().unwrap();
+                let self_id = r.read_d().unwrap() as u32;
+                let _amount = r.read_d().unwrap();
+                let _class2 = r.read_h().unwrap();
+                let _unknown = r.read_h().unwrap();
+                let _body = r.read_d().unwrap();
+                let _enchant = r.read_h().unwrap();
+                let _pad1 = r.read_h().unwrap();
+                let _pad2 = r.read_h().unwrap();
+                let _price = r.read_d().unwrap();
+                assert!(
+                    seen.insert(self_id),
+                    "duplicate self_id {self_id} in PurchaseList (0x11) for npc {npc_id}"
+                );
+                ordered.push(self_id);
+            }
+            assert!(!ordered.is_empty(), "empty PurchaseList for npc {npc_id}");
+        }
+
+        // Unassigned mercenary manager 12321 is blocked on buy-shop, so verify its catalog dedup directly.
+        talk_npc(&runtime, &mut state, 12321);
+        let mut out_12321 = Vec::new();
+        runtime.on_html_link(&mut state, conn_id, "buy-shop npc", &mut out_12321);
+        assert!(packets_from(&out_12321).iter().all(|p| p[0] != 0x11));
+        let entries_12321 = npc_shop_buy_lists::fetch_for_npc(12321);
+        let mut seen_12321 = HashSet::new();
+        for entry in &entries_12321 {
+            assert!(
+                seen_12321.insert(entry.self_id),
+                "duplicate self_id {} in shop catalog for npc 12321",
+                entry.self_id
+            );
+        }
+        assert!(!entries_12321.is_empty());
     }
 }

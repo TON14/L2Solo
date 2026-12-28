@@ -17,8 +17,8 @@
     "verification/c4/data-audit/c4-full-recipe-snapshot.json (public-safe full C4 recipe snapshot: 782 canonical rows with four-build NPC fees and public CSV fee divergence)"
   ],
   "sourceFiles": {
-    "crates/l2-items-core/src/npc_shop_buy_lists_data.rs": "f26f509cd273186f9dacdad199f79b2d5a3f738bb82fc9ee4f3a49c20a621e82",
-    "crates/l2-server/src/data_loader.rs": "958744d564f3b63fe40ae32000ebb289005191a80a27e6af9e2bc4dae67cb6f1",
+    "crates/l2-items-core/src/npc_shop_buy_lists_data.rs": "15b0aa676b4e076b6ab11f85a8cc91cdd8c3ee9646d4648bf0ce3b34dfb0e009",
+    "crates/l2-server/src/data_loader.rs": "8e01378e0ea5ccf69627c6554ebb185ca46dd252f7bf6ce3efaebbfc37eb3e0a",
     "data/Items/Armors/armors.json": "c1a57ac1ed43e88720eb29d574a46966f6a1d2b0b02a6272500d861afe53c231",
     "data/Items/Armors/c4_a_grade.json": "4d09b9ba9779a57e884ecd0817d7b982a8f7f69c1039d8f246f682a76464266d",
     "data/Items/Armors/c4_b_grade.json": "48df418caf80ef4fa74c79379005ca22fd02bd19d109014e88bfcdd86b4d3779",

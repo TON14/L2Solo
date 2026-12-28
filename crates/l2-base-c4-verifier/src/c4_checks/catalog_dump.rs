@@ -118,6 +118,7 @@ const NPC_SPAWN_FILES: &[&str] = &[
     "c4_heine.json",
     "c4_goddard_rune.json",
     "c4_symbol_makers.json",
+    "c4_special_teleporters.json",
 ];
 
 const LATE_TOWN_NPC_SYNTHETIC: &[(u32, &str, &str, &str, i32, i32, i32)] = &[
@@ -5051,12 +5052,15 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
         });
     }
 
-    if let Some(sp_val) = tp.get("specialTeleporters") {
-        let sp_arr = sp_val
-            .as_array()
-            .ok_or_else(|| format!("invalid specialTeleporters array in {}", tp_path.display()))?;
-        let mut seen_sp_keys: BTreeSet<(i32, String)> = BTreeSet::new();
-        for (idx, sp) in sp_arr.iter().enumerate() {
+    let sp_arr = tp
+        .get("specialTeleporters")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing or invalid specialTeleporters array in {}", tp_path.display()))?;
+    if sp_arr.is_empty() {
+        return Err(format!("specialTeleporters is empty in {}", tp_path.display()));
+    }
+    let mut seen_sp_keys: BTreeSet<(i32, String)> = BTreeSet::new();
+    for (idx, sp) in sp_arr.iter().enumerate() {
             let ctx = format!("specialTeleporters[{idx}]");
             let npc_id = i32::try_from(tp_req_u32(sp, "npcId", &ctx)?)
                 .map_err(|_| format!("{ctx}: npcId out of i32 range in {}", tp_path.display()))?;
@@ -5123,7 +5127,6 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
                     item_id,
                 });
             }
-        }
     }
 
     // 2. Castle teleports from required `data/World/c4_castle_services.json`
@@ -5292,72 +5295,74 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
             }
         }
     }
-    if let Some(pt_val) = ss.get("priestTravel") {
-        let ss_path = data_dir.join("World").join("c4_seven_signs.json");
-        let pt_obj = pt_val
-            .as_object()
-            .ok_or_else(|| format!("invalid priestTravel object in {}", ss_path.display()))?;
-        let sorted_pt: BTreeMap<&String, &Value> = pt_obj.iter().collect();
-        for (npc_key, rows_val) in sorted_pt {
-            let npc_id = npc_key.parse::<i32>().map_err(|_| {
-                format!("priestTravel key '{npc_key}' is not a valid i32 in {}", ss_path.display())
-            })?;
-            let rows = rows_val.as_array().ok_or_else(|| {
-                format!("priestTravel[{npc_key}] must be an array in {}", ss_path.display())
-            })?;
-            if rows.is_empty() {
+    let ss_path = data_dir.join("World").join("c4_seven_signs.json");
+    let pt_obj = ss
+        .get("priestTravel")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("missing or invalid priestTravel object in {}", ss_path.display()))?;
+    if pt_obj.is_empty() {
+        return Err(format!("priestTravel is empty in {}", ss_path.display()));
+    }
+    let sorted_pt: BTreeMap<&String, &Value> = pt_obj.iter().collect();
+    for (npc_key, rows_val) in sorted_pt {
+        let npc_id = npc_key.parse::<i32>().map_err(|_| {
+            format!("priestTravel key '{npc_key}' is not a valid i32 in {}", ss_path.display())
+        })?;
+        let rows = rows_val.as_array().ok_or_else(|| {
+            format!("priestTravel[{npc_key}] must be an array in {}", ss_path.display())
+        })?;
+        if rows.is_empty() {
+            return Err(format!(
+                "priestTravel[{npc_key}] must not be empty in {}",
+                ss_path.display()
+            ));
+        }
+        for (idx, row) in rows.iter().enumerate() {
+            let ctx = format!("priestTravel[{npc_key}][{idx}]");
+            let r = row
+                .as_array()
+                .ok_or_else(|| format!("{ctx} must be an array in {}", ss_path.display()))?;
+            if r.len() != 5 {
                 return Err(format!(
-                    "priestTravel[{npc_key}] must not be empty in {}",
+                    "{ctx} expected exactly 5 elements in {}",
                     ss_path.display()
                 ));
             }
-            for (idx, row) in rows.iter().enumerate() {
-                let ctx = format!("priestTravel[{npc_key}][{idx}]");
-                let r = row
-                    .as_array()
-                    .ok_or_else(|| format!("{ctx} must be an array in {}", ss_path.display()))?;
-                if r.len() < 5 {
-                    return Err(format!(
-                        "{ctx} expected at least 5 elements in {}",
-                        ss_path.display()
-                    ));
-                }
-                let dest_name = r[0]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        format!("{ctx}[0] must be a non-empty string in {}", ss_path.display())
-                    })?
-                    .to_string();
-                let x = r[1]
-                    .as_i64()
-                    .and_then(|v| i32::try_from(v).ok())
-                    .ok_or_else(|| format!("{ctx}[1] invalid i32 x in {}", ss_path.display()))?;
-                let y = r[2]
-                    .as_i64()
-                    .and_then(|v| i32::try_from(v).ok())
-                    .ok_or_else(|| format!("{ctx}[2] invalid i32 y in {}", ss_path.display()))?;
-                let z = r[3]
-                    .as_i64()
-                    .and_then(|v| i32::try_from(v).ok())
-                    .ok_or_else(|| format!("{ctx}[3] invalid i32 z in {}", ss_path.display()))?;
-                let price = r[4]
-                    .as_i64()
-                    .filter(|&p| p >= 0)
-                    .ok_or_else(|| format!("{ctx}[4] invalid non-negative price in {}", ss_path.display()))?;
-                out.push(TeleportDump {
-                    source: "seven_signs".to_string(),
-                    npc_id: Some(npc_id),
-                    list_name: Some("seven_signs_priest_travel".to_string()),
-                    dest_name,
-                    x,
-                    y,
-                    z,
-                    price,
-                    noblesse: false,
-                    item_id: (price > 0).then_some(ANCIENT_ADENA_ID),
-                });
-            }
+            let dest_name = r[0]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!("{ctx}[0] must be a non-empty string in {}", ss_path.display())
+                })?
+                .to_string();
+            let x = r[1]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| format!("{ctx}[1] invalid i32 x in {}", ss_path.display()))?;
+            let y = r[2]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| format!("{ctx}[2] invalid i32 y in {}", ss_path.display()))?;
+            let z = r[3]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| format!("{ctx}[3] invalid i32 z in {}", ss_path.display()))?;
+            let price = r[4]
+                .as_i64()
+                .filter(|&p| p >= 0)
+                .ok_or_else(|| format!("{ctx}[4] invalid non-negative price in {}", ss_path.display()))?;
+            out.push(TeleportDump {
+                source: "seven_signs".to_string(),
+                npc_id: Some(npc_id),
+                list_name: Some("seven_signs_priest_travel".to_string()),
+                dest_name,
+                x,
+                y,
+                z,
+                price,
+                noblesse: false,
+                item_id: (price > 0).then_some(ANCIENT_ADENA_ID),
+            });
         }
     }
     if let Some(festival) = ss.get("festival").and_then(Value::as_object) {
