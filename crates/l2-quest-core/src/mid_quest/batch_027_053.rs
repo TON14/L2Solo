@@ -368,8 +368,15 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
     MidEventNpcs::None
 }
 
-pub fn can_talk(id: i32, _ctx: &MidQuestContext) -> bool {
-    IDS.contains(&id)
+pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
+    if let Some(s) = special_bait(id) {
+        return ctx.is_started() || (!ctx.is_completed() && ctx.level >= s.min_level);
+    }
+    if let Some(c) = bait_chest(id) {
+        return ctx.is_started()
+            || (!ctx.is_completed() && ctx.level >= c.min_level && ctx.has_completed(c.prereq_quest));
+    }
+    false
 }
 
 fn bait_on_talk(s: &SpecialBaitSpec, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
@@ -401,7 +408,7 @@ fn bait_on_talk(s: &SpecialBaitSpec, ctx: &MidQuestContext, npc_id: i32) -> MidQ
         ));
     }
     let have = ctx.count(s.drop_item);
-    if have >= BAIT_TARGET_COUNT {
+    if ctx.cond() == 2 && have >= BAIT_TARGET_COUNT {
         return MidQuestOutcome::html_only(page(
             s.name,
             &format!(
@@ -511,9 +518,6 @@ fn chest_on_talk(c: &BaitChestSpec, ctx: &MidQuestContext, npc_id: i32) -> MidQu
     }
     if !ctx.is_started() {
         if npc_id != c.starter {
-            return MidQuestOutcome::none();
-        }
-        if ctx.is_completed() {
             return MidQuestOutcome::none();
         }
         if ctx.level < c.min_level {
@@ -818,6 +822,34 @@ mod tests {
             let m = meta(c.id).unwrap();
             assert_eq!(m.quest_items, &[c.inner_item]);
             assert!(!m.quest_items.contains(&c.chest_item));
+
+            // can_talk hides unstarted quests when under-level, completed, or missing prerequisite
+            assert!(!can_talk(c.id, &no_prereq));
+            assert!(can_talk(c.id, &ready));
+            let completed = MidQuestContext {
+                status: QuestStatus::Completed,
+                level: c.min_level,
+                completed_quests: vec![c.prereq_quest],
+                ..Default::default()
+            };
+            assert!(!can_talk(c.id, &completed));
         }
+
+        // Special bait can_talk gates on min_level & completion; finish link requires cond == 2
+        let s50 = &SPECIAL_BAITS[0];
+        let low50 = MidQuestContext { level: s50.min_level - 1, ..Default::default() };
+        assert!(!can_talk(s50.id, &low50));
+        let ok50 = MidQuestContext { level: s50.min_level, ..Default::default() };
+        assert!(can_talk(s50.id, &ok50));
+        let mut cond1_full = MidQuestContext {
+            status: QuestStatus::Started,
+            level: s50.min_level,
+            active_npc_talk_id: s50.starter,
+            ..Default::default()
+        };
+        cond1_full.variables.insert("cond".to_owned(), "1".to_owned());
+        cond1_full.item_counts.insert(s50.drop_item, 100);
+        let html_c1 = on_talk(s50.id, &cond1_full, s50.starter).html.unwrap_or_default();
+        assert!(!html_c1.contains("finish"), "cond == 1 must not show finish link");
     }
 }

@@ -84,6 +84,7 @@ fn maybe_spawn_fishing_monster(
 pub(super) struct ActiveFishingSession {
     pub fight: FishingFightState,
     pub rod_grade: FishingGrade,
+    pub lure_item_id: u32,
     pub is_beginner_lure: bool,
     pub next_tick_ms: u64,
 }
@@ -610,6 +611,7 @@ fn handle_cast_fishing(
         session.fishing = Some(ActiveFishingSession {
             fight,
             rod_grade,
+            lure_item_id: lure_u32,
             is_beginner_lure,
             next_tick_ms: now_ms.saturating_add(FISHING_TICK_MS),
         });
@@ -629,7 +631,7 @@ fn handle_cast_fishing(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_fight_action(
+pub(super) fn handle_fight_action(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
@@ -655,7 +657,7 @@ fn handle_fight_action(
             let active_lure = s
                 .fishing
                 .as_ref()
-                .map(|f| if f.is_beginner_lure { 7807 } else { 6519 });
+                .and_then(|f| i32::try_from(f.lure_item_id).ok());
             Some((
                 pid,
                 actor.char_id,
@@ -828,7 +830,11 @@ fn handle_fight_action(
                 return true;
             }
             let shot_note = if shot_used { " (shot bonus!)" } else { "" };
-            match award_caught_fish(world_data, store, state, conn_id, char_id, fish_item_id) {
+            let caught_item_id = active_lure_id
+                .and_then(|id| u32::try_from(id).ok())
+                .and_then(l2_items_core::fishing::special_lure_chest_item)
+                .unwrap_or(fish_item_id);
+            match award_caught_fish(world_data, store, state, conn_id, char_id, caught_item_id) {
                 Ok(fish_name) => {
                     let regen_pkt = encode_ex_fishing_hp_regen(
                         player_id as i32,
@@ -2213,6 +2219,7 @@ mod tests {
                 sess.fishing = Some(ActiveFishingSession {
                     fight,
                     rod_grade: FishingGrade::D,
+                    lure_item_id: 6519,
                     is_beginner_lure: false,
                     next_tick_ms: u64::MAX,
                 });
@@ -2301,6 +2308,7 @@ mod tests {
                 sess.fishing = Some(ActiveFishingSession {
                     fight,
                     rod_grade: FishingGrade::D,
+                    lure_item_id: 6519,
                     is_beginner_lure: false,
                     next_tick_ms: u64::MAX,
                 });

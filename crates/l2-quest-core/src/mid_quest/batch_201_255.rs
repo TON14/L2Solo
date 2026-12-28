@@ -28,10 +28,10 @@ const GREMLIN: i32 = 5198;
 // Newbie Helpers (`data/Npcs/Spawns/spawns.json`)
 const HELPER_HUMAN_F: i32 = 7009;
 const HELPER_HUMAN_M: i32 = 7019;
-const HELPER_ELF: i32 = 7131;
-const HELPER_DARK_ELF: i32 = 7400;
-const HELPER_ORC: i32 = 7530;
-const HELPER_DWARF: i32 = 7575;
+const HELPER_ELF: i32 = 7400;
+const HELPER_DARK_ELF: i32 = 7131;
+const HELPER_ORC: i32 = 7575;
+const HELPER_DWARF: i32 = 7530;
 
 // Starting village elders / masters (`data/Npcs/Spawns/spawns.json`)
 const ROIEN: i32 = 7008;
@@ -45,8 +45,8 @@ const LAFERON: i32 = 7528;
 const GUIDE_HUMAN: i32 = 7598;
 const GUIDE_ELF: i32 = 7599;
 const GUIDE_DARK_ELF: i32 = 7600;
-const GUIDE_ORC: i32 = 7601;
-const GUIDE_DWARF: i32 = 7602;
+const GUIDE_ORC: i32 = 7602;
+const GUIDE_DWARF: i32 = 7601;
 
 // Tutorial quest & starter items
 const BLUE_GEMSTONE: i32 = 6353;
@@ -115,9 +115,11 @@ const ALL_Q255_NPCS: &[i32] = &[
 ];
 const GREMLIN_MOBS: &[i32] = &[GREMLIN];
 
+// Blue Gemstone (6353) is intentionally excluded from quest_items so aborting one tutorial
+// quest never wipes a tradeable gemstone needed by another active tutorial quest.
 const Q201_START: &[i32] = &[HELPER_HUMAN_F];
 const Q201_NPCS: &[i32] = &[HELPER_HUMAN_F, ROIEN, GUIDE_HUMAN];
-const Q201_ITEMS: &[i32] = &[BLUE_GEMSTONE, REC_HUMAN_FIGHTER];
+const Q201_ITEMS: &[i32] = &[REC_HUMAN_FIGHTER];
 
 const Q202_START: &[i32] = &[HELPER_HUMAN_M];
 const Q202_NPCS: &[i32] = &[HELPER_HUMAN_M, GALLINT, GUIDE_HUMAN];
@@ -139,7 +141,6 @@ const Q206_NPCS: &[i32] = &[HELPER_DWARF, LAFERON, GUIDE_DWARF];
 const Q206_ITEMS: &[i32] = &[LICENSE_OF_MINER];
 
 const Q255_ITEMS: &[i32] = &[
-    BLUE_GEMSTONE,
     REC_HUMAN_FIGHTER,
     REC_HUMAN_MYSTIC,
     LEAF_MOTHER_TREE,
@@ -409,11 +410,11 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
             _ => MidEventNpcs::None,
         },
         207 => match event {
-            "claim" => MidEventNpcs::Many(ALL_HELPERS),
+            "start" | "claim" => MidEventNpcs::Many(ALL_HELPERS),
             _ => MidEventNpcs::None,
         },
         208 => match event {
-            "claim" => MidEventNpcs::Many(ALL_Q208_NPCS),
+            "start" | "claim" => MidEventNpcs::Many(ALL_Q208_NPCS),
             _ => MidEventNpcs::None,
         },
         255 => match event {
@@ -458,12 +459,12 @@ fn q201_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         ));
     }
     match (npc_id, ctx.cond()) {
-        (HELPER_HUMAN_F, 2) if ctx.count(BLUE_GEMSTONE) >= 1 => MidQuestOutcome::html_only(page(
+        (HELPER_HUMAN_F, 1 | 2) if ctx.count(BLUE_GEMSTONE) >= 1 => MidQuestOutcome::html_only(page(
             "Tutorial (Human Fighter)",
             "Well done! Deliver this Recommendation to Grand Master Roien in Talking Island Village.",
             &link(201, "deliver_gem", "Hand over Blue Gemstone"),
         )),
-        (HELPER_HUMAN_F, 1) => MidQuestOutcome::html_only(page(
+        (HELPER_HUMAN_F, 1 | 2) => MidQuestOutcome::html_only(page(
             "Tutorial (Human Fighter)",
             "Hunt a Gremlin outside the training hall and return with a Blue Gemstone.",
             "",
@@ -504,7 +505,7 @@ fn q201_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
         "deliver_gem" => {
             if ctx.active_npc_talk_id != HELPER_HUMAN_F
                 || !ctx.is_started()
-                || ctx.cond() != 2
+                || !matches!(ctx.cond(), 1 | 2)
                 || ctx.count(BLUE_GEMSTONE) < 1
             {
                 return MidQuestOutcome::none();
@@ -643,6 +644,7 @@ fn simple_race_on_event(id: i32, t: TutorialTrack, name: &str, ctx: &MidQuestCon
     }
 }
 
+// Chronicle 4 Q205 is a guidance-only Orc Newbie Guide routing step (no mobs, items, or EXP/SP).
 fn q205_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     if ctx.is_completed() {
         return if npc_id == GUIDE_ORC || npc_id == HELPER_ORC {
@@ -748,7 +750,13 @@ fn q207_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
 }
 
 fn q207_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
-    if event != "claim" || !ALL_HELPERS.contains(&ctx.active_npc_talk_id) || ctx.is_completed() {
+    if !ALL_HELPERS.contains(&ctx.active_npc_talk_id) {
+        return MidQuestOutcome::none();
+    }
+    if event == "start" {
+        return q207_on_talk(ctx, ctx.active_npc_talk_id);
+    }
+    if event != "claim" || ctx.is_completed() {
         return MidQuestOutcome::none();
     }
     let gives = if ctx.count(TUTORIAL_GUIDE) == 0 {
@@ -793,11 +801,13 @@ fn q208_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
 }
 
 fn q208_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
-    if event != "claim"
-        || !ALL_Q208_NPCS.contains(&ctx.active_npc_talk_id)
-        || ctx.is_completed()
-        || ctx.level < 6
-    {
+    if !ALL_Q208_NPCS.contains(&ctx.active_npc_talk_id) {
+        return MidQuestOutcome::none();
+    }
+    if event == "start" {
+        return q208_on_talk(ctx, ctx.active_npc_talk_id);
+    }
+    if event != "claim" || ctx.is_completed() || ctx.level < 6 {
         return MidQuestOutcome::none();
     }
     let (shot_id, shot_qty, shot_name) = beginner_shot_reward(ctx);
@@ -844,12 +854,7 @@ fn q255_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         ));
     }
     match (ctx.cond(), npc_id) {
-        (1, id) if id == track.helper => MidQuestOutcome::html_only(page(
-            "Tutorial",
-            "Hunt a Gremlin nearby until you find a Blue Gemstone.",
-            "",
-        )),
-        (2, id) if id == track.helper && ctx.count(BLUE_GEMSTONE) >= 1 => {
+        (1 | 2, id) if id == track.helper && ctx.count(BLUE_GEMSTONE) >= 1 => {
             MidQuestOutcome::html_only(page(
                 "Tutorial",
                 &format!(
@@ -859,6 +864,11 @@ fn q255_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
                 &link(255, "deliver_gem", "Deliver Blue Gemstone"),
             ))
         }
+        (1 | 2, id) if id == track.helper => MidQuestOutcome::html_only(page(
+            "Tutorial",
+            "Hunt a Gremlin nearby until you find a Blue Gemstone.",
+            "",
+        )),
         (3, id) if id == track.elder && ctx.count(track.token) >= 1 => MidQuestOutcome::html_only(
             page(
                 "Tutorial",
@@ -899,7 +909,7 @@ fn q255_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
         "deliver_gem" => {
             if ctx.active_npc_talk_id != track.helper
                 || !ctx.is_started()
-                || ctx.cond() != 2
+                || !matches!(ctx.cond(), 1 | 2)
                 || ctx.count(BLUE_GEMSTONE) < 1
             {
                 return MidQuestOutcome::none();
@@ -975,7 +985,11 @@ fn q255_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
 }
 
 fn gremlin_blue_gem_drop(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
-    if !ctx.is_started() || ctx.cond() != 1 || npc_id != GREMLIN || ctx.count(BLUE_GEMSTONE) >= 1 {
+    if !ctx.is_started()
+        || !matches!(ctx.cond(), 1 | 2)
+        || npc_id != GREMLIN
+        || ctx.count(BLUE_GEMSTONE) >= 1
+    {
         return MidQuestOutcome::none();
     }
     let mut out = MidQuestOutcome::none();
@@ -1173,5 +1187,40 @@ mod tests {
             let s4 = step_of(on_event(255, &ctx, "finish"));
             assert_eq!(s4.status, QuestStatus::Completed);
         }
+
+        // Verify swapped NPC ID fixes (Elf 7400, Dark Elf 7131, Orc 7575/7602, Dwarf 7530/7601)
+        assert_eq!((TRACK_ELF.helper, TRACK_ELF.guide), (7400, 7599));
+        assert_eq!((TRACK_DARK_ELF.helper, TRACK_DARK_ELF.guide), (7131, 7600));
+        assert_eq!((TRACK_ORC.helper, TRACK_ORC.guide), (7575, 7602));
+        assert_eq!((TRACK_DWARF.helper, TRACK_DWARF.guide), (7530, 7601));
+
+        // Blue Gemstone recovery & abort safety: pre-held at cond=1, re-drop at cond=2, preserved on abort
+        let mut gem_ctx = MidQuestContext {
+            status: QuestStatus::Started,
+            race: 0,
+            class_id: 0,
+            level: 1,
+            active_npc_talk_id: HELPER_HUMAN_F,
+            ..Default::default()
+        };
+        gem_ctx.variables.insert("cond".to_owned(), "1".to_owned());
+        gem_ctx.item_counts.insert(BLUE_GEMSTONE, 1);
+        let deliver_c1 = step_of(on_event(255, &gem_ctx, "deliver_gem"));
+        assert_eq!(deliver_c1.gives, vec![(REC_HUMAN_FIGHTER, 1)]);
+        gem_ctx.variables.insert("cond".to_owned(), "2".to_owned());
+        gem_ctx.item_counts.clear();
+        assert_eq!(step_of(on_kill(201, &gem_ctx, GREMLIN)).gives, vec![(BLUE_GEMSTONE, 1)]);
+        assert_eq!(step_of(on_kill(255, &gem_ctx, GREMLIN)).gives, vec![(BLUE_GEMSTONE, 1)]);
+        assert!(!meta(201).unwrap().quest_items.contains(&BLUE_GEMSTONE));
+        assert!(!meta(255).unwrap().quest_items.contains(&BLUE_GEMSTONE));
+
+        // Q207 / Q208 "start" shows briefing with claim link without auto-completing
+        let q207_brief = on_event(207, &gem_ctx, "start");
+        assert!(q207_brief.actions.is_empty());
+        assert!(q207_brief.html.unwrap_or_default().contains("bypass -h quest 207 claim"));
+        let lv6 = MidQuestContext { level: 6, active_npc_talk_id: GUIDE_ORC, race: 3, class_id: 49, ..Default::default() };
+        let q208_brief = on_event(208, &lv6, "start");
+        assert!(q208_brief.actions.is_empty());
+        assert!(q208_brief.html.unwrap_or_default().contains("bypass -h quest 208 claim"));
     }
 }

@@ -2094,6 +2094,7 @@ mod tests {
                     "fishing" => s.fishing = Some(super::fishing::ActiveFishingSession {
                         fight: l2_items_core::fishing::FishingFightState::new_waiting(10, false, 0.5),
                         rod_grade: l2_items_core::fishing::FishingGrade::D,
+                        lure_item_id: 6519,
                         is_beginner_lure: false,
                         next_tick_ms: 1_000,
                     }),
@@ -2531,6 +2532,7 @@ mod tests {
         state.sessions.get_mut(&1).unwrap().fishing = Some(super::fishing::ActiveFishingSession {
             fight: l2_items_core::fishing::FishingFightState::new_waiting(10, false, 0.5),
             rod_grade: l2_items_core::fishing::FishingGrade::D,
+            lure_item_id: 6519,
             is_beginner_lure: false,
             next_tick_ms: 1_000,
         });
