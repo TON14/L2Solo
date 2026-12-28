@@ -68708,7 +68708,7 @@
       ]
     },
     "oracle-vectors/spawn-respawn.json": {
-      "sha256": "c1968135aa48c3e2f8af61d7651544a000211a615094185cdbc478f2956927de",
+      "sha256": "a3e59fad7ba3a1a12b89e8fd04a16eb71c78d91f39646651a61e3cdc16b1906d",
       "rules": [
         "spawn.territory_point",
         "spawn.respawn_delay",

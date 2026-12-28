@@ -1185,6 +1185,7 @@ fn synthetic_npc_dump(
         })
         .sum();
     let (drops, spoils) = rewards_map.get(&id).cloned().unwrap_or_default();
+    let (radius, height) = l2_world_data::spawn::synthetic_npc_collision(id);
     NpcDump {
         self_id: id,
         name: name.to_string(),
@@ -1200,8 +1201,8 @@ fn synthetic_npc_dump(
         m_def: 216.538467292763,
         exp: 0.1,
         sp: 10,
-        radius: 8.0,
-        height: 25.0,
+        radius,
+        height,
         aggro_range: 0.0,
         clan: None,
         spawn_count,

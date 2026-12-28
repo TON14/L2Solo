@@ -2232,10 +2232,10 @@
         "grandBossMinions": 9,
         "ambientSpawns": 27,
         "groupLeaderMinionTemplates": 76,
-        "groupLeaderSpawnRows": 123,
-        "groupLeaderUniqueMinionIds": 120,
+        "groupLeaderSpawnRows": 130,
+        "groupLeaderUniqueMinionIds": 125,
         "raidBossMinionTemplates": 284,
-        "raidBossSpawnRows": 284,
+        "raidBossSpawnRows": 311,
         "sealManagedSpawnIds": [
           10283,
           10286,

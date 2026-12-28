@@ -237330,7 +237330,7 @@
         "selfId": 610,
         "name": "Sentinel Of Water",
         "coords": [],
-        "total": 1,
+        "total": 2,
         "respawn": 80,
         "bias": 25
       },
@@ -237428,7 +237428,7 @@
         "selfId": 613,
         "name": "Lafi Lizardman",
         "coords": [],
-        "total": 4,
+        "total": 5,
         "respawn": 80,
         "bias": 25
       }
@@ -237467,7 +237467,7 @@
         "selfId": 613,
         "name": "Lafi Lizardman",
         "coords": [],
-        "total": 3,
+        "total": 7,
         "respawn": 80,
         "bias": 25
       }
@@ -241293,7 +241293,7 @@
         "selfId": 1070,
         "name": "Seal Archangel",
         "coords": [],
-        "total": 1,
+        "total": 2,
         "respawn": 250,
         "bias": 80
       }
@@ -301316,7 +301316,7 @@
         "selfId": 1399,
         "name": "Soldier Scarab",
         "coords": [],
-        "total": 1,
+        "total": 2,
         "respawn": 180,
         "bias": 40
       },
@@ -301324,7 +301324,7 @@
         "selfId": 1403,
         "name": "Katraxis",
         "coords": [],
-        "total": 2,
+        "total": 5,
         "respawn": 90,
         "bias": 25
       }
@@ -301371,7 +301371,7 @@
         "selfId": 1399,
         "name": "Soldier Scarab",
         "coords": [],
-        "total": 1,
+        "total": 2,
         "respawn": 180,
         "bias": 40
       },
@@ -301379,7 +301379,7 @@
         "selfId": 1403,
         "name": "Katraxis",
         "coords": [],
-        "total": 2,
+        "total": 5,
         "respawn": 90,
         "bias": 25
       }
@@ -301426,7 +301426,7 @@
         "selfId": 1399,
         "name": "Soldier Scarab",
         "coords": [],
-        "total": 1,
+        "total": 2,
         "respawn": 180,
         "bias": 40
       },
@@ -301434,7 +301434,7 @@
         "selfId": 1403,
         "name": "Katraxis",
         "coords": [],
-        "total": 2,
+        "total": 5,
         "respawn": 90,
         "bias": 25
       }
@@ -301481,7 +301481,7 @@
         "selfId": 1399,
         "name": "Soldier Scarab",
         "coords": [],
-        "total": 1,
+        "total": 2,
         "respawn": 180,
         "bias": 40
       },
@@ -301489,7 +301489,7 @@
         "selfId": 1403,
         "name": "Katraxis",
         "coords": [],
-        "total": 2,
+        "total": 5,
         "respawn": 90,
         "bias": 25
       }

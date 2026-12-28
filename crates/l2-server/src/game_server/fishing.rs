@@ -20,9 +20,9 @@ use l2_hot_world_core::FLAG_ALIVE;
 use l2_items_core::fishing::{
     can_award_fish_catch, fishing_rod_grade, fishing_shot_grade, fishing_shot_skill_id,
     is_extractable_fish_item, is_fisherman_npc, is_fishing_active_skill, is_fishing_lure,
-    try_charge_fishing_shot, validate_fishing_start, FishBehavior, FishingActionOutcome,
-    FishingFightState, FishingGrade, FishingPhase, FishingStartInput, FishingTickOutcome,
-    SKILL_FISHING, SKILL_FISHING_EXPERTISE, SKILL_PUMPING, SKILL_REELING,
+    roll_fishing_monster_spawn, try_charge_fishing_shot, validate_fishing_start, FishBehavior,
+    FishingActionOutcome, FishingFightState, FishingGrade, FishingPhase, FishingStartInput,
+    FishingTickOutcome, SKILL_FISHING, SKILL_FISHING_EXPERTISE, SKILL_PUMPING, SKILL_REELING,
 };
 use l2_world_data::zones::point_in_water_zones;
 
@@ -43,6 +43,46 @@ const DEFAULT_FISH_ITEM_MASS: f64 = 10.0;
 const NPC_INTERACT_RANGE_3D: f64 = 250.0;
 /// SP cost per rank-1 fishing skill learned at a Fisherman Guild NPC.
 const FISHING_SKILL_SP_COST: i64 = 100;
+/// Synthetic quest-spawn namespace tag for ambushing fishing monsters (`13245..=13252`).
+const FISHING_MONSTER_SPAWN_TAG: i32 = -SKILL_FISHING;
+/// Auto-despawn timeout (ms) for an unkilled ambushing fishing monster (2 minutes).
+const FISHING_MONSTER_DESPAWN_MS: u64 = 120_000;
+
+/// Spawns the level-matched C4 fishing monster (`13245..=13252`) beside the angler
+/// when `roll` triggers `roll_fishing_monster_spawn`.
+fn maybe_spawn_fishing_monster(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    fish_level: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    roll: f64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Option<u32> {
+    let monster_template_id = roll_fishing_monster_spawn(fish_level, roll)?;
+    let npc_id = super::npc_world::spawn_quest_npc(
+        world_data,
+        state,
+        char_id,
+        FISHING_MONSTER_SPAWN_TAG,
+        monster_template_id,
+        x.saturating_add(40),
+        y,
+        z,
+        FISHING_MONSTER_DESPAWN_MS,
+        outbound,
+    )?;
+    send_fishing_msg(
+        state,
+        conn_id,
+        "You have reeled in a monster instead of a peaceful catch!",
+        outbound,
+    );
+    Some(npc_id)
+}
 
 /// Active fishing session owned by a single `ConnSession`.
 #[derive(Debug, Clone)]
@@ -780,6 +820,19 @@ fn handle_fight_action(
                         &format!(
                             "Landed Lv.{fish_level} fish for {damage}{shot_note}! Caught: {fish_name}."
                         ),
+                        outbound,
+                    );
+                    let monster_roll = state.npc_world.rng.next_f64();
+                    let _ = maybe_spawn_fishing_monster(
+                        world_data,
+                        state,
+                        conn_id,
+                        char_id,
+                        fish_level,
+                        x,
+                        y,
+                        z,
+                        monster_roll,
                         outbound,
                     );
                     super::items::refresh_actor_equipment_and_stats(
@@ -2101,6 +2154,53 @@ mod tests {
             }
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fishing_monster_ambush_spawns_level_matched_template() {
+        let (dir, runtime, conn_id, char_id) = setup_fishing_runtime("monster-ambush");
+        let mut state = runtime.state.lock().unwrap();
+        let mut out = Vec::new();
+        let (x, y, z) = (1000, 2000, -3000);
+
+        // Negative control: roll >= 0.05 spawns nothing.
+        assert_eq!(
+            maybe_spawn_fishing_monster(
+                &runtime.world_data,
+                &mut state,
+                conn_id,
+                char_id,
+                40,
+                x,
+                y,
+                z,
+                0.5,
+                &mut out,
+            ),
+            None
+        );
+
+        // Positive control: roll < 0.05 spawns Lv40 fishing monster (13248).
+        let npc_id = maybe_spawn_fishing_monster(
+            &runtime.world_data,
+            &mut state,
+            conn_id,
+            char_id,
+            40,
+            x,
+            y,
+            z,
+            0.0,
+            &mut out,
+        )
+        .expect("fishing monster should spawn on roll 0.0");
+        let npc = state.npc_world.npcs.get(&npc_id).expect("spawned npc exists");
+        assert_eq!(npc.template.self_id, 13248);
+        assert_eq!(npc.home_x, x + 40);
+        assert!(state.npc_world.quest_spawns.contains_key(&npc_id));
+
+        drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
