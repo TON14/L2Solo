@@ -6851,7 +6851,7 @@ pub const SIEGE_NPC_TEMPLATES: &[SiegeNpcTemplateDef] = &[
         weapon: 0,
         shield: 0,
         reuse_time: 0,
-        clan_name: "null",
+        clan_name: "",
         help_radius: 0,
         exp: 0.0,
         sp: 10.0,

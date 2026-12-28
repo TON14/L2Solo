@@ -13506,7 +13506,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 timeout,
             ));
 
-            // 9b) raid_boss_spawns_present (full 179-boss + 284-minion catalog closure + Giran negative control + live Kutus 10001 encounter, kill, minion despawn, EXP/SP, no Raid Curse at +8, no raid_boss_state row)
+            // 9b) raid_boss_spawns_present (full 184-boss + 311-minion catalog closure + Giran negative control + live Kutus 10001 encounter, kill, minion despawn, EXP/SP, no Raid Curse at +8, no raid_boss_state row)
             match run_raid_boss_spawn_encounter_probe(config, game_port, &db_path, timeout) {
                 Ok(msg) => ctx.pass("clans_economy_endgame::raid_boss_spawns_present", GROUP_ENDGAME, msg),
                 Err(err) => ctx.fail(

@@ -8674,7 +8674,9 @@ mod tests {
         // TON14/L2Solo#335: default raw C4 overlay (10001 max_hp == 23712.0); optional 0.75x flag
         // scales raid bosses, raid minions, and grand-boss minions using round().max(1.0).
         assert!(
-            world.raid_minion_ids.contains(&10002),
+            world.raid_minion_ids.contains(&10002)
+                && world.raid_minion_ids.contains(&10291)
+                && world.raid_minion_ids.contains(&13123),
             "raid_minion_ids must load minion templates from c4_raid_boss_minions.json"
         );
         assert!(
