@@ -1975,7 +1975,7 @@ pub(crate) fn npc_strong_type_cross_link(vector: &Value) -> Outcome {
     ) else {
         return Outcome::Unsupported("npc.strong_type_max_hp_mul: missing sample templates".into());
     };
-    let data_extraction_complete = snap.strong_npcs.len() == 854
+    let data_extraction_complete = snap.strong_npcs.len() == 953
         && (t794.strong_type_max_hp_mul - 2.0).abs() < 1e-9
         && (t919.strong_type_max_hp_mul - 0.5).abs() < 1e-9
         && (t5198.strong_type_max_hp_mul - 1.0).abs() < 1e-9;

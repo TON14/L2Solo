@@ -34,7 +34,7 @@
       "run": 174
     },
     "vitals": {
-      "maxHp": 2368,
+      "maxHp": 1183.81,
       "maxMp": 611,
       "revHp": 11.0,
       "revMp": 2.1,
@@ -54,8 +54,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 2.534292,
-      "sp": 357
+      "exp": 1.267146,
+      "sp": 178
     },
     "traits": {
       "race": "humanoid",
@@ -97,7 +97,7 @@
       "run": 174
     },
     "vitals": {
-      "maxHp": 2368,
+      "maxHp": 1183.81,
       "maxMp": 611,
       "revHp": 11.0,
       "revMp": 2.1,
@@ -117,8 +117,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 2.37552,
-      "sp": 335
+      "exp": 1.18776,
+      "sp": 168
     },
     "traits": {
       "race": "beast",
@@ -239,8 +239,8 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "-1",
-      "helpRadius": 300
+      "clanName": "",
+      "helpRadius": 0
     },
     "rewards": {
       "exp": 1.286184,
@@ -302,8 +302,8 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "-1",
-      "helpRadius": 300
+      "clanName": "",
+      "helpRadius": 0
     },
     "rewards": {
       "exp": 1.23624,
@@ -727,7 +727,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 10161,
+      "maxHp": 2540.15,
       "maxMp": 1410,
       "revHp": 34.0,
       "revMp": 3.0,
@@ -747,8 +747,8 @@
       "helpRadius": 400
     },
     "rewards": {
-      "exp": 9.601571,
-      "sp": 5057
+      "exp": 2.400393,
+      "sp": 1264
     },
     "traits": {
       "race": "divine",
@@ -5956,7 +5956,7 @@
       "run": 174
     },
     "vitals": {
-      "maxHp": 9778,
+      "maxHp": 2444.47,
       "maxMp": 1346,
       "revHp": 30.0,
       "revMp": 2.7,
@@ -5976,8 +5976,8 @@
       "helpRadius": 400
     },
     "rewards": {
-      "exp": 10.677544,
-      "sp": 5188
+      "exp": 2.669386,
+      "sp": 1297
     },
     "traits": {
       "race": "divine",
@@ -6019,7 +6019,7 @@
       "run": 174
     },
     "vitals": {
-      "maxHp": 13161,
+      "maxHp": 2632.2,
       "maxMp": 1475,
       "revHp": 42.5,
       "revMp": 3.0,
@@ -6039,8 +6039,8 @@
       "helpRadius": 400
     },
     "rewards": {
-      "exp": 12.972006,
-      "sp": 7405
+      "exp": 2.594401,
+      "sp": 1481
     },
     "traits": {
       "race": "divine",
@@ -6082,7 +6082,7 @@
       "run": 174
     },
     "vitals": {
-      "maxHp": 13383,
+      "maxHp": 2676.66,
       "maxMp": 1508,
       "revHp": 42.5,
       "revMp": 3.0,
@@ -6102,8 +6102,8 @@
       "helpRadius": 400
     },
     "rewards": {
-      "exp": 13.096854,
-      "sp": 7771
+      "exp": 2.619371,
+      "sp": 1554
     },
     "traits": {
       "race": "divine",
@@ -6145,7 +6145,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 2416,
+      "maxHp": 604.08,
       "maxMp": 329,
       "revHp": 14.0,
       "revMp": 1.5,
@@ -6165,8 +6165,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.25412,
-      "sp": 209
+      "exp": 1.06353,
+      "sp": 52
     },
     "traits": {
       "race": "undead",
@@ -6208,7 +6208,7 @@
       "run": 160
     },
     "vitals": {
-      "maxHp": 3866,
+      "maxHp": 966.58,
       "maxMp": 479,
       "revHp": 18.0,
       "revMp": 1.8,
@@ -6228,8 +6228,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.25412,
-      "sp": 440
+      "exp": 1.06353,
+      "sp": 110
     },
     "traits": {
       "race": "undead",
@@ -6271,7 +6271,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 5684,
+      "maxHp": 1421,
       "maxMp": 748,
       "revHp": 22.0,
       "revMp": 2.1,
@@ -6291,8 +6291,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.25412,
-      "sp": 801
+      "exp": 1.06353,
+      "sp": 200
     },
     "traits": {
       "race": "undead",
@@ -6334,7 +6334,7 @@
       "run": 130
     },
     "vitals": {
-      "maxHp": 1370,
+      "maxHp": 342.51,
       "maxMp": 192,
       "revHp": 10.0,
       "revMp": 1.2,
@@ -6354,8 +6354,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.211297,
-      "sp": 92
+      "exp": 1.302824,
+      "sp": 23
     },
     "traits": {
       "race": "undead",
@@ -6397,7 +6397,7 @@
       "run": 110
     },
     "vitals": {
-      "maxHp": 1548,
+      "maxHp": 387.03,
       "maxMp": 219,
       "revHp": 14.0,
       "revMp": 1.5,
@@ -6417,8 +6417,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.062403,
-      "sp": 116
+      "exp": 1.265601,
+      "sp": 29
     },
     "traits": {
       "race": "undead",
@@ -6460,7 +6460,7 @@
       "run": 130
     },
     "vitals": {
-      "maxHp": 1844,
+      "maxHp": 460.96,
       "maxMp": 259,
       "revHp": 14.0,
       "revMp": 1.5,
@@ -6480,8 +6480,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.993379,
-      "sp": 156
+      "exp": 1.248345,
+      "sp": 39
     },
     "traits": {
       "race": "fairy",
@@ -6523,7 +6523,7 @@
       "run": 110
     },
     "vitals": {
-      "maxHp": 2061,
+      "maxHp": 515.18,
       "maxMp": 287,
       "revHp": 14.0,
       "revMp": 1.5,
@@ -6543,8 +6543,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.556163,
-      "sp": 170
+      "exp": 1.139041,
+      "sp": 42
     },
     "traits": {
       "race": "demonic",
@@ -7153,7 +7153,7 @@
       "run": 174
     },
     "vitals": {
-      "maxHp": 1852,
+      "maxHp": 925.86,
       "maxMp": 463,
       "revHp": 9.0,
       "revMp": 1.8,
@@ -7173,8 +7173,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.781978,
-      "sp": 752
+      "exp": 3.890989,
+      "sp": 376
     },
     "traits": {
       "race": "bug",
@@ -7216,7 +7216,7 @@
       "run": 160
     },
     "vitals": {
-      "maxHp": 11807,
+      "maxHp": 2951.86,
       "maxMp": 1743,
       "revHp": 34.0,
       "revMp": 3.0,
@@ -7236,8 +7236,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.862326,
-      "sp": 3756
+      "exp": 1.215582,
+      "sp": 939
     },
     "traits": {
       "race": "undead",
@@ -7279,7 +7279,7 @@
       "run": 180
     },
     "vitals": {
-      "maxHp": 11369,
+      "maxHp": 2842.35,
       "maxMp": 1641,
       "revHp": 34.0,
       "revMp": 3.0,
@@ -7299,8 +7299,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.8,
-      "sp": 3320
+      "exp": 1.2,
+      "sp": 830
     },
     "traits": {
       "race": "bug",
@@ -7846,7 +7846,7 @@
       "run": 190
     },
     "vitals": {
-      "maxHp": 4387,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -7866,8 +7866,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1423
+      "exp": 1.813268,
+      "sp": 712
     },
     "traits": {
       "race": "animal",
@@ -7909,7 +7909,7 @@
       "run": 190
     },
     "vitals": {
-      "maxHp": 4387,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -7929,8 +7929,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.769603,
-      "sp": 1480
+      "exp": 1.884802,
+      "sp": 740
     },
     "traits": {
       "race": "animal",
@@ -7972,7 +7972,7 @@
       "run": 190
     },
     "vitals": {
-      "maxHp": 4387,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -7992,8 +7992,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1423
+      "exp": 1.813268,
+      "sp": 712
     },
     "traits": {
       "race": "animal",
@@ -8035,7 +8035,7 @@
       "run": 190
     },
     "vitals": {
-      "maxHp": 4387,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -8055,8 +8055,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.48774,
-      "sp": 1369
+      "exp": 1.74387,
+      "sp": 684
     },
     "traits": {
       "race": "animal",
@@ -8098,7 +8098,7 @@
       "run": 190
     },
     "vitals": {
-      "maxHp": 4387,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -8118,8 +8118,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1423
+      "exp": 1.813268,
+      "sp": 712
     },
     "traits": {
       "race": "animal",
@@ -8161,7 +8161,7 @@
       "run": 190
     },
     "vitals": {
-      "maxHp": 4387,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -8181,8 +8181,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.769603,
-      "sp": 1480
+      "exp": 1.884802,
+      "sp": 740
     },
     "traits": {
       "race": "animal",
@@ -8224,7 +8224,7 @@
       "run": 190
     },
     "vitals": {
-      "maxHp": 4387,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -8244,8 +8244,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1423
+      "exp": 1.813268,
+      "sp": 712
     },
     "traits": {
       "race": "animal",
@@ -8287,7 +8287,7 @@
       "run": 190
     },
     "vitals": {
-      "maxHp": 4387,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -8307,8 +8307,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.48774,
-      "sp": 1369
+      "exp": 1.74387,
+      "sp": 684
     },
     "traits": {
       "race": "animal",
@@ -8350,7 +8350,7 @@
       "run": 210
     },
     "vitals": {
-      "maxHp": 8774,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 30.0,
       "revMp": 2.7,
@@ -8370,8 +8370,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 6.113751,
-      "sp": 2400
+      "exp": 1.528438,
+      "sp": 600
     },
     "traits": {
       "race": "animal",
@@ -8413,7 +8413,7 @@
       "run": 210
     },
     "vitals": {
-      "maxHp": 8774,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 30.0,
       "revMp": 2.7,
@@ -8433,8 +8433,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.831888,
-      "sp": 2289
+      "exp": 1.457972,
+      "sp": 572
     },
     "traits": {
       "race": "animal",
@@ -8980,7 +8980,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 4591,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -9000,8 +9000,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1550
+      "exp": 1.813268,
+      "sp": 775
     },
     "traits": {
       "race": "animal",
@@ -9043,7 +9043,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 4591,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -9063,8 +9063,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.769603,
-      "sp": 1612
+      "exp": 1.884802,
+      "sp": 806
     },
     "traits": {
       "race": "animal",
@@ -9106,7 +9106,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 4591,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -9126,8 +9126,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1550
+      "exp": 1.813268,
+      "sp": 775
     },
     "traits": {
       "race": "animal",
@@ -9169,7 +9169,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 4591,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -9189,8 +9189,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.48774,
-      "sp": 1491
+      "exp": 1.74387,
+      "sp": 746
     },
     "traits": {
       "race": "animal",
@@ -9232,7 +9232,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 4591,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -9252,8 +9252,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1550
+      "exp": 1.813268,
+      "sp": 775
     },
     "traits": {
       "race": "animal",
@@ -9295,7 +9295,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 4591,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -9315,8 +9315,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.769603,
-      "sp": 1612
+      "exp": 1.884802,
+      "sp": 806
     },
     "traits": {
       "race": "animal",
@@ -9358,7 +9358,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 4591,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -9378,8 +9378,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1550
+      "exp": 1.813268,
+      "sp": 775
     },
     "traits": {
       "race": "animal",
@@ -9421,7 +9421,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 4591,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -9441,8 +9441,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.48774,
-      "sp": 1491
+      "exp": 1.74387,
+      "sp": 746
     },
     "traits": {
       "race": "animal",
@@ -9484,7 +9484,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 9182,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 30.0,
       "revMp": 2.7,
@@ -9504,8 +9504,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 6.113751,
-      "sp": 2614
+      "exp": 1.528438,
+      "sp": 654
     },
     "traits": {
       "race": "animal",
@@ -9547,7 +9547,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 9182,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 30.0,
       "revMp": 2.7,
@@ -9567,8 +9567,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.831888,
-      "sp": 2493
+      "exp": 1.457972,
+      "sp": 623
     },
     "traits": {
       "race": "animal",
@@ -10114,7 +10114,7 @@
       "run": 175
     },
     "vitals": {
-      "maxHp": 4791,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -10134,8 +10134,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1689
+      "exp": 1.813268,
+      "sp": 844
     },
     "traits": {
       "race": "animal",
@@ -10177,7 +10177,7 @@
       "run": 175
     },
     "vitals": {
-      "maxHp": 4791,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -10197,8 +10197,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.769603,
-      "sp": 1756
+      "exp": 1.884802,
+      "sp": 878
     },
     "traits": {
       "race": "animal",
@@ -10240,7 +10240,7 @@
       "run": 175
     },
     "vitals": {
-      "maxHp": 4791,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -10260,8 +10260,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1689
+      "exp": 1.813268,
+      "sp": 844
     },
     "traits": {
       "race": "animal",
@@ -10303,7 +10303,7 @@
       "run": 175
     },
     "vitals": {
-      "maxHp": 4791,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -10323,8 +10323,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.48774,
-      "sp": 1625
+      "exp": 1.74387,
+      "sp": 812
     },
     "traits": {
       "race": "animal",
@@ -10366,7 +10366,7 @@
       "run": 175
     },
     "vitals": {
-      "maxHp": 4791,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -10386,8 +10386,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1689
+      "exp": 1.813268,
+      "sp": 844
     },
     "traits": {
       "race": "animal",
@@ -10429,7 +10429,7 @@
       "run": 175
     },
     "vitals": {
-      "maxHp": 4791,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -10449,8 +10449,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.769603,
-      "sp": 1756
+      "exp": 1.884802,
+      "sp": 878
     },
     "traits": {
       "race": "animal",
@@ -10492,7 +10492,7 @@
       "run": 175
     },
     "vitals": {
-      "maxHp": 4791,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -10512,8 +10512,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.626535,
-      "sp": 1689
+      "exp": 1.813268,
+      "sp": 844
     },
     "traits": {
       "race": "animal",
@@ -10555,7 +10555,7 @@
       "run": 175
     },
     "vitals": {
-      "maxHp": 4791,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -10575,8 +10575,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.48774,
-      "sp": 1625
+      "exp": 1.74387,
+      "sp": 812
     },
     "traits": {
       "race": "animal",
@@ -10618,7 +10618,7 @@
       "run": 200
     },
     "vitals": {
-      "maxHp": 9582,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 30.0,
       "revMp": 2.7,
@@ -10638,8 +10638,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 6.113751,
-      "sp": 2848
+      "exp": 1.528438,
+      "sp": 712
     },
     "traits": {
       "race": "animal",
@@ -10681,7 +10681,7 @@
       "run": 200
     },
     "vitals": {
-      "maxHp": 9582,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 30.0,
       "revMp": 2.7,
@@ -10701,8 +10701,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.831888,
-      "sp": 2717
+      "exp": 1.457972,
+      "sp": 679
     },
     "traits": {
       "race": "animal",
@@ -12886,7 +12886,7 @@
       "run": 174
     },
     "vitals": {
-      "maxHp": 1933,
+      "maxHp": 966.58,
       "maxMp": 479,
       "revHp": 9.0,
       "revMp": 1.8,
@@ -13012,7 +13012,7 @@
       "run": 110
     },
     "vitals": {
-      "maxHp": 1933,
+      "maxHp": 966.58,
       "maxMp": 479,
       "revHp": 9.0,
       "revMp": 1.8,
@@ -13075,7 +13075,7 @@
       "run": 110
     },
     "vitals": {
-      "maxHp": 2900,
+      "maxHp": 966.58,
       "maxMp": 479,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -14020,7 +14020,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 1360,
+      "maxHp": 2719.98,
       "maxMp": 1541,
       "revHp": 4.25,
       "revMp": 3.0,
@@ -26588,7 +26588,7 @@
   {
     "selfId": 12526,
     "template": {
-      "kind": "Summon",
+      "kind": "Pet",
       "name": "Wind Strider",
       "title": "",
       "level": 55,
@@ -26651,7 +26651,7 @@
   {
     "selfId": 12527,
     "template": {
-      "kind": "Summon",
+      "kind": "Pet",
       "name": "Star Strider",
       "title": "",
       "level": 55,
@@ -26714,7 +26714,7 @@
   {
     "selfId": 12528,
     "template": {
-      "kind": "Summon",
+      "kind": "Pet",
       "name": "Twilight Strider",
       "title": "",
       "level": 55,
@@ -27722,7 +27722,7 @@
   {
     "selfId": 12564,
     "template": {
-      "kind": "Summon",
+      "kind": "Pet",
       "name": "Sin Eater",
       "title": "",
       "level": 15,
@@ -27789,7 +27789,7 @@
       "name": "Innadrile Spear Guard E",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -27852,7 +27852,7 @@
       "name": "Innadrile Spear Guard De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -27915,7 +27915,7 @@
       "name": "Innadrile Sword Guard De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -27978,7 +27978,7 @@
       "name": "Innadrile Bow Guard De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -28041,7 +28041,7 @@
       "name": "Innadrile Spear Guard Hu",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -28104,7 +28104,7 @@
       "name": "Innadrile Sword Guard Hu",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -28167,7 +28167,7 @@
       "name": "Innadrile Bow Guard Hu",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -28230,7 +28230,7 @@
       "name": "Innadrile Sp Guard S De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -28293,7 +28293,7 @@
       "name": "Innadrile Sw Guard S De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -28356,7 +28356,7 @@
       "name": "Innadrile Bow Guard S De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -28419,7 +28419,7 @@
       "name": "Innadrile Sp Guard S Hu",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -28482,7 +28482,7 @@
       "name": "Innadrile Sw Guard S Hu",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -28545,7 +28545,7 @@
       "name": "Innadrile Bow Guard S Hu",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -28904,7 +28904,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 600
     },
     "rewards": {
@@ -28967,7 +28967,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 600
     },
     "rewards": {
@@ -29030,7 +29030,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 600
     },
     "rewards": {
@@ -29234,7 +29234,7 @@
   {
     "selfId": 12621,
     "template": {
-      "kind": "Summon",
+      "kind": "Pet",
       "name": "Wyvern",
       "title": "",
       "level": 70,
@@ -29301,7 +29301,7 @@
       "name": "Dawn 1 1 Corner Leader",
       "title": "",
       "level": 34,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -29427,7 +29427,7 @@
       "name": "Dawn 1 1 Corner Archer",
       "title": "",
       "level": 28,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -29490,7 +29490,7 @@
       "name": "Dawn 1 2 Heavy Trp 1",
       "title": "",
       "level": 29,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -29553,7 +29553,7 @@
       "name": "Dawn 1 2 Light Trp 1",
       "title": "",
       "level": 29,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -29616,7 +29616,7 @@
       "name": "Dawn 1 2 Heavy Trp 2",
       "title": "",
       "level": 37,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -29679,7 +29679,7 @@
       "name": "Dawn 1 2 Light Trp 2",
       "title": "",
       "level": 34,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -29742,7 +29742,7 @@
       "name": "Dawn 1 3 Mid Archer",
       "title": "",
       "level": 32,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -29805,7 +29805,7 @@
       "name": "Dawn 1 4 Last Trp 1",
       "title": "",
       "level": 34,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -29868,7 +29868,7 @@
       "name": "Dawn 1 4 Last Trp 2",
       "title": "",
       "level": 39,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -29931,7 +29931,7 @@
       "name": "Dawn 2 1 Corner Leader",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30057,7 +30057,7 @@
       "name": "Dawn 2 1 Corner Archer",
       "title": "",
       "level": 39,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30120,7 +30120,7 @@
       "name": "Dawn 2 2 Heavy Trp 1",
       "title": "",
       "level": 40,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30183,7 +30183,7 @@
       "name": "Dawn 2 2 Light Trp 1",
       "title": "",
       "level": 40,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30246,7 +30246,7 @@
       "name": "Dawn 2 2 Heavy Trp 2",
       "title": "",
       "level": 48,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30309,7 +30309,7 @@
       "name": "Dawn 2 2 Light Trp 2",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30372,7 +30372,7 @@
       "name": "Dawn 2 3 Mid Archer",
       "title": "",
       "level": 43,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30435,7 +30435,7 @@
       "name": "Dawn 2 4 Last Trp 1",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30498,7 +30498,7 @@
       "name": "Dawn 2 4 Last Trp 2",
       "title": "",
       "level": 50,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30561,7 +30561,7 @@
       "name": "Dawn 3 1 Corner Leader",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30687,7 +30687,7 @@
       "name": "Dawn 3 1 Corner Archer",
       "title": "",
       "level": 50,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30750,7 +30750,7 @@
       "name": "Dawn 3 2 Heavy Trp 1",
       "title": "",
       "level": 51,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30813,7 +30813,7 @@
       "name": "Dawn 3 2 Light Trp 1",
       "title": "",
       "level": 51,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30876,7 +30876,7 @@
       "name": "Dawn 3 2 Heavy Trp 2",
       "title": "",
       "level": 59,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -30939,7 +30939,7 @@
       "name": "Dawn 3 2 Light Trp 2",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31002,7 +31002,7 @@
       "name": "Dawn 3 3 Mid Archer",
       "title": "",
       "level": 54,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31065,7 +31065,7 @@
       "name": "Dawn 3 4 Last Trp 1",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31128,7 +31128,7 @@
       "name": "Dawn 3 4 Last Trp 2",
       "title": "",
       "level": 61,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31191,7 +31191,7 @@
       "name": "Dawn 4 1 Corner Leader",
       "title": "",
       "level": 67,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31317,7 +31317,7 @@
       "name": "Dawn 4 1 Corner Archer",
       "title": "",
       "level": 61,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31380,7 +31380,7 @@
       "name": "Dawn 4 2 Heavy Trp 1",
       "title": "",
       "level": 62,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31443,7 +31443,7 @@
       "name": "Dawn 4 2 Light Trp 1",
       "title": "",
       "level": 62,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31506,7 +31506,7 @@
       "name": "Dawn 4 2 Heavy Trp 2",
       "title": "",
       "level": 70,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31569,7 +31569,7 @@
       "name": "Dawn 4 2 Light Trp 2",
       "title": "",
       "level": 67,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31632,7 +31632,7 @@
       "name": "Dawn 4 3 Mid Archer",
       "title": "",
       "level": 65,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31695,7 +31695,7 @@
       "name": "Dawn 4 4 Last Trp 1",
       "title": "",
       "level": 67,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31758,7 +31758,7 @@
       "name": "Dawn 4 4 Last Trp 2",
       "title": "",
       "level": 72,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31821,7 +31821,7 @@
       "name": "Dawn 5 1 Corner Leader",
       "title": "",
       "level": 78,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -31947,7 +31947,7 @@
       "name": "Dawn 5 1 Corner Archer",
       "title": "",
       "level": 82,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32010,7 +32010,7 @@
       "name": "Dawn 5 2 Heavy Trp 1",
       "title": "",
       "level": 80,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32073,7 +32073,7 @@
       "name": "Dawn 5 2 Light Trp 1",
       "title": "",
       "level": 80,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32136,7 +32136,7 @@
       "name": "Dawn 5 2 Heavy Trp 2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32199,7 +32199,7 @@
       "name": "Dawn 5 2 Light Trp 2",
       "title": "",
       "level": 78,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32262,7 +32262,7 @@
       "name": "Dawn 5 3 Mid Archer",
       "title": "",
       "level": 76,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32325,7 +32325,7 @@
       "name": "Dawn 5 4 Last Trp 1",
       "title": "",
       "level": 78,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32388,7 +32388,7 @@
       "name": "Dawn 5 4 Last Trp 2",
       "title": "",
       "level": 83,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32451,7 +32451,7 @@
       "name": "Dawn Merc Sword Fix",
       "title": "",
       "level": 70,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32514,7 +32514,7 @@
       "name": "Dawn Merc Pole Fix",
       "title": "",
       "level": 70,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32577,7 +32577,7 @@
       "name": "Dawn Merc Bow Fix",
       "title": "",
       "level": 70,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32684,7 +32684,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -32703,7 +32703,7 @@
       "name": "Dawn Merc Wizard Fix",
       "title": "",
       "level": 70,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32766,7 +32766,7 @@
       "name": "Dawn Merc Sword Move",
       "title": "",
       "level": 70,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32829,7 +32829,7 @@
       "name": "Dawn Merc Pole Move",
       "title": "",
       "level": 70,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32892,7 +32892,7 @@
       "name": "Dawn Merc Bow Move",
       "title": "",
       "level": 70,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -32999,7 +32999,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33018,7 +33018,7 @@
       "name": "Dawn Merc Wizard Move",
       "title": "",
       "level": 70,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33081,7 +33081,7 @@
       "name": "Elite Merc Sword Fix",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33144,7 +33144,7 @@
       "name": "Elite Merc Pole Fix",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33207,7 +33207,7 @@
       "name": "Elite Merc Bow Fix",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33314,7 +33314,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33333,7 +33333,7 @@
       "name": "Elite Merc Wizard Fix",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33396,7 +33396,7 @@
       "name": "Elite Merc Sword Move",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33459,7 +33459,7 @@
       "name": "Elite Merc Pole Move",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33522,7 +33522,7 @@
       "name": "Elite Merc Bow Move",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33629,7 +33629,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33648,7 +33648,7 @@
       "name": "Elite Merc Wizard Move",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33711,7 +33711,7 @@
       "name": "Dusk Merc Sword Fix",
       "title": "",
       "level": 55,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33774,7 +33774,7 @@
       "name": "Dusk Merc Pole Fix",
       "title": "",
       "level": 55,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33837,7 +33837,7 @@
       "name": "Dusk Merc Bow Fix",
       "title": "",
       "level": 55,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -33944,7 +33944,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33963,7 +33963,7 @@
       "name": "Dusk Merc Wizard Fix",
       "title": "",
       "level": 55,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34026,7 +34026,7 @@
       "name": "Dusk Merc Sword Move",
       "title": "",
       "level": 55,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34089,7 +34089,7 @@
       "name": "Dusk Merc Pole Move",
       "title": "",
       "level": 55,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34152,7 +34152,7 @@
       "name": "Dusk Merc Bow Move",
       "title": "",
       "level": 55,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34259,7 +34259,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34278,7 +34278,7 @@
       "name": "Dusk Merc Wizard Move",
       "title": "",
       "level": 55,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34341,7 +34341,7 @@
       "name": "Undead Merc Sword Fix",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34404,7 +34404,7 @@
       "name": "Undead Merc Pole Fix",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34467,7 +34467,7 @@
       "name": "Undead Merc Bow Fix",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34574,7 +34574,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34593,7 +34593,7 @@
       "name": "Undead Merc Wizard Fix",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34656,7 +34656,7 @@
       "name": "Undead Merc Sword Move",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34719,7 +34719,7 @@
       "name": "Undead Merc Pole Move",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34782,7 +34782,7 @@
       "name": "Undead Merc Bow Move",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34889,7 +34889,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34908,7 +34908,7 @@
       "name": "Undead Merc Wizard Move",
       "title": "",
       "level": 45,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -34971,7 +34971,7 @@
       "name": "Dawn Hero Sword Move",
       "title": "",
       "level": 75,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 84,
@@ -35034,7 +35034,7 @@
       "name": "Dawn Hero Wizard Move",
       "title": "",
       "level": 72,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 84,
@@ -35093,7 +35093,7 @@
   {
     "selfId": 12780,
     "template": {
-      "kind": "Summon",
+      "kind": "Pet",
       "name": "Pet Baby Buffalo",
       "title": "",
       "level": 25,
@@ -35156,7 +35156,7 @@
   {
     "selfId": 12781,
     "template": {
-      "kind": "Summon",
+      "kind": "Pet",
       "name": "Pet Baby Kukaburo",
       "title": "",
       "level": 25,
@@ -35219,7 +35219,7 @@
   {
     "selfId": 12782,
     "template": {
-      "kind": "Summon",
+      "kind": "Pet",
       "name": "Pet Baby Cougar",
       "title": "",
       "level": 25,
@@ -35314,7 +35314,7 @@
       "run": 190
     },
     "vitals": {
-      "maxHp": 4387,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -35330,7 +35330,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "pet_clan",
+      "clanName": "pet_clan, nonpet_clan",
       "helpRadius": 400
     },
     "rewards": {
@@ -35377,7 +35377,7 @@
       "run": 190
     },
     "vitals": {
-      "maxHp": 4387,
+      "maxHp": 2193.43,
       "maxMp": 1189,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -35393,7 +35393,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "pet_clan",
+      "clanName": "pet_clan, nonpet_clan",
       "helpRadius": 400
     },
     "rewards": {
@@ -35440,7 +35440,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 4591,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -35456,7 +35456,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "pet_clan",
+      "clanName": "pet_clan, nonpet_clan",
       "helpRadius": 400
     },
     "rewards": {
@@ -35503,7 +35503,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 4591,
+      "maxHp": 2295.48,
       "maxMp": 1251,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -35519,7 +35519,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "pet_clan",
+      "clanName": "pet_clan, nonpet_clan",
       "helpRadius": 400
     },
     "rewards": {
@@ -35566,7 +35566,7 @@
       "run": 175
     },
     "vitals": {
-      "maxHp": 4791,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -35582,7 +35582,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "pet_clan",
+      "clanName": "pet_clan, nonpet_clan",
       "helpRadius": 400
     },
     "rewards": {
@@ -35629,7 +35629,7 @@
       "run": 175
     },
     "vitals": {
-      "maxHp": 4791,
+      "maxHp": 2395.46,
       "maxMp": 1314,
       "revHp": 15.0,
       "revMp": 2.7,
@@ -35645,7 +35645,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "pet_clan",
+      "clanName": "pet_clan, nonpet_clan",
       "helpRadius": 400
     },
     "rewards": {
@@ -35664,7 +35664,7 @@
       "name": "Godad Court Guard",
       "title": "",
       "level": 58,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -35727,7 +35727,7 @@
       "name": "Godad Sword Guard Dw",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -35790,7 +35790,7 @@
       "name": "Godad Bow Guard E",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -35853,7 +35853,7 @@
       "name": "Godad Spear Guard De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -35916,7 +35916,7 @@
       "name": "Godad Sword Guard De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -35979,7 +35979,7 @@
       "name": "Godad Bow Guard De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -36042,7 +36042,7 @@
       "name": "Godad Spear Guard Or",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -36105,7 +36105,7 @@
       "name": "Godad Sword Guard Or",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -36168,7 +36168,7 @@
       "name": "Godad Bow Guard Hu",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -36231,7 +36231,7 @@
       "name": "Godad Court Guard S",
       "title": "",
       "level": 58,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -36294,7 +36294,7 @@
       "name": "Godad Sw Guard S Dw",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -36357,7 +36357,7 @@
       "name": "Godad Bow Guard S E",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -36420,7 +36420,7 @@
       "name": "Godad Sp Guard S De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -36483,7 +36483,7 @@
       "name": "Godad Sw Guard S De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -36546,7 +36546,7 @@
       "name": "Godad Bow Guard S De",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -36609,7 +36609,7 @@
       "name": "Godad Sp Guard S Or",
       "title": "",
       "level": 56,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -38877,7 +38877,7 @@
       "name": "R31 Roomboss1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -38905,7 +38905,7 @@
       "run": 150
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -38940,7 +38940,7 @@
       "name": "R31 Roomboss2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -38968,7 +38968,7 @@
       "run": 150
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39003,7 +39003,7 @@
       "name": "R32 Roomboss1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -39031,7 +39031,7 @@
       "run": 150
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39066,7 +39066,7 @@
       "name": "R32 Roomboss2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -39094,7 +39094,7 @@
       "run": 150
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39129,7 +39129,7 @@
       "name": "R33 Roomboss1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -39157,7 +39157,7 @@
       "run": 150
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39192,7 +39192,7 @@
       "name": "R33 Roomboss2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -39220,7 +39220,7 @@
       "run": 150
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39255,7 +39255,7 @@
       "name": "R34 Roomboss1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -39283,7 +39283,7 @@
       "run": 150
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39318,7 +39318,7 @@
       "name": "R34 Roomboss2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -39346,7 +39346,7 @@
       "run": 150
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39409,7 +39409,7 @@
       "run": 185
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39429,8 +39429,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 26.460972,
-      "sp": 19713
+      "exp": 4.410162,
+      "sp": 3286
     },
     "traits": {
       "race": "demonic",
@@ -39472,7 +39472,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39492,8 +39492,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -39535,7 +39535,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39555,8 +39555,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -39598,7 +39598,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39618,8 +39618,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -39661,7 +39661,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39681,8 +39681,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -39724,7 +39724,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39744,8 +39744,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -39787,7 +39787,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39807,8 +39807,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -39850,7 +39850,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39870,8 +39870,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -39913,7 +39913,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39933,8 +39933,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -39976,7 +39976,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -39996,8 +39996,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -40039,7 +40039,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -40059,8 +40059,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -40102,7 +40102,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -40122,8 +40122,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -40165,7 +40165,7 @@
       "run": 140
     },
     "vitals": {
-      "maxHp": 17501,
+      "maxHp": 2916.9,
       "maxMp": 1709,
       "revHp": 51.0,
       "revMp": 3.0,
@@ -40185,8 +40185,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
@@ -40228,7 +40228,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40291,7 +40291,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40354,7 +40354,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40417,7 +40417,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40480,7 +40480,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40543,7 +40543,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40606,7 +40606,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40669,7 +40669,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40732,7 +40732,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40795,7 +40795,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40858,7 +40858,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -40921,7 +40921,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 8751,
+      "maxHp": 2187.67,
       "maxMp": 1709,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -43567,7 +43567,7 @@
       "run": 30
     },
     "vitals": {
-      "maxHp": 2318,
+      "maxHp": 772.74,
       "maxMp": 403,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -43587,8 +43587,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.99504,
-      "sp": 290
+      "exp": 1.33168,
+      "sp": 97
     },
     "traits": {
       "race": "construct",
@@ -43602,7 +43602,7 @@
       "name": "Dusk 1 2 Light Prv",
       "title": "",
       "level": 33,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -43693,7 +43693,7 @@
       "run": 30
     },
     "vitals": {
-      "maxHp": 3689,
+      "maxHp": 1229.79,
       "maxMp": 638,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -43713,8 +43713,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.99504,
-      "sp": 599
+      "exp": 1.33168,
+      "sp": 200
     },
     "traits": {
       "race": "construct",
@@ -43728,7 +43728,7 @@
       "name": "Dusk 2 2 Light Prv",
       "title": "",
       "level": 44,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -43819,7 +43819,7 @@
       "run": 30
     },
     "vitals": {
-      "maxHp": 5330,
+      "maxHp": 1776.58,
       "maxMp": 948,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -43839,8 +43839,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.99504,
-      "sp": 1079
+      "exp": 1.33168,
+      "sp": 360
     },
     "traits": {
       "race": "construct",
@@ -43854,7 +43854,7 @@
       "name": "Dusk 3 2 Light Prv",
       "title": "",
       "level": 55,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -43945,7 +43945,7 @@
       "run": 30
     },
     "vitals": {
-      "maxHp": 7037,
+      "maxHp": 2345.77,
       "maxMp": 1282,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -43965,8 +43965,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.99504,
-      "sp": 1784
+      "exp": 1.33168,
+      "sp": 595
     },
     "traits": {
       "race": "construct",
@@ -43980,7 +43980,7 @@
       "name": "Dusk 4 2 Light Prv",
       "title": "",
       "level": 66,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -44071,7 +44071,7 @@
       "run": 30
     },
     "vitals": {
-      "maxHp": 8527,
+      "maxHp": 2842.35,
       "maxMp": 1641,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -44091,8 +44091,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.99504,
-      "sp": 2763
+      "exp": 1.33168,
+      "sp": 921
     },
     "traits": {
       "race": "construct",
@@ -44106,7 +44106,7 @@
       "name": "Dusk 5 2 Light Prv",
       "title": "",
       "level": 77,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -44197,7 +44197,7 @@
       "run": 30
     },
     "vitals": {
-      "maxHp": 2318,
+      "maxHp": 772.74,
       "maxMp": 403,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -44217,8 +44217,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.99504,
-      "sp": 290
+      "exp": 1.33168,
+      "sp": 97
     },
     "traits": {
       "race": "construct",
@@ -44232,7 +44232,7 @@
       "name": "Dawn 1 2 Light Prv",
       "title": "",
       "level": 33,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -44323,7 +44323,7 @@
       "run": 30
     },
     "vitals": {
-      "maxHp": 3689,
+      "maxHp": 1229.79,
       "maxMp": 638,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -44343,8 +44343,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.99504,
-      "sp": 599
+      "exp": 1.33168,
+      "sp": 200
     },
     "traits": {
       "race": "construct",
@@ -44358,7 +44358,7 @@
       "name": "Dawn 2 2 Light Prv",
       "title": "",
       "level": 44,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -44449,7 +44449,7 @@
       "run": 30
     },
     "vitals": {
-      "maxHp": 5330,
+      "maxHp": 1776.58,
       "maxMp": 948,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -44469,8 +44469,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.99504,
-      "sp": 1079
+      "exp": 1.33168,
+      "sp": 360
     },
     "traits": {
       "race": "construct",
@@ -44484,7 +44484,7 @@
       "name": "Dawn 3 2 Light Prv",
       "title": "",
       "level": 55,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -44575,7 +44575,7 @@
       "run": 30
     },
     "vitals": {
-      "maxHp": 7037,
+      "maxHp": 2345.77,
       "maxMp": 1282,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -44595,8 +44595,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.99504,
-      "sp": 1784
+      "exp": 1.33168,
+      "sp": 595
     },
     "traits": {
       "race": "construct",
@@ -44610,7 +44610,7 @@
       "name": "Dawn 4 2 Light Prv",
       "title": "",
       "level": 66,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -44701,7 +44701,7 @@
       "run": 30
     },
     "vitals": {
-      "maxHp": 8527,
+      "maxHp": 2842.35,
       "maxMp": 1641,
       "revHp": 25.5,
       "revMp": 3.0,
@@ -44721,8 +44721,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.99504,
-      "sp": 2763
+      "exp": 1.33168,
+      "sp": 921
     },
     "traits": {
       "race": "construct",
@@ -44736,7 +44736,7 @@
       "name": "Dawn 5 2 Light Prv",
       "title": "",
       "level": 77,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,

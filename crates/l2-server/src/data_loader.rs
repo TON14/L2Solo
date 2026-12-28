@@ -5539,6 +5539,7 @@ const NPC_REWARD_ZONE_FILES: &[&str] = &[
     "c4_raid_boss_minions.json",
     "c4_group_leader_minions.json",
     "c4_missing_active_npcs.json",
+    "c4_unspawned_npcs.json",
 ];
 
 fn parse_reward_groups(value: Option<&JsonValue>) -> Vec<DropGroup> {
@@ -8266,22 +8267,23 @@ mod tests {
                 "NPC {npc_id} Strong Type effective max HP"
             );
         }
-        // 854 loaded templates carry a Strong Type maxHpMul: 850 from
-        // data/Npcs/Skills (including NPC 860 in c4_missing_active_npcs.json)
+        // 953 loaded templates carry a Strong Type maxHpMul: 949 from
+        // data/Npcs/Skills (including NPC 860 in c4_missing_active_npcs.json
+        // and 99 unspawned templates in c4_unspawned_npcs.json)
         // and 4 quest NPCs from data/Pets/c4-quest-npcs.json.
         let strong: Vec<_> = world
             .npc_templates
             .values()
             .filter(|template| template.strong_type_max_hp_mul != 1.0)
             .collect();
-        assert_eq!(strong.len(), 854, "expected 854 Strong Type NPC templates");
+        assert_eq!(strong.len(), 953, "expected 953 Strong Type NPC templates");
         for (mul, expected) in [
-            (0.5_f64, 106_usize),
-            (2.0, 233),
-            (3.0, 108),
-            (4.0, 160),
-            (5.0, 55),
-            (6.0, 157),
+            (0.5_f64, 107_usize),
+            (2.0, 268),
+            (3.0, 119),
+            (4.0, 189),
+            (5.0, 57),
+            (6.0, 178),
             (9.0, 35),
         ] {
             assert_eq!(
@@ -8329,10 +8331,11 @@ mod tests {
 
         // Verify the NPC reward catalog is loaded in DataCache.npcRewards order:
         // quest-NPC rewards, rewards.json (minus 135), all 51 per-zone files, and
-        // the GrandBosses.epicDrops overlay. The catalog has 3617 unique NPC rows
-        // (+3 Grand Bosses: Baium 12372, Zaken 12374, Valakas 12899; +293 c4_missing_active_npcs.json incl. NPC 860).
-        assert_eq!(world.static_world.reward_rows_len(), 3671);
-        assert_eq!(world.static_world.rewards_len(), 3671);
+        // the GrandBosses.epicDrops overlay. The catalog has 3769 unique NPC rows
+        // (+3 Grand Bosses: Baium 12372, Zaken 12374, Valakas 12899;
+        // +293 c4_missing_active_npcs.json incl. NPC 860; +98 c4_unspawned_npcs.json).
+        assert_eq!(world.static_world.reward_rows_len(), 3769);
+        assert_eq!(world.static_world.rewards_len(), 3769);
         let gremlin_reward = world.static_world.get_reward(5198).expect("Gremlin reward");
         assert_eq!(gremlin_reward.rewards.len(), 1);
         let gremlin_adena = &gremlin_reward.rewards[0];
@@ -8884,13 +8887,14 @@ mod tests {
             "undead templates under NpcTraits.isUndead"
         );
         // + 244 active C4 NPC templates with bound passive vulnerability/resistance
-        // skills from data/Npcs/Skills/c4_missing_active_npcs.json (incl. NPC 860) = 1,204.
+        // skills from data/Npcs/Skills/c4_missing_active_npcs.json (incl. NPC 860)
+        // + 123 unspawned C4 NPC templates from data/Npcs/Skills/c4_unspawned_npcs.json = 1,327.
         assert_eq!(
             templates
                 .iter()
                 .filter(|t| t.passive_damage_modifiers != DamageModifierStats::default())
                 .count(),
-            1204,
+            1327,
             "templates with passive target/PvP damage modifiers"
         );
 

@@ -837,8 +837,8 @@
         ]
       },
       "expected": {
-        "strongNpcCount": 854,
-        "catalogStrongNpcCount": 850,
+        "strongNpcCount": 953,
+        "catalogStrongNpcCount": 949,
         "questStrongNpcCount": 4,
         "strongTypeSkillIds": [
           4303,
@@ -859,15 +859,15 @@
           "4311": 0.5
         },
         "multiplierDistribution": {
-          "2": 233,
-          "3": 108,
-          "4": 160,
-          "5": 55,
-          "6": 157,
+          "2": 268,
+          "3": 119,
+          "4": 189,
+          "5": 57,
+          "6": 178,
           "9": 35,
-          "0.5": 106
+          "0.5": 107
         },
-        "strongTypeBindingRowCount": 854,
+        "strongTypeBindingRowCount": 953,
         "multiSkillNpcCount": 0,
         "maxHpAddSkillIds": [
           211
