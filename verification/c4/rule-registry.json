@@ -66910,7 +66910,7 @@
   ],
   "oracleVectorHashes": {
     "oracle-vectors/aggro-detection.json": {
-      "sha256": "4cf3fde18c0cf173cf13c1e3d87eb99e89c3a0ae37326b23bcf2aec72022d1d6",
+      "sha256": "0edba0f2b852593cb6f05a740eab79cae571d4ae4a47274f2938d95e45a98a06",
       "rules": [
         "aggro.detection",
         "aggro.spawn_grace",
@@ -67098,7 +67098,7 @@
       ]
     },
     "oracle-vectors/content-audit.json": {
-      "sha256": "3f196f6f702e416d2f6a0559e2e44412b60e2f3a246452a8b4319bf2d0feddbf",
+      "sha256": "00cba4cdb109a7cdc0c533d1bf37da7f0fbc042c9835c05499bfb1bfffe8a143",
       "rules": [
         "content.cross_reference_integrity",
         "content.hash_manifest",
@@ -67204,7 +67204,7 @@
       ]
     },
     "oracle-vectors/damage-modifiers.json": {
-      "sha256": "bdde0af197739038e3fe25b83046bc8c9d97bb965d5a630f5c9e51060ac5492f",
+      "sha256": "7e5bdb54587a215bcbc54e100bdbaf75a5a7837d8311e467352e7cee06540f1c",
       "rules": [
         "stats.effect_stat_keys",
         "damage.target_modifiers",
@@ -67616,7 +67616,7 @@
       ]
     },
     "oracle-vectors/item-data-invariants.json": {
-      "sha256": "12ff3fd7027be5e6d8416f99686b367bc00fda516ac3aef0151b33c3d6abf011",
+      "sha256": "27f194fb3c30d867bb88df08bdae530c9e000a8fd7b0ea1612e53dc23736528e",
       "rules": [
         "item.data_reference_integrity",
         "craft.recipe_data"
@@ -67813,7 +67813,7 @@
       ]
     },
     "oracle-vectors/npc-content-audit.json": {
-      "sha256": "5859f7541cacb80669796d73eb11bccb4d9099dced2e8e32efe7427ab66e4be4",
+      "sha256": "5653f33fd75cd7746c7800504ebb2f0954fed20b4076ea21f7ab23b5b644c427",
       "rules": [
         "npc.template_precedence",
         "npc.raid_entity_balance",
@@ -67895,7 +67895,7 @@
       ]
     },
     "oracle-vectors/npc-template-content.json": {
-      "sha256": "f7452ba212b2734e46488a7f32c9ab30e773ac78ca149845729582ee84ff8ed6",
+      "sha256": "cdc95521387c6c0398c8b203a58a98ea7f9882a3d06d92d211f4a8ea77ea13c4",
       "rules": [
         "npc.grand_boss_overlay"
       ],
@@ -68713,7 +68713,7 @@
       ]
     },
     "oracle-vectors/spawn-respawn.json": {
-      "sha256": "a3e59fad7ba3a1a12b89e8fd04a16eb71c78d91f39646651a61e3cdc16b1906d",
+      "sha256": "ea1ef73b2c38634380f70db8af80b0ed8efae35fcf6b80a802c03306ad611bb9",
       "rules": [
         "spawn.territory_point",
         "spawn.respawn_delay",
