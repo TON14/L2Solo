@@ -3517,6 +3517,7 @@ pub(super) mod tests {
 
         // Noblesse without Lv4+ mark (and with Lv3 mark) must not see or bypass Noblesse teleports on 8376/8383.
         state.sim.olympiad.noblesse_chars.insert(char_id);
+        add_item(&runtime, char_id, 6651, "Noblesse Gate Pass", 1);
         out.clear();
         assert!(on_npc_talk_teleport(&runtime.world_data, &runtime.store, &mut state, 1, kurfa_oid, 8376, &mut out));
         let h_noble_nomark = first_html(&out);
@@ -3531,7 +3532,14 @@ pub(super) mod tests {
         ] {
             out.clear();
             runtime.on_html_link(&mut state, 1, blocked, &mut out);
-            assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "no mark must block Kurfa {blocked}");
+            assert!(
+                packets_for(&out, 1).iter().all(|p| p[0] != 0x28),
+                "no mark must block Kurfa {blocked}"
+            );
+            assert!(
+                first_html(&out).contains("alliance mark"),
+                "no mark must fail on alliance guard for Kurfa {blocked}"
+            );
         }
 
         // Wrong-faction Lv5 Varka mark (7225) must not unlock Ketra gatekeeper.
@@ -3540,6 +3548,7 @@ pub(super) mod tests {
             out.clear();
             runtime.on_html_link(&mut state, 1, blocked, &mut out);
             assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "Varka Lv5 must not unlock Kurfa {blocked}");
+            assert!(first_html(&out).contains("alliance mark"), "Varka Lv5 must fail on alliance guard for Kurfa {blocked}");
         }
         runtime.store.lock().unwrap().consume_item_atomic(char_id, 7225, 1).unwrap();
 
@@ -3557,27 +3566,45 @@ pub(super) mod tests {
             "gatekeeper-teleport friend-list",
             "gatekeeper-teleport special-PositionForFriend-3",
             "gatekeeper-teleport noblesse-list",
+            "gatekeeper-teleport noblesse-town-pass",
             "gatekeeper-teleport noble-1",
         ] {
             out.clear();
             runtime.on_html_link(&mut state, 1, blocked, &mut out);
             assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "Ketra Lv3 must block {blocked}");
+            assert!(
+                first_html(&out).contains("alliance mark"),
+                "Ketra Lv3 must fail on alliance guard for {blocked}"
+            );
         }
         assert_eq!(adena_of(&runtime, char_id), 30_000);
         runtime.store.lock().unwrap().consume_item_atomic(char_id, 7213, 1).unwrap();
 
-        // Ketra Lv4 (7214) unlocks normal Position (Goddard 2001, 4900 Adena) while keeping PositionForFriend locked.
+        // Ketra Lv4 (7214) unlocks normal Position (Goddard 2001, 4900 Adena) and Noblesse Only Teleport
+        // while keeping PositionForFriend locked.
         add_item(&runtime, char_id, 7214, "Mark of Ketra's Alliance - Level 4", 1);
         out.clear();
         assert!(on_npc_talk_teleport(&runtime.world_data, &runtime.store, &mut state, 1, kurfa_oid, 8376, &mut out));
         let h4 = first_html(&out);
-        assert!(h4.contains("gatekeeper-teleport\"") && !h4.contains("friend-list"), "Ketra Lv4 must show Teleport only: {h4}");
+        assert!(
+            h4.contains("gatekeeper-teleport\"")
+                && h4.contains("Noblesse Only Teleport")
+                && !h4.contains("friend-list"),
+            "Ketra Lv4 must show Teleport + Noblesse only: {h4}"
+        );
         out.clear();
         runtime.on_html_link(&mut state, 1, "gatekeeper-teleport friend-list", &mut out);
         assert!(first_html(&out).contains("alliance mark"));
         out.clear();
         runtime.on_html_link(&mut state, 1, "gatekeeper-teleport special-PositionForFriend-3", &mut out);
         assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "Ketra Lv4 must block PositionForFriend");
+        assert!(first_html(&out).contains("alliance mark"));
+        // Positive Noblesse control with Lv4 mark + 1x Gate Pass (6651).
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport noble-1", &mut out);
+        assert!(packets_for(&out, 1).iter().any(|p| p[0] == 0x28), "Ketra Lv4 Noblesse with Gate Pass must allow noble-1");
+        move_back(&mut state);
+        let _kurfa_oid = talk_as(&runtime, &mut state, 8376);
         out.clear();
         runtime.on_html_link(&mut state, 1, "gatekeeper-teleport 2001", &mut out);
         assert!(packets_for(&out, 1).iter().any(|p| p[0] == 0x28), "Ketra Lv4 must allow normal Position 2001");
@@ -3619,16 +3646,26 @@ pub(super) mod tests {
         let teranu_oid = talk_as(&runtime, &mut state, 8383);
         add_item(&runtime, char_id, ADENA_ITEM_ID, "Adena", 10_000);
         add_item(&runtime, char_id, 7223, "Mark of Varka's Alliance - Level 3", 1);
+        add_item(&runtime, char_id, 6651, "Noblesse Gate Pass", 1);
         out.clear();
         assert!(on_npc_talk_teleport(&runtime.world_data, &runtime.store, &mut state, 1, teranu_oid, 8383, &mut out));
         assert!(
             !first_html(&out).contains("noblesse-list"),
             "Varka Lv3 must hide Noblesse menu on Teranu"
         );
-        for blocked in ["gatekeeper-teleport 2001", "gatekeeper-teleport noble-1"] {
+        for blocked in [
+            "gatekeeper-teleport 2001",
+            "gatekeeper-teleport noblesse-list",
+            "gatekeeper-teleport noblesse-town-pass",
+            "gatekeeper-teleport noble-1",
+        ] {
             out.clear();
             runtime.on_html_link(&mut state, 1, blocked, &mut out);
             assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "Varka Lv3 must block Teranu {blocked}");
+            assert!(
+                first_html(&out).contains("alliance mark"),
+                "Varka Lv3 must fail on alliance guard for Teranu {blocked}"
+            );
         }
         state.sim.olympiad.noblesse_chars.remove(&char_id);
         runtime.store.lock().unwrap().consume_item_atomic(char_id, 7223, 1).unwrap();
