@@ -28,8 +28,11 @@ pub(super) struct CastleState {
     pub treasury: i64,
     pub registrations: Vec<(i64, String)>,
     pub score: f64,
+    #[cfg_attr(not(feature = "bots"), allow(dead_code))]
     pub herald_x: i32,
+    #[cfg_attr(not(feature = "bots"), allow(dead_code))]
     pub herald_y: i32,
+    #[cfg_attr(not(feature = "bots"), allow(dead_code))]
     pub herald_z: i32,
     pub interval_ms: i64,
     pub lead_ms: i64,
@@ -2367,6 +2370,7 @@ pub(super) fn hydrate_missing_castle_heralds(
 }
 
 /// Hydrates doors for all 7 castles at server startup (idempotent).
+#[cfg(test)]
 pub(super) fn hydrate_all_castle_doors(
     door_hp_scale: f64,
     siege_runtime: &mut SiegeRuntimeState,
