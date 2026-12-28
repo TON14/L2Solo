@@ -19,11 +19,11 @@ use l2_quest_core::second_prof::{self, SecondProfAction, SecondProfContext};
 use l2_quest_core::{beginner_defs, forest_watch, low_level_defs, mid_quest, third_profession};
 use l2_server::data_loader::{
     apply_grand_boss_npc_overlay, apply_raid_boss_balance_to_templates,
-    collect_npc_skill_bindings, load_npc_ai_types, load_npc_combat_skills, load_npc_spawns,
-    load_npc_strong_type_data, load_npc_templates, load_raid_minion_ids, load_rift_room_spawns,
-    load_sepulcher_spawns, load_seven_signs_npcs, load_ssq_dynamic_spawns,
-    synthetic_late_town_npc_ids, synthetic_ziggurat_npc_ids, LoadedWorldData, NpcTemplate,
-    SpawnPeriod,
+    collect_npc_skill_bindings, load_dynamic_world_extra_spawns, load_npc_ai_types,
+    load_npc_combat_skills, load_npc_spawns, load_npc_strong_type_data, load_npc_templates,
+    load_raid_minion_ids, load_random_spawn_chests, load_rift_room_spawns, load_sepulcher_spawns,
+    load_seven_signs_npcs, load_ssq_dynamic_spawns, synthetic_late_town_npc_ids,
+    synthetic_ziggurat_npc_ids, LoadedWorldData, NpcTemplate, SpawnPeriod,
 };
 use l2_server::game_server::{
     probe_quest_family_context_fields, registered_handles_npc_for_quest, registered_has_quest,
@@ -258,13 +258,16 @@ fn load_snapshot() -> Result<RepoSnapshot, String> {
         {
             continue;
         }
-        let is_dynamic = DYNAMIC_SPAWN_FILES.contains(&fname);
+        let file_dynamic = DYNAMIC_SPAWN_FILES.contains(&fname);
         spawn_dir_files += 1;
         let doc = read_json_path(&path)?;
         let Some(areas) = doc.as_array() else {
             continue;
         };
         for area in areas {
+            let is_dynamic = file_dynamic
+                || area.get("dynamic").and_then(Value::as_bool) == Some(true)
+                || area.get("randomSpawn").and_then(Value::as_bool) == Some(true);
             spawn_dir_areas += 1;
             if is_dynamic {
                 spawn_dyn_areas += 1;
@@ -1565,6 +1568,14 @@ pub(crate) fn npc_spawn_catalogue_integrity(vector: &Value) -> Outcome {
                 Ok(a) => a,
                 Err(e) => return Outcome::Unsupported(format!("npc.spawn_catalogue_integrity: {e:?}")),
             };
+            let extra_dyn_areas = match load_dynamic_world_extra_spawns(&snap.data_dir) {
+                Ok(a) => a,
+                Err(e) => return Outcome::Unsupported(format!("npc.spawn_catalogue_integrity: {e:?}")),
+            };
+            let random_chests = match load_random_spawn_chests(&snap.data_dir) {
+                Ok(a) => a,
+                Err(e) => return Outcome::Unsupported(format!("npc.spawn_catalogue_integrity: {e:?}")),
+            };
             let mut ssq_templates = prod_templates;
             if let Err(e) = load_seven_signs_npcs(&snap.data_dir, &mut ssq_templates, &[]) {
                 return Outcome::Unsupported(format!("npc.spawn_catalogue_integrity: {e:?}"));
@@ -1573,22 +1584,24 @@ pub(crate) fn npc_spawn_catalogue_integrity(vector: &Value) -> Outcome {
                 .iter()
                 .chain(sep_areas.iter())
                 .chain(ssq_dyn_areas.iter())
+                .chain(extra_dyn_areas.iter())
                 .collect();
-            let dyn_defs: usize = dyn_areas.iter().map(|a| a.spawns.len()).sum();
-            let dyn_instances: u64 = dyn_areas
+            let dyn_area_count = dyn_areas.len() + random_chests.len();
+            let dyn_spawns: Vec<_> = dyn_areas
                 .iter()
                 .flat_map(|a| a.spawns.iter())
-                .map(|s| u64::from(s.total))
-                .sum();
-            let dyn_missing: usize = dyn_areas
+                .chain(random_chests.iter().flat_map(|g| g.candidates.iter()))
+                .collect();
+            let dyn_defs = dyn_spawns.len();
+            let dyn_instances: u64 = dyn_spawns.iter().map(|s| u64::from(s.total)).sum();
+            let dyn_missing: usize = dyn_spawns
                 .iter()
-                .flat_map(|a| a.spawns.iter())
                 .filter(|s| !ssq_templates.contains_key(&s.self_id))
                 .count();
-            if dyn_areas.len() != snap.spawn_dyn_areas {
+            if dyn_area_count != snap.spawn_dyn_areas {
                 diffs.push(format!(
                     "dynamic spawn loaders areas {} != dynamic dir {}",
-                    dyn_areas.len(),
+                    dyn_area_count,
                     snap.spawn_dyn_areas
                 ));
             }
@@ -1622,14 +1635,14 @@ pub(crate) fn npc_spawn_catalogue_integrity(vector: &Value) -> Outcome {
                 .count();
             let prod_day = prod_areas
                 .iter()
-                .chain(dyn_areas.iter().copied())
                 .flat_map(|a| a.spawns.iter())
+                .chain(dyn_spawns.iter().copied())
                 .filter(|s| s.period == SpawnPeriod::Day)
                 .count();
             let prod_night = prod_areas
                 .iter()
-                .chain(dyn_areas.iter().copied())
                 .flat_map(|a| a.spawns.iter())
+                .chain(dyn_spawns.iter().copied())
                 .filter(|s| s.period == SpawnPeriod::Night)
                 .count();
             let actual = json!({
