@@ -2138,6 +2138,8 @@ impl GeodataWorld {
                 };
                 let hit = if field_type == STATIC_FIELD_CEIL_CHECK {
                     cell_z <= max_z
+                } else if field_type == STATIC_FIELD_WATER {
+                    min_z <= cell_z && cell_z <= max_z
                 } else {
                     min_z <= cell_z
                 };

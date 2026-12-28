@@ -11,6 +11,7 @@ use l2_skills_core::skill_rules::resolve_rule;
 use l2_clan_core::clan_hall::{
     clan_hall_auction_end, clan_hall_auto_sale_triggered, clan_hall_bid_allowed,
     clan_hall_can_banish, clan_hall_can_toggle_door, clan_hall_cancel_refund,
+    plan_clan_hall_door_packets,
     clan_hall_contains_point, clan_hall_deco_for_function, clan_hall_deposit_outcome,
     clan_hall_function_billing_spec, clan_hall_function_due_sec, clan_hall_multi_bid_blocked,
     clan_hall_products, clan_hall_rent_fail_outcome, clan_hall_sale_cancel_locked,
@@ -124,6 +125,7 @@ pub(super) fn hydrate_clan_hall_doors(
         &open_by_hall,
         &world_data.world_doors,
     );
+    let _ = geodata.stamp_water_zone_static_fields(&world_data.water_zones);
 }
 
 /// Syncs clan hall doors into/out of a player's AOI via `DoorInfo` (`0x4c`)
@@ -159,19 +161,24 @@ pub(super) fn sync_clan_hall_door_aoi(
         }
     }
     for door in arrived {
+        let plan = plan_clan_hall_door_packets(true, door.open, door.open);
         let max_hp = door.max_hp.clamp(0, i64::from(i32::MAX)) as i32;
-        let pkt = encode_door_info(door.object_id as i32, door.door_id as i32);
-        let status = encode_door_status_update(
-            door.object_id as i32,
-            door.open,
-            0,
-            false,
-            door.door_id as i32,
-            max_hp,
-            max_hp,
-        );
-        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
-        queue_send(&mut state.sessions, conn_id, &status, outbound);
+        if plan.send_door_info_0x4c {
+            let pkt = encode_door_info(door.object_id as i32, door.door_id as i32);
+            queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+        }
+        if plan.send_status_update_0x4d {
+            let status = encode_door_status_update(
+                door.object_id as i32,
+                door.open,
+                0,
+                false,
+                door.door_id as i32,
+                max_hp,
+                max_hp,
+            );
+            queue_send(&mut state.sessions, conn_id, &status, outbound);
+        }
         if let Some(s) = state.sessions.get_mut(&conn_id) {
             s.known_ch_doors.insert(door.object_id);
         }
@@ -198,7 +205,12 @@ fn broadcast_clan_hall_door_status(
         if door.hall_id != Some(hall_id) {
             continue;
         }
+        let prev_open = door.open;
         door.open = open;
+        let plan = plan_clan_hall_door_packets(false, prev_open, open);
+        if !plan.send_status_update_0x4d {
+            continue;
+        }
         let max_hp = door.max_hp.clamp(0, i64::from(i32::MAX)) as i32;
         let pkt = encode_door_status_update(
             door.object_id as i32,

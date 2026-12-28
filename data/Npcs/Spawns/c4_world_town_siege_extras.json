@@ -74866,5 +74866,151 @@
         "period": "always"
       }
     ]
+  },
+  {
+    "selfId": "c4_extra:static:missing_town_npcs",
+    "bounds": [],
+    "spawns": [
+      {
+        "selfId": 7991,
+        "name": "Lotter Ticket Selleter, Elf",
+        "coords": [
+          {
+            "locX": 46960,
+            "locY": 51506,
+            "locZ": -2976,
+            "head": 47000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0,
+        "period": "always"
+      },
+      {
+        "selfId": 7992,
+        "name": "Lotter Ticket Selleter, Dark Elf",
+        "coords": [
+          {
+            "locX": 9656,
+            "locY": 15578,
+            "locZ": -4574,
+            "head": 6000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0,
+        "period": "always"
+      },
+      {
+        "selfId": 7993,
+        "name": "Lotter Ticket Selleter, Dwarf",
+        "coords": [
+          {
+            "locX": 115075,
+            "locY": -178133,
+            "locZ": -880,
+            "head": 1000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0,
+        "period": "always"
+      },
+      {
+        "selfId": 7994,
+        "name": "Lotter Ticket Selleter, Orc",
+        "coords": [
+          {
+            "locX": -45266,
+            "locY": -112468,
+            "locZ": -240,
+            "head": 500
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0,
+        "period": "always"
+      },
+      {
+        "selfId": 8760,
+        "name": "Adventure Helper 01",
+        "coords": [
+          {
+            "locX": 116224,
+            "locY": -181728,
+            "locZ": -1378,
+            "head": 0
+          },
+          {
+            "locX": 114885,
+            "locY": -178092,
+            "locZ": -832,
+            "head": 0
+          },
+          {
+            "locX": 45472,
+            "locY": 49312,
+            "locZ": -3072,
+            "head": 53000
+          },
+          {
+            "locX": 47648,
+            "locY": 51296,
+            "locZ": -2994,
+            "head": 38500
+          },
+          {
+            "locX": 11340,
+            "locY": 15972,
+            "locZ": -4582,
+            "head": 14000
+          },
+          {
+            "locX": 10968,
+            "locY": 17540,
+            "locZ": -4572,
+            "head": 55000
+          },
+          {
+            "locX": -14048,
+            "locY": 123184,
+            "locZ": -3120,
+            "head": 32000
+          },
+          {
+            "locX": -44979,
+            "locY": -113508,
+            "locZ": -199,
+            "head": 32000
+          },
+          {
+            "locX": -84119,
+            "locY": 243254,
+            "locZ": -3730,
+            "head": 8000
+          },
+          {
+            "locX": -84336,
+            "locY": 242156,
+            "locZ": -3730,
+            "head": 24500
+          },
+          {
+            "locX": -82032,
+            "locY": 150160,
+            "locZ": -3127,
+            "head": 16500
+          }
+        ],
+        "total": 11,
+        "respawn": 60,
+        "bias": 0,
+        "period": "always"
+      }
+    ]
   }
 ]

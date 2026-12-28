@@ -138,6 +138,35 @@ pub fn evaluate_clan_hall_rent(
     }
 }
 
+/// Wire packet emission plan for clan hall door AOI arrival and state transitions
+/// (`DoorInfo` `0x4c` and `DoorStatusUpdate` `0x4d`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClanHallDoorPacketPlan {
+    pub send_door_info_0x4c: bool,
+    pub send_status_update_0x4d: bool,
+}
+
+/// Plans whether `DoorInfo` (`0x4c`) and/or `DoorStatusUpdate` (`0x4d`) must be emitted
+/// for a clan hall door either on player AOI arrival or on a door open/close toggle.
+#[inline]
+pub const fn plan_clan_hall_door_packets(
+    is_aoi_arrival: bool,
+    prev_open: bool,
+    next_open: bool,
+) -> ClanHallDoorPacketPlan {
+    if is_aoi_arrival {
+        ClanHallDoorPacketPlan {
+            send_door_info_0x4c: true,
+            send_status_update_0x4d: true,
+        }
+    } else {
+        ClanHallDoorPacketPlan {
+            send_door_info_0x4c: false,
+            send_status_update_0x4d: prev_open != next_open,
+        }
+    }
+}
+
 /// Returns the weekly fee for a clan hall function `(kind, level)`.
 #[inline]
 pub fn clan_hall_function_fee(kind: &str, level: i64) -> Option<i64> {
@@ -1117,5 +1146,28 @@ mod tests {
         assert!(!clan_hall_should_banish(10, 11, -14393, 123671, -3112, spawn, bounds));
         assert!(clan_hall_should_banish(10, 11, spawn.0 + 999, spawn.1, spawn.2, spawn, None));
         assert!(!clan_hall_should_banish(10, 11, spawn.0 + 1001, spawn.1, spawn.2, spawn, None));
+
+        // Clan hall door packet emission (`DoorInfo` 0x4c + `DoorStatusUpdate` 0x4d).
+        assert_eq!(
+            plan_clan_hall_door_packets(true, false, false),
+            ClanHallDoorPacketPlan {
+                send_door_info_0x4c: true,
+                send_status_update_0x4d: true,
+            }
+        );
+        assert_eq!(
+            plan_clan_hall_door_packets(false, false, true),
+            ClanHallDoorPacketPlan {
+                send_door_info_0x4c: false,
+                send_status_update_0x4d: true,
+            }
+        );
+        assert_eq!(
+            plan_clan_hall_door_packets(false, true, true),
+            ClanHallDoorPacketPlan {
+                send_door_info_0x4c: false,
+                send_status_update_0x4d: false,
+            }
+        );
     }
 }
