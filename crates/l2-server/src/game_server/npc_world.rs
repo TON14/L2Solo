@@ -2106,6 +2106,8 @@ pub(super) fn tick_npc_lifecycle_with_store(
 }
 
 const MAX_QUEST_SPAWNS_PER_OWNER_QUEST: usize = 8;
+/// Cap on simultaneous public temporary ambush spawns per namespace tag (e.g. fishing monsters).
+const MAX_PUBLIC_AMBUSH_SPAWNS: usize = 64;
 
 /// Sentinel owner ID marking temporary event NPCs (such as Q234 raid boss chests)
 /// that are visible to all nearby players and unaffected by single-player logout/abort cleanup.
@@ -2193,6 +2195,44 @@ pub(super) fn spawn_quest_npc(
         world_data,
         state,
         owner_char_id,
+        quest_id,
+        template_id,
+        x,
+        y,
+        z,
+        despawn_delay_ms,
+        outbound,
+    )
+}
+
+/// Spawns a fresh public temporary ambush NPC (visible to all nearby players and
+/// party members via [`PUBLIC_TEMP_SPAWN_OWNER`]) without deduplicating concurrent
+/// spawns of the same template, bounded by [`MAX_PUBLIC_AMBUSH_SPAWNS`].
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_public_ambush_npc(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    quest_id: i32,
+    template_id: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    despawn_delay_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Option<u32> {
+    let existing_count = state
+        .npc_world
+        .quest_spawns
+        .values()
+        .filter(|meta| meta.owner_char_id == PUBLIC_TEMP_SPAWN_OWNER && meta.quest_id == quest_id)
+        .count();
+    if existing_count >= MAX_PUBLIC_AMBUSH_SPAWNS {
+        return None;
+    }
+    spawn_temp_npc_inner(
+        world_data,
+        state,
+        PUBLIC_TEMP_SPAWN_OWNER,
         quest_id,
         template_id,
         x,

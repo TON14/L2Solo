@@ -49,24 +49,24 @@ const FISHING_MONSTER_SPAWN_TAG: i32 = -SKILL_FISHING;
 const FISHING_MONSTER_DESPAWN_MS: u64 = 120_000;
 
 /// Spawns the level-matched C4 fishing monster (`13245..=13252`) beside the angler
-/// when `roll` triggers `roll_fishing_monster_spawn`.
+/// when `roll` triggers `roll_fishing_monster_spawn`, visible publicly to nearby
+/// players/party members and immediately engaged in combat with `player_id`.
 fn maybe_spawn_fishing_monster(
     world_data: &LoadedWorldData,
     state: &mut WorldState,
-    conn_id: u64,
-    char_id: i64,
+    player_id: u32,
     fish_level: i32,
     x: i32,
     y: i32,
     z: i32,
     roll: f64,
+    now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) -> Option<u32> {
     let monster_template_id = roll_fishing_monster_spawn(fish_level, roll)?;
-    let npc_id = super::npc_world::spawn_quest_npc(
+    let npc_id = super::npc_world::spawn_public_ambush_npc(
         world_data,
         state,
-        char_id,
         FISHING_MONSTER_SPAWN_TAG,
         monster_template_id,
         x.saturating_add(40),
@@ -75,12 +75,7 @@ fn maybe_spawn_fishing_monster(
         FISHING_MONSTER_DESPAWN_MS,
         outbound,
     )?;
-    send_fishing_msg(
-        state,
-        conn_id,
-        "You have reeled in a monster instead of a peaceful catch!",
-        outbound,
-    );
+    super::combat::enter_npc_combat(state, npc_id, player_id, now_ms, outbound);
     Some(npc_id)
 }
 
@@ -799,6 +794,39 @@ fn handle_fight_action(
             if let Some(session) = state.sessions.get_mut(&conn_id) {
                 session.fishing = None;
             }
+            let monster_roll = state.npc_world.rng.next_f64();
+            if let Some(_npc_id) = maybe_spawn_fishing_monster(
+                world_data,
+                state,
+                player_id,
+                fish_level,
+                x,
+                y,
+                z,
+                monster_roll,
+                now_ms,
+                outbound,
+            ) {
+                let regen_pkt = encode_ex_fishing_hp_regen(
+                    player_id as i32,
+                    time_left_sec as i32,
+                    0,
+                    behavior_wire,
+                    1,
+                    anim,
+                    0,
+                );
+                broadcast_to_player_and_viewers(state, conn_id, &regen_pkt, outbound);
+                let end_pkt = encode_ex_fishing_end(player_id as i32, false);
+                broadcast_to_player_and_viewers(state, conn_id, &end_pkt, outbound);
+                send_fishing_msg(
+                    state,
+                    conn_id,
+                    "You have reeled in a monster instead of a peaceful catch!",
+                    outbound,
+                );
+                return true;
+            }
             let shot_note = if shot_used { " (shot bonus!)" } else { "" };
             match award_caught_fish(world_data, store, state, conn_id, char_id, fish_item_id) {
                 Ok(fish_name) => {
@@ -820,19 +848,6 @@ fn handle_fight_action(
                         &format!(
                             "Landed Lv.{fish_level} fish for {damage}{shot_note}! Caught: {fish_name}."
                         ),
-                        outbound,
-                    );
-                    let monster_roll = state.npc_world.rng.next_f64();
-                    let _ = maybe_spawn_fishing_monster(
-                        world_data,
-                        state,
-                        conn_id,
-                        char_id,
-                        fish_level,
-                        x,
-                        y,
-                        z,
-                        monster_roll,
                         outbound,
                     );
                     super::items::refresh_actor_equipment_and_stats(
@@ -2159,48 +2174,173 @@ mod tests {
 
     #[test]
     fn fishing_monster_ambush_spawns_level_matched_template() {
-        let (dir, runtime, conn_id, char_id) = setup_fishing_runtime("monster-ambush");
-        let mut state = runtime.state.lock().unwrap();
-        let mut out = Vec::new();
-        let (x, y, z) = (1000, 2000, -3000);
+        use l2_c4_protocol::wire::PacketReader;
+        let find_seed = |want_ambush: bool| -> u64 {
+            for seed in 1_u64..10_000 {
+                let mut rng = l2_hot_combat_core::CombatRng::new(seed);
+                let _catch_roll = rng.next_f64();
+                let ambush_roll = rng.next_f64();
+                let hit = ambush_roll < l2_items_core::fishing::FISHING_MONSTER_SPAWN_CHANCE;
+                if hit == want_ambush {
+                    return seed;
+                }
+            }
+            panic!("failed to locate CombatRng seed for want_ambush={want_ambush}");
+        };
+        let contains_utf16 = |out: &[OutboundCmd], needle: &str| -> bool {
+            let pat: Vec<u8> = needle.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            out.iter().any(|cmd| match cmd {
+                OutboundCmd::Send(_, bytes) => bytes.windows(pat.len()).any(|w| w == pat.as_slice()),
+                _ => false,
+            })
+        };
 
-        // Negative control: roll >= 0.05 spawns nothing.
-        assert_eq!(
-            maybe_spawn_fishing_monster(
+        // Positive control: drive real handle_fight_action with a seed that triggers ambush.
+        let (dir, runtime, conn_id, char_id) = setup_fishing_runtime("monster-ambush-pos");
+        let (wx, wy, wz) = move_to_water(&runtime, char_id);
+        equip_rod_and_lure(&runtime, conn_id, char_id, 6530, 6519);
+        {
+            let mut state = runtime.state.lock().unwrap();
+            let player_id = char_id as u32;
+            let now_ms = state.wall_clock.now_ms();
+            let mut fight = FishingFightState::new_waiting(40, false, 0.0);
+            fight.phase = FishingPhase::Fighting;
+            fight.behavior = FishBehavior::Resting;
+            fight.hp = 1;
+            {
+                let sess = state.sessions.get_mut(&conn_id).unwrap();
+                sess.known_skills.insert(SKILL_PUMPING, (1, false));
+                sess.fishing = Some(ActiveFishingSession {
+                    fight,
+                    rod_grade: FishingGrade::D,
+                    is_beginner_lure: false,
+                    next_tick_ms: u64::MAX,
+                });
+            }
+            let fish_before: i64 = (6411_u32..=6431)
+                .map(|id| item_sum(&runtime, char_id, id))
+                .sum();
+            let despawns_before = state.npc_world.pending_quest_despawns.len();
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(find_seed(true));
+            let mut out = Vec::new();
+            assert!(handle_fight_action(
                 &runtime.world_data,
+                &runtime.store,
                 &mut state,
                 conn_id,
-                char_id,
-                40,
-                x,
-                y,
-                z,
-                0.5,
+                SKILL_PUMPING,
+                1,
+                now_ms,
                 &mut out,
-            ),
-            None
-        );
+            ));
 
-        // Positive control: roll < 0.05 spawns Lv40 fishing monster (13248).
-        let npc_id = maybe_spawn_fishing_monster(
-            &runtime.world_data,
-            &mut state,
-            conn_id,
-            char_id,
-            40,
-            x,
-            y,
-            z,
-            0.0,
-            &mut out,
-        )
-        .expect("fishing monster should spawn on roll 0.0");
-        let npc = state.npc_world.npcs.get(&npc_id).expect("spawned npc exists");
-        assert_eq!(npc.template.self_id, 13248);
-        assert_eq!(npc.home_x, x + 40);
-        assert!(state.npc_world.quest_spawns.contains_key(&npc_id));
-
-        drop(state);
+            let (&npc_id, meta) = state
+                .npc_world
+                .quest_spawns
+                .iter()
+                .find(|(_, m)| m.quest_id == FISHING_MONSTER_SPAWN_TAG)
+                .expect("ambushing fishing monster must be recorded in quest_spawns");
+            assert_eq!(meta.owner_char_id, super::npc_world::PUBLIC_TEMP_SPAWN_OWNER);
+            assert!(
+                state.npc_world.is_quest_spawn_visible_to(npc_id, char_id + 999, now_ms),
+                "fishing monster must be visible to other players and party members"
+            );
+            assert_eq!(
+                state.npc_world.pending_quest_despawns.len(),
+                despawns_before + 1,
+                "2-minute despawn timer must be scheduled"
+            );
+            let npc = state.npc_world.npcs.get(&npc_id).expect("spawned npc exists");
+            assert_eq!(npc.template.self_id, 13248, "Lv40 fish must spawn fishing monster 13248");
+            assert_eq!(npc.home_x, wx + 40);
+            assert_eq!(npc.home_y, wy);
+            assert_eq!(npc.home_z, wz);
+            assert_eq!(
+                npc.combat.as_ref().map(|c| c.target_id),
+                Some(player_id),
+                "fishing monster must immediately engage the angler in combat"
+            );
+            assert!(
+                out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, bytes) if bytes.get(2) == Some(&0x16))),
+                "NpcInfo (0x16) must be broadcast for the ambushing fishing monster"
+            );
+            let ends = ex_packets_with_sub(&out, 0x14);
+            assert_eq!(ends.len(), 1);
+            let mut er = PacketReader::new(&ends[0]);
+            assert_eq!(er.read_h().unwrap(), 0x14);
+            let _ = er.read_d().unwrap();
+            assert_eq!(er.read_c().unwrap(), 0, "ambush must end fishing with is_win=0");
+            assert!(
+                contains_utf16(&out, "You have reeled in a monster instead of a peaceful catch!"),
+                "ambush message must be sent"
+            );
+            assert!(
+                !contains_utf16(&out, "Caught:"),
+                "ambush must not emit contradictory Caught: message"
+            );
+            let fish_after: i64 = (6411_u32..=6431)
+                .map(|id| item_sum(&runtime, char_id, id))
+                .sum();
+            assert_eq!(fish_after, fish_before, "ambush must not award a peaceful fish");
+        }
         let _ = std::fs::remove_dir_all(&dir);
+
+        // Negative control: non-ambush roll spawns 0 monsters and awards the caught fish.
+        let (dir2, runtime2, conn2, char2) = setup_fishing_runtime("monster-ambush-neg");
+        let _ = move_to_water(&runtime2, char2);
+        equip_rod_and_lure(&runtime2, conn2, char2, 6530, 6519);
+        {
+            let mut state = runtime2.state.lock().unwrap();
+            let mut fight = FishingFightState::new_waiting(40, false, 0.0);
+            fight.phase = FishingPhase::Fighting;
+            fight.behavior = FishBehavior::Resting;
+            fight.hp = 1;
+            {
+                let sess = state.sessions.get_mut(&conn2).unwrap();
+                sess.known_skills.insert(SKILL_PUMPING, (1, false));
+                sess.fishing = Some(ActiveFishingSession {
+                    fight,
+                    rod_grade: FishingGrade::D,
+                    is_beginner_lure: false,
+                    next_tick_ms: u64::MAX,
+                });
+            }
+            let fish_before: i64 = (6411_u32..=6431)
+                .map(|id| item_sum(&runtime2, char2, id))
+                .sum();
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(find_seed(false));
+            let now_ms = state.wall_clock.now_ms();
+            let mut out = Vec::new();
+            assert!(handle_fight_action(
+                &runtime2.world_data,
+                &runtime2.store,
+                &mut state,
+                conn2,
+                SKILL_PUMPING,
+                1,
+                now_ms,
+                &mut out,
+            ));
+            assert!(
+                state
+                    .npc_world
+                    .quest_spawns
+                    .values()
+                    .all(|m| m.quest_id != FISHING_MONSTER_SPAWN_TAG),
+                "non-ambush roll must not spawn any fishing monster"
+            );
+            let ends = ex_packets_with_sub(&out, 0x14);
+            assert_eq!(ends.len(), 1);
+            let mut er = PacketReader::new(&ends[0]);
+            assert_eq!(er.read_h().unwrap(), 0x14);
+            let _ = er.read_d().unwrap();
+            assert_eq!(er.read_c().unwrap(), 1, "peaceful catch must end fishing with is_win=1");
+            assert!(contains_utf16(&out, "Caught:"), "peaceful catch must emit Caught: message");
+            let fish_after: i64 = (6411_u32..=6431)
+                .map(|id| item_sum(&runtime2, char2, id))
+                .sum();
+            assert_eq!(fish_after, fish_before + 1, "peaceful catch must award 1 fish");
+        }
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }
