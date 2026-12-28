@@ -17,8 +17,8 @@
     "verification/c4/data-audit/c4-full-recipe-snapshot.json (public-safe full C4 recipe snapshot: 782 canonical rows with four-build NPC fees and public CSV fee divergence)"
   ],
   "sourceFiles": {
-    "crates/l2-items-core/src/npc_shop_buy_lists_data.rs": "8c2aa31186b7737885b9f990bd85479f35bcf932aecf761aa2db536cec415a7b",
-    "crates/l2-server/src/data_loader.rs": "ea826a30b9bf6f6cd7cccff4adb9c96dbd4bbb32efe60f627c40b0509aaa3f26",
+    "crates/l2-items-core/src/npc_shop_buy_lists_data.rs": "15b0aa676b4e076b6ab11f85a8cc91cdd8c3ee9646d4648bf0ce3b34dfb0e009",
+    "crates/l2-server/src/data_loader.rs": "43df0b9a540cf970e8a60b7fb69007838f4f4b59ca56c0def539e2c4cee9cd6d",
     "data/Items/Armors/armors.json": "c1a57ac1ed43e88720eb29d574a46966f6a1d2b0b02a6272500d861afe53c231",
     "data/Items/Armors/c4_a_grade.json": "4d09b9ba9779a57e884ecd0817d7b982a8f7f69c1039d8f246f682a76464266d",
     "data/Items/Armors/c4_b_grade.json": "48df418caf80ef4fa74c79379005ca22fd02bd19d109014e88bfcdd86b4d3779",
@@ -303,7 +303,7 @@
         "missingItemReferences": 0
       },
       "shopBuyLists": {
-        "entries": 3832,
+        "entries": 3905,
         "missingItemTemplates": 0
       }
     },
@@ -616,10 +616,10 @@
     },
     "shopBuyLists": {
       "source": "crates/l2-items-core/src/npc_shop_buy_lists_data.rs",
-      "lists": 87,
+      "lists": 160,
       "allListsClosed": true,
-      "npcShops": 100,
-      "uniqueNpcShops": 100,
+      "npcShops": 228,
+      "uniqueNpcShops": 228,
       "duplicateNpcIds": [],
       "npcShopsSorted": true,
       "fallbackShops": 8,
@@ -634,12 +634,12 @@
         "weapons"
       ],
       "fallbackKeysSorted": true,
-      "entries": 3832,
-      "uniqueItemSelfIds": 544,
+      "entries": 3905,
+      "uniqueItemSelfIds": 1085,
       "badSelfIds": 0,
       "missingItemTemplates": 0,
-      "basePriceSome": 3799,
-      "basePriceNone": 33,
+      "basePriceSome": 3905,
+      "basePriceNone": 0,
       "badBasePrices": 0,
       "minBasePrice": {
         "value": 2,
@@ -647,15 +647,13 @@
         "selfId": 17
       },
       "maxBasePrice": {
-        "value": 12000000,
-        "listIndex": 73,
-        "selfId": 5175
+        "value": 15000000,
+        "listIndex": 86,
+        "selfId": 6534
       },
       "badListIndices": 0,
       "emptyListRefs": 0,
-      "unreferencedLists": [
-        71
-      ],
+      "unreferencedLists": [],
       "npcSourceFiles": 68,
       "inlineLateTownNpcIds": [
         8275,
@@ -663,7 +661,7 @@
         8256,
         8300
       ],
-      "resolvedNpcReferencesInData": 99,
+      "resolvedNpcReferencesInData": 227,
       "resolvedNpcReferencesInline": 1,
       "missingNpcReferences": 0
     }
