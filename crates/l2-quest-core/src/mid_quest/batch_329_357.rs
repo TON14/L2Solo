@@ -1379,10 +1379,9 @@ mod q336 {
         SORINT, BERNARD, PANO, COLLOB, RAPIN, HAGGER, STAN, LORAIN, DUNING, PAGE, FERRIS,
     ];
     const START_NPCS: &[i32] = &[SORINT];
-    // Spawned C4 mob IDs only (unspawned hold variants 276, 279, 280, 284 omitted cleanly).
     const MOBS: &[i32] = &[
-        146, 161, 235, 240, 245, 568, 569, 572, 575, 576, 583, 584, 585, 587, 604, 644, 645, 663,
-        678, 685,
+        146, 161, 235, 240, 245, 276, 279, 280, 284, 568, 569, 572, 575, 576, 583, 584, 585, 587,
+        604, 644, 645, 663, 678, 685,
     ];
 
     const GOLD_WYVERN: i32 = 3482;
@@ -1864,7 +1863,7 @@ mod q336 {
             return MidQuestOutcome::none();
         }
         let (denom, coin) = match npc_id {
-            146 | 235 | 240 | 245 | 583 => (5, GOLD_WYVERN),
+            146 | 235 | 240 | 245 | 276 | 279 | 280 | 284 | 583 => (5, GOLD_WYVERN),
             161 | 568 | 569 | 572 | 575 | 576 | 685 => (7, SILVER_UNICORN),
             584 | 585 | 587 | 604 | 663 | 678 => (10, BLOOD_MEDUSA),
             _ => return MidQuestOutcome::none(),
@@ -2525,8 +2524,7 @@ mod q344 {
     const ORVEN: i32 = 7857;
     const NPCS: &[i32] = &[GILMORE, RODEMAI, KAIEN, GARVARENTZ, ORVEN];
     const START_NPCS: &[i32] = &[GILMORE];
-    // Spawned C4 Antharas Lair mobs only (unspawned hold variants 272..=276 omitted cleanly).
-    const MOBS: &[i32] = &[236, 237, 238, 239, 240];
+    const MOBS: &[i32] = &[236, 237, 238, 239, 240, 272, 273, 274, 275, 276];
 
     const ARTICLES: i32 = 4269;
     const OLD_KEY: i32 = 4270;
@@ -2831,11 +2829,11 @@ mod q344 {
             return MidQuestOutcome::none();
         }
         let chance = match npc_id {
-            236 => 38,
-            237 => 49,
-            238 => 46,
-            239 => 49,
-            240 => 53,
+            236 | 272 => 38,
+            237 | 273 => 49,
+            238 | 274 => 46,
+            239 | 275 => 49,
+            240 | 276 => 53,
             _ => return MidQuestOutcome::none(),
         };
         if rng_int(100, rng()) >= chance {
@@ -3518,8 +3516,7 @@ mod q353 {
     pub const MIN_LEVEL: i32 = 55;
     const GAIMAN: i32 = 8044;
     const NPCS: &[i32] = &[GAIMAN];
-    // Spawned C4 Antharas Lair mobs only (unspawned sleep-magic variants 283, 284 omitted cleanly).
-    const MOBS: &[i32] = &[244, 245];
+    const MOBS: &[i32] = &[244, 245, 283, 284];
     const CONTRACT_STONE: i32 = 5862;
     const ITEMS: &[i32] = &[CONTRACT_STONE];
 
@@ -3634,8 +3631,8 @@ mod q353 {
             return MidQuestOutcome::none();
         }
         let chance = match npc_id {
-            244 => 48,
-            245 => 50,
+            244 | 283 => 48,
+            245 | 284 => 50,
             _ => return MidQuestOutcome::none(),
         };
         if rng_int(100, rng()) >= chance {

@@ -37,8 +37,17 @@ use l2_party_core::command_channel::{
     CC_MIN_ACTIVATION_PARTIES,
 };
 use l2_party_core::{
-    allocate_party_loot, evaluate_party_decline, DismissOutcome, LeaveOutcome, PartyRoster,
-    PARTY_REWARD_RADIUS,
+    allocate_party_loot, evaluate_party_decline, party_dismiss_packet_order,
+    party_invite_error_sysmsg, should_send_party_position_update, DismissOutcome, LeaveOutcome,
+    PartyInviteRejectReason, PartyRoster, PARTY_DISMISS_OPCODE, PARTY_POSITION_UPDATE_DISTANCE,
+    PARTY_REWARD_RADIUS, SYSMSG_BECAME_PARTY_LEADER, SYSMSG_EXPELLED_FROM_PARTY,
+    SYSMSG_INVITED_WRONG_TARGET, SYSMSG_JOINED_PARTY, SYSMSG_LEFT_PARTY,
+    SYSMSG_WAITING_FOR_ANOTHER_REPLY,
+};
+#[cfg(test)]
+use l2_party_core::{
+    SYSMSG_ALREADY_IN_PARTY, SYSMSG_ONLY_LEADER_CAN_INVITE, SYSMSG_PARTY_FULL,
+    SYSMSG_PLAYER_ON_ANOTHER_TASK,
 };
 
 use super::*;
@@ -54,30 +63,6 @@ use l2_party_core::roster::{
 };
 /// Maximum rate for `PartySmallWindowUpdate` packets per member (500 ms).
 const PARTY_HUD_UPDATE_INTERVAL_MS: u64 = 500;
-/// `PartyCompanionService.PARTY_POSITION_UPDATE_DISTANCE` (150 units).
-const PARTY_POSITION_UPDATE_DISTANCE: f64 = 150.0;
-/// Send `PartyMemberPosition` at least this often even when nobody moved (12.5 s C4 cadence).
-const PARTY_POSITION_FORCED_INTERVAL_MS: u64 = 12_500;
-/// C4 `SystemMessageId`: `$c1 has joined the party.`
-const SYSMSG_JOINED_PARTY: i32 = 107;
-/// C4 `SystemMessageId`: `$c1 has left the party.`
-const SYSMSG_LEFT_PARTY: i32 = 108;
-/// C4 `SystemMessageId`: `$c1 was expelled from the party.`
-const SYSMSG_EXPELLED_FROM_PARTY: i32 = 201;
-/// C4 `SystemMessageId`: `$c1 has become the party leader.`
-const SYSMSG_BECAME_PARTY_LEADER: i32 = 1384;
-/// C4 `SystemMessageId`: `You have invited the wrong target.`
-const SYSMSG_INVITED_WRONG_TARGET: i32 = 152;
-/// C4 `SystemMessageId`: `$c1 is on another task. Please try again later.`
-const SYSMSG_PLAYER_ON_ANOTHER_TASK: i32 = 153;
-/// C4 `SystemMessageId`: `Only the leader can give out invitations.`
-const SYSMSG_ONLY_LEADER_CAN_INVITE: i32 = 154;
-/// C4 `SystemMessageId`: `The party is full.`
-const SYSMSG_PARTY_FULL: i32 = 155;
-/// C4 `SystemMessageId`: `$c1 is a member of another party and cannot be invited.`
-const SYSMSG_ALREADY_IN_PARTY: i32 = 160;
-/// C4 `SystemMessageId`: `Waiting for another reply.`
-const SYSMSG_WAITING_FOR_ANOTHER_REPLY: i32 = 164;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PartyRemovalReason {
@@ -906,8 +891,14 @@ fn disband_party_members(
     let del_all = encode_party_small_window_delete_all();
     for &char_id in members {
         release_bot_companion(state, char_id);
-        send_to_char(state, char_id, &dismiss, outbound);
-        send_to_char(state, char_id, &del_all, outbound);
+        for opcode in party_dismiss_packet_order() {
+            let pkt = if opcode == PARTY_DISMISS_OPCODE {
+                &dismiss
+            } else {
+                &del_all
+            };
+            send_to_char(state, char_id, pkt, outbound);
+        }
         clear_pending_invites_for_char(state, char_id);
     }
     let conns: Vec<u64> = state.sessions.keys().copied().collect();
@@ -2201,29 +2192,31 @@ pub(super) fn tick_party(state: &mut WorldState, now: u64, outbound: &mut Vec<Ou
                 }
             }
         }
-        let (moved, force) = match state.sim.parties.groups.get(&group_id) {
+        let should_send = match state.sim.parties.groups.get(&group_id) {
             Some(group) => {
-                let force = now.saturating_sub(group.last_pos_ms) >= PARTY_POSITION_FORCED_INTERVAL_MS;
-                let moved = group.roster.members().iter().any(|&char_id| {
-                    let Some(snap) = state.hot_world.get_entity(char_id as u32) else {
-                        return false;
-                    };
-                    match group.last_pos.get(&char_id) {
-                        Some(&(px, py, pz)) => {
-                            let dx = f64::from(snap.x - px);
-                            let dy = f64::from(snap.y - py);
-                            let dz = f64::from(snap.z - pz);
-                            (dx * dx + dy * dy + dz * dz)
-                                >= PARTY_POSITION_UPDATE_DISTANCE * PARTY_POSITION_UPDATE_DISTANCE
+                let elapsed_ms = now.saturating_sub(group.last_pos_ms);
+                let max_dist_sq = group
+                    .roster
+                    .members()
+                    .iter()
+                    .filter_map(|&char_id| {
+                        let snap = state.hot_world.get_entity(char_id as u32)?;
+                        match group.last_pos.get(&char_id) {
+                            Some(&(px, py, pz)) => {
+                                let dx = f64::from(snap.x - px);
+                                let dy = f64::from(snap.y - py);
+                                let dz = f64::from(snap.z - pz);
+                                Some(dx * dx + dy * dy + dz * dz)
+                            }
+                            None => Some(PARTY_POSITION_UPDATE_DISTANCE * PARTY_POSITION_UPDATE_DISTANCE),
                         }
-                        None => true,
-                    }
-                });
-                (moved, force)
+                    })
+                    .fold(0.0_f64, f64::max);
+                should_send_party_position_update(elapsed_ms, max_dist_sq)
             }
-            None => (false, false),
+            None => false,
         };
-        if moved || force {
+        if should_send {
             send_positions(state, group_id, outbound);
         }
         // Keep hot bot companions following their human leader and ask the player
@@ -2510,16 +2503,34 @@ impl GameRuntime {
         );
         if !invite_ok {
             if target_char == requester_char {
-                send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
+                send_party_invite_error(
+                    state,
+                    conn_id,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::WrongTarget),
+                    &[],
+                    outbound,
+                );
             } else if party_id.is_some() && !is_leader {
-                send_party_invite_error(state, conn_id, SYSMSG_ONLY_LEADER_CAN_INVITE, &[], outbound);
+                send_party_invite_error(
+                    state,
+                    conn_id,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::OnlyLeaderCanInvite),
+                    &[],
+                    outbound,
+                );
             } else if party_id.is_some() && party_size >= l2_party_core::MAX_PARTY_MEMBERS {
-                send_party_invite_error(state, conn_id, SYSMSG_PARTY_FULL, &[], outbound);
+                send_party_invite_error(
+                    state,
+                    conn_id,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::PartyFull),
+                    &[],
+                    outbound,
+                );
             } else if target_party.is_some() {
                 send_party_invite_error(
                     state,
                     conn_id,
-                    SYSMSG_ALREADY_IN_PARTY,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::AlreadyInParty),
                     &[ConsoleParam::Text(&target_display_name)],
                     outbound,
                 );
@@ -2527,12 +2538,18 @@ impl GameRuntime {
                 send_party_invite_error(
                     state,
                     conn_id,
-                    SYSMSG_PLAYER_ON_ANOTHER_TASK,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::OnAnotherTask),
                     &[ConsoleParam::Text(&target_display_name)],
                     outbound,
                 );
             } else {
-                send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
+                send_party_invite_error(
+                    state,
+                    conn_id,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::WrongTarget),
+                    &[],
+                    outbound,
+                );
             }
             return;
         }

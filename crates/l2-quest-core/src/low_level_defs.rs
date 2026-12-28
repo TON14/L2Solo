@@ -308,7 +308,7 @@ fn build_definitions() -> Vec<DeclarativeQuestDef> {
                 st.prices = vec![(1493, 20)];
                 st.bonus_at = Some(10);
                 st.bonus_adena = 2000;
-                st.drops = [403, 508]
+                st.drops = [394, 403, 508]
                     .into_iter()
                     .map(|npc| DropDef {
                         outcomes: vec![
@@ -719,7 +719,16 @@ fn build_definitions() -> Vec<DeclarativeQuestDef> {
             exchanges: Vec::new(),
             reward: Some(RewardDef {
                 adena: 10000,
-                items: vec![(4410, 1)],
+                items: vec![
+                    (4410, 1),
+                    (4411, 1),
+                    (4412, 1),
+                    (4413, 1),
+                    (4414, 1),
+                    (4415, 1),
+                    (4416, 1),
+                    (4417, 1),
+                ],
                 ..RewardDef::default()
             }),
         },
@@ -1591,7 +1600,7 @@ mod tests {
     fn q296_spawned_tarantulas_drop_spinnerette_and_silk() {
         let q = find(296).expect("Q296 must exist");
         let drops = &q.stages[0].drops;
-        for mob_id in [403, 508] {
+        for mob_id in [394, 403, 508] {
             let drop = drops
                 .iter()
                 .find(|d| d.npc == mob_id)
@@ -1607,7 +1616,5 @@ mod tests {
                 .iter()
                 .any(|o| o.item == 1493 && (o.chance - 0.5).abs() < f64::EPSILON));
         }
-        // Negative control: unspawned Crimson Tarantula (394) is excluded until spawned.
-        assert!(!drops.iter().any(|d| d.npc == 394));
     }
 }

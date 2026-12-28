@@ -13,6 +13,104 @@ pub const PET_EXP_SHARE_RADIUS_3D: f64 = 1500.0;
 /// If not resurrected before expiry, the corpse and its control item disappear permanently.
 pub const PET_CORPSE_VANISH_MS: u64 = 1_200_000;
 
+/// Chronicle 4 pet starvation warning delay (240 s before the 300 s deletion threshold).
+pub const PET_STARVATION_WARN_MS: u64 = 240_000;
+
+/// Chronicle 4 pet starvation vanish delay (300 s at zero fullness).
+pub const PET_STARVATION_DELETE_MS: u64 = 300_000;
+
+/// Chronicle 4 pet recall delay when owner remains offline (60 s).
+pub const PET_OFFLINE_OWNER_RECALL_MS: u64 = 60_000;
+
+/// Chronicle 4 pet hunger stat-penalty multiplier below 50% fullness (`0.5`).
+pub const PET_HUNGRY_STAT_MULTIPLIER: f64 = 0.5;
+
+/// Chronicle 4 pet autofeed trigger percentage (`< 55%` of max fullness).
+pub const PET_AUTOFEED_THRESHOLD_PCT: i64 = 55;
+
+/// Chronicle 4 pet system message IDs for hunger and starvation transitions.
+pub const SYSMSG_PET_STARVED_AWAY: i32 = 593;
+pub const SYSMSG_PET_HUNGRY: i32 = 595;
+pub const SYSMSG_PET_NOT_HUNGRY: i32 = 596;
+pub const SYSMSG_PET_STARVING_WARNING: i32 = 597;
+pub const SYSMSG_PET_ATE_FOOD: i32 = 1527;
+
+/// Returns `true` when a pet's fullness is strictly below 50% (`hungry` stat penalty applies).
+#[inline]
+pub fn is_pet_hungry_fullness(fed: i64, max_fed: i64) -> bool {
+    max_fed > 0 && fed.saturating_mul(2) < max_fed
+}
+
+/// Returns the combat stat multiplier for a pet given its fullness (`0.5` when hungry, `1.0` otherwise).
+#[inline]
+pub fn pet_hunger_stat_multiplier(fed: i64, max_fed: i64) -> f64 {
+    if is_pet_hungry_fullness(fed, max_fed) {
+        PET_HUNGRY_STAT_MULTIPLIER
+    } else {
+        1.0
+    }
+}
+
+/// Returns `true` when a pet should attempt automatic feeding from its inventory (`< 55%`).
+#[inline]
+pub fn should_pet_autofeed_fullness(fed: i64, max_fed: i64) -> bool {
+    max_fed > 0 && fed.saturating_mul(100) < max_fed.saturating_mul(PET_AUTOFEED_THRESHOLD_PCT)
+}
+
+/// Lifecycle action evaluated from a pet's starvation duration and owner presence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PetHungerAction {
+    None,
+    WarnStarving,
+    DeleteStarved,
+    RecallOfflineOwner,
+}
+
+/// Evaluates pet starvation / offline-owner recall transitions with explicit warn/delete delays.
+#[inline]
+pub fn evaluate_pet_hunger_lifecycle_with_delays(
+    fed: i64,
+    starving_elapsed_ms: Option<u64>,
+    warning_sent: bool,
+    owner_offline_elapsed_ms: Option<u64>,
+    warn_delay_ms: u64,
+    delete_delay_ms: u64,
+) -> PetHungerAction {
+    if owner_offline_elapsed_ms.is_some_and(|ms| ms >= PET_OFFLINE_OWNER_RECALL_MS) {
+        return PetHungerAction::RecallOfflineOwner;
+    }
+    if fed <= 0
+        && let Some(elapsed) = starving_elapsed_ms
+    {
+        if elapsed >= delete_delay_ms {
+            return PetHungerAction::DeleteStarved;
+        }
+        if elapsed >= warn_delay_ms && !warning_sent {
+            return PetHungerAction::WarnStarving;
+        }
+    }
+    PetHungerAction::None
+}
+
+/// Evaluates pet starvation / offline-owner recall transitions in C4 precedence order:
+/// offline owner recall (`60 s`) > starvation delete (`300 s`) > starvation warning (`240 s`).
+#[inline]
+pub fn evaluate_pet_hunger_lifecycle(
+    fed: i64,
+    starving_elapsed_ms: Option<u64>,
+    warning_sent: bool,
+    owner_offline_elapsed_ms: Option<u64>,
+) -> PetHungerAction {
+    evaluate_pet_hunger_lifecycle_with_delays(
+        fed,
+        starving_elapsed_ms,
+        warning_sent,
+        owner_offline_elapsed_ms,
+        PET_STARVATION_WARN_MS,
+        PET_STARVATION_DELETE_MS,
+    )
+}
+
 /// Exact ECMAScript `Math.round(x)` semantics (ties round toward `+infinity`).
 #[inline]
 fn js_round(x: f64) -> f64 {
@@ -817,5 +915,26 @@ mod tests {
         assert_eq!((exact.pet_exp, exact.pet_sp, exact.owner_exp, exact.owner_sp), (130, 13, 1170, 117));
         let neg = pet_owner_split_with_pet_share(-50.0, -10.0, 2.0, -0.5, f64::NAN, 1.0, 1.0);
         assert_eq!((neg.owner_exp, neg.pet_exp, neg.owner_sp, neg.pet_sp), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn pet_hunger_thresholds_autofeed_lifecycle_and_corpse_vanish() {
+        assert!(is_pet_hungry_fullness(49, 100));
+        assert!(!is_pet_hungry_fullness(50, 100));
+        assert!(!is_pet_hungry_fullness(0, 0));
+        assert_eq!(pet_hunger_stat_multiplier(49, 100), 0.5);
+        assert_eq!(pet_hunger_stat_multiplier(50, 100), 1.0);
+
+        assert!(should_pet_autofeed_fullness(54, 100));
+        assert!(!should_pet_autofeed_fullness(55, 100));
+        assert!(!should_pet_autofeed_fullness(0, 0));
+
+        assert_eq!(evaluate_pet_hunger_lifecycle(10, Some(300_000), false, None), PetHungerAction::None);
+        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(239_999), false, None), PetHungerAction::None);
+        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(240_000), false, None), PetHungerAction::WarnStarving);
+        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(240_000), true, None), PetHungerAction::None);
+        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(300_000), true, None), PetHungerAction::DeleteStarved);
+        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(300_000), false, Some(59_999)), PetHungerAction::DeleteStarved);
+        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(300_000), false, Some(60_000)), PetHungerAction::RecallOfflineOwner);
     }
 }

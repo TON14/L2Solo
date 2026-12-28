@@ -131,6 +131,14 @@ pub(super) struct NpcInstance {
     pub home_z: i32,
 }
 
+/// Per-NPC Soul Crystal (`Q350` / skill `2096`) priming state keyed by NPC object ID.
+#[derive(Clone, Debug)]
+pub(super) struct SoulCrystalPrimeEntry {
+    pub npc_self_id: i32,
+    pub primed_at_ms: u64,
+    pub primers: HashSet<i64>,
+}
+
 /// Retry delay for failed corpse decay broadcasts (`spawn.corpse_decay`).
 pub(super) const CORPSE_DECAY_RETRY_DELAY_MS: u64 =
     l2_world_data::spawn::DECAY_RETRY_DELAY_MS as u64;
@@ -249,6 +257,8 @@ pub(super) struct NpcWorld {
     /// Saved caster origin positions set by `i_save_position` skills (`4108`, `4689`),
     /// keyed by affected target entity id so fear flee keeps using the cast origin.
     pub saved_positions: HashMap<u32, (f64, f64, f64)>,
+    /// Per-NPC Soul Crystal (`Q350` / skill `2096`) priming entries, cleared on NPC removal/despawn.
+    pub soul_crystal_primes: HashMap<u32, SoulCrystalPrimeEntry>,
     /// Owner entity id for each active `i_summon_npc` runtime NPC id (used for per-player cap).
     pub skill_summon_owner: HashMap<u32, u32>,
     pub summons: HashMap<u32, super::summon::SummonState>,
@@ -364,6 +374,7 @@ impl NpcWorld {
             drop_attacker_levels: HashMap::new(),
             npc_damage_contrib: HashMap::new(),
             saved_positions: HashMap::new(),
+            soul_crystal_primes: HashMap::new(),
             skill_summon_owner: HashMap::new(),
             summons: HashMap::new(),
             owner_to_summon: HashMap::new(),
@@ -424,6 +435,7 @@ impl NpcWorld {
         self.drop_attacker_levels.clear();
         self.npc_damage_contrib.clear();
         self.saved_positions.clear();
+        self.soul_crystal_primes.clear();
         self.skill_summon_owner.clear();
         self.npc_pet_damage.clear();
         self.saved_cubics.clear();
@@ -477,6 +489,7 @@ impl NpcWorld {
         self.npc_hate.remove(&npc_id);
         self.npc_damage_contrib.remove(&npc_id);
         self.saved_positions.remove(&npc_id);
+        self.soul_crystal_primes.remove(&npc_id);
         self.skill_summon_owner.remove(&npc_id);
         self.npc_skill_cooldowns.remove(&npc_id);
         self.npc_last_debuff_at_ms.remove(&npc_id);

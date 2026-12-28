@@ -10,6 +10,14 @@ pub const BUFF_LIMIT: usize = 20;
 pub const DEBUFF_RESERVED_SLOTS: usize = 0;
 pub const SELF_PACKET_LIMIT: usize = 30;
 pub const PARTY_PACKET_LIMIT: usize = 20;
+/// C4 `SystemMessageId`: `$c1 has resisted your $s2.`
+pub const SYSMSG_RESISTED_SKILL: i32 = 139;
+
+/// Returns the canonical C4 system message ID sent when a target resists an offensive skill (`139`).
+#[inline]
+pub fn resisted_skill_sysmsg_id() -> i32 {
+    SYSMSG_RESISTED_SKILL
+}
 
 pub const ABNORMAL_MASK_BLEED: u32 = 0x0001;
 pub const ABNORMAL_MASK_POISON: u32 = 0x0002;
@@ -272,16 +280,24 @@ pub struct EffectStatModifiers {
     /// Skill reflection chance (overwrite semantics, NOT additive).
     pub reflect_skill_magic: f64,
     pub reflect_skill_physic: f64,
+    /// Third-bucket (other/song/dance) skill reflection chance (overwrite semantics).
+    pub reflect_skill_other: f64,
     /// Dance MP consumption multiplier (multiplicative `*=`).
     pub dance_mp_consume_mul: f64,
     /// Song MP consumption multiplier (multiplicative `*=`).
     pub song_mp_consume_mul: f64,
+    /// Additive flat MP cost modifiers (`p_magic_mp_cost;...;diff`) per skill bucket.
+    pub physical_mp_consume_diff: f64,
+    pub magic_mp_consume_diff: f64,
+    pub music_mp_consume_diff: f64,
     pub absorb_dam: f64,
     pub absorb_dam_mul: f64,
     pub m_reuse_mul: f64,
     pub m_reuse_div: f64,
     pub p_reuse_mul: f64,
     pub p_reuse_div: f64,
+    /// Third-bucket (song/dance/music) skill reuse delay multiplier (`p_reuse_delay`).
+    pub music_reuse_mul: f64,
     pub magic_mp_consume_mul: f64,
     pub physical_mp_consume_mul: f64,
     /// Percentage aggro-avoidance chance (`p_avoid_agro`, overwrite semantics).
@@ -430,14 +446,19 @@ impl Default for EffectStatModifiers {
             reflect_dam: 0.0,
             reflect_skill_magic: 0.0,
             reflect_skill_physic: 0.0,
+            reflect_skill_other: 0.0,
             dance_mp_consume_mul: 1.0,
             song_mp_consume_mul: 1.0,
+            physical_mp_consume_diff: 0.0,
+            magic_mp_consume_diff: 0.0,
+            music_mp_consume_diff: 0.0,
             absorb_dam: 0.0,
             absorb_dam_mul: 1.0,
             m_reuse_mul: 1.0,
             m_reuse_div: 1.0,
             p_reuse_mul: 1.0,
             p_reuse_div: 1.0,
+            music_reuse_mul: 1.0,
             magic_mp_consume_mul: 1.0,
             physical_mp_consume_mul: 1.0,
             avoid_agro_pct: 0.0,
@@ -570,6 +591,9 @@ impl EffectStatModifiers {
             "reflectDam" => self.reflect_dam += value,
             "reflectSkillMagic" => self.reflect_skill_magic = value,
             "reflectSkillPhysic" => self.reflect_skill_physic = value,
+            "reflectSkillOther" | "reflectSkillSong" | "reflectSkillDance" | "reflectSkill" => {
+                self.reflect_skill_other = value
+            }
             "danceMpConsumeMul" | "danceMpConsume" | "danceMpConsumeRate" => {
                 self.dance_mp_consume_mul *= value
             }
@@ -580,12 +604,18 @@ impl EffectStatModifiers {
                 self.dance_mp_consume_mul *= value;
                 self.song_mp_consume_mul *= value;
             }
+            "physicalMpConsumeDiff" | "pMpConsumeDiff" => self.physical_mp_consume_diff += value,
+            "magicalMpConsumeDiff" | "mMpConsumeDiff" => self.magic_mp_consume_diff += value,
+            "musicMpConsumeDiff" | "songMpConsumeDiff" | "danceMpConsumeDiff" => {
+                self.music_mp_consume_diff += value
+            }
             "absorbDam" => self.absorb_dam += value,
             "absorbDamMul" => self.absorb_dam_mul *= value,
             "mReuseMul" => self.m_reuse_mul *= value,
             "mReuseDiv" => self.m_reuse_div *= value,
             "pReuseMul" => self.p_reuse_mul *= value,
             "pReuseDiv" => self.p_reuse_div *= value,
+            "musicReuseMul" | "songReuseMul" | "danceReuseMul" => self.music_reuse_mul *= value,
             "magicalMpConsumeMul" | "magicalMpConsumeRateMul" => {
                 self.magic_mp_consume_mul *= value
             }
@@ -2307,5 +2337,27 @@ mod periodic_tick_tests {
         assert!(cubic_target_hp_eligible(1, 331.0, 1000.0));
         assert!(!cubic_target_hp_eligible(1, 330.0, 1000.0));
         assert!(cubic_target_hp_eligible(5, 1001.0, 10_000.0));
+    }
+
+    #[test]
+    fn resisted_skill_sysmsg_reflect_bucket2_mp_diff_and_music_reuse() {
+        assert_eq!(resisted_skill_sysmsg_id(), 139);
+        assert_eq!(SYSMSG_RESISTED_SKILL, 139);
+
+        let mut mods = EffectStatModifiers::default();
+        mods.apply_stat("reflectSkillOther", 12.0);
+        assert_eq!(mods.reflect_skill_other, 12.0);
+        mods.apply_stat("reflectSkillSong", 7.0);
+        assert_eq!(mods.reflect_skill_other, 7.0, "bucket 2 reflect overwrites");
+
+        mods.apply_stat("physicalMpConsumeDiff", 5.0);
+        mods.apply_stat("magicalMpConsumeDiff", -3.0);
+        mods.apply_stat("musicMpConsumeDiff", 4.0);
+        assert_eq!(mods.physical_mp_consume_diff, 5.0);
+        assert_eq!(mods.magic_mp_consume_diff, -3.0);
+        assert_eq!(mods.music_mp_consume_diff, 4.0);
+
+        mods.apply_stat("musicReuseMul", 0.75);
+        assert!((mods.music_reuse_mul - 0.75).abs() < 1e-12);
     }
 }

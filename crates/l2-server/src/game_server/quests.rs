@@ -728,14 +728,19 @@ impl ClanQuestHandler {
     const Q503_ID: i32 = AMBITION_ID as i32;
     const Q501_NPCS: [i32; 2] = [ALLIANCE_NPC_RODEMAI as i32, ALLIANCE_NPC_KALIS as i32];
     const Q501_START_NPCS: [i32; 1] = [ALLIANCE_NPC_RODEMAI as i32];
-    const Q501_KILL_NPCS: [i32; 3] = [
+    const Q501_KILL_NPCS: [i32; 8] = [
         ALLIANCE_HERBS[0].npc_id as i32,
         ALLIANCE_HERBS[1].npc_id as i32,
         ALLIANCE_HERBS[2].npc_id as i32,
+        5173,
+        5174,
+        5175,
+        5176,
+        5177,
     ];
     const Q503_NPCS: [i32; 4] = [7760, 7645, 7764, 7868];
     const Q503_START_NPCS: [i32; 1] = [7760];
-    const Q503_KILL_NPCS: [i32; 9] = [
+    const Q503_KILL_NPCS: [i32; 11] = [
         AMBITION_KILL_NPCS[0] as i32,
         AMBITION_KILL_NPCS[1] as i32,
         AMBITION_KILL_NPCS[2] as i32,
@@ -745,6 +750,8 @@ impl ClanQuestHandler {
         AMBITION_KILL_NPCS[6] as i32,
         AMBITION_KILL_NPCS[7] as i32,
         AMBITION_KILL_NPCS[8] as i32,
+        282,
+        285,
     ];
 
     fn min_clan_level(quest_id: i32) -> Option<i32> {
@@ -2841,6 +2848,329 @@ pub(super) fn on_npc_kill(
         let ql = encode_quest_list(&after_active);
         queue_send(&mut state.sessions, conn_id, &ql, outbound);
     }
+
+    // Q350 Soul Crystal absorption on death: ONLY when primed by skill 2096 on this mob,
+    // within TTL, eligible under Normal (last-hitter only) vs Boss (primed participants) rules,
+    // and player has Q350 started or carries an unequipped eligible Soul Crystal.
+    // Check eligibility BEFORE consuming the prime entry (so Boss primers are not wasted).
+    if l2_quest_core::soul_crystal::is_soul_crystal_mob(npc_id)
+        && let Some(npc_obj_id) = hook.npc_object_id
+    {
+        let q350_started = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| quest_record(&s.quest_states, 350))
+            .is_some_and(|r| r.state == "started");
+        let has_crystal = !eligible_soul_crystals(store, char_id).is_empty();
+        let now_ms = state.wall_clock.now_ms();
+        if (q350_started || has_crystal)
+            && take_soul_crystal_prime_for_kill(
+                state,
+                npc_obj_id,
+                npc_id,
+                char_id,
+                hook.is_party_credit,
+                now_ms,
+            )
+        {
+            let _ = apply_soul_crystal_absorption(
+                world_data, store, state, conn_id, npc_id, outbound,
+            );
+        }
+    }
+}
+
+/// Dispatches incoming NPC skill hits onto players (e.g. Q367 Catherok `1035` shock `4072`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn on_npc_skill_hit_player(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    npc_self_id: u32,
+    skill_id: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Ok(npc_id) = i32::try_from(npc_self_id) else {
+        return;
+    };
+    let (char_id, before_active, row) = {
+        let Some(session) = state.sessions.get_mut(&conn_id) else {
+            return;
+        };
+        if session.phase != ConnPhase::InWorld {
+            return;
+        }
+        let Some(char_id) = ensure_quests_loaded(store, session) else {
+            return;
+        };
+        let Some(row) = quest_record(&session.quest_states, 367)
+            .filter(|r| r.state == "started")
+            .cloned()
+        else {
+            return;
+        };
+        let before = active_quest_entries_with_store(store, char_id, &session.quest_states);
+        (char_id, before, row)
+    };
+    if check_subclass_quest_gate(store, char_id, 367).is_some() {
+        return;
+    }
+    if QuestRegistry::global().get(367).is_none() {
+        return;
+    }
+    let Some(ctx) = build_actor_context(
+        store,
+        char_id,
+        Some(&row),
+        effective_quest_adena_rate(&state.sim.config.general),
+    ) else {
+        return;
+    };
+    let mctx = l2_quest_core::mid_quest::MidQuestContext {
+        status: QuestStatus::Started,
+        level: ctx.level,
+        variables: ctx.variables,
+        item_counts: ctx.item_counts,
+        ..Default::default()
+    };
+    let mut rng = || state.npc_world.rng.next_f64();
+    let m_out = l2_quest_core::mid_quest::on_incoming_npc_skill(
+        367, &mctx, npc_id, skill_id, &mut rng,
+    );
+    if m_out.actions.is_empty() {
+        return;
+    }
+    let _ = super::quest_adapters::run_mid_quest_outcome(
+        world_data, store, state, conn_id, char_id, 367, m_out, outbound,
+    );
+    sync_quest_list_after_hook(store, char_id, state, conn_id, &before_active, outbound);
+}
+
+const SOUL_CRYSTAL_PRIME_TTL_MS: u64 = 5 * 60_000;
+
+/// Records that `char_id` primed `npc_object_id` with Soul Crystal skill `2096` at `<= 50%` HP.
+pub(super) fn prime_soul_crystal_target(
+    state: &mut WorldState,
+    npc_object_id: u32,
+    npc_self_id: i32,
+    char_id: i64,
+    now_ms: u64,
+) {
+    let entry = state
+        .npc_world
+        .soul_crystal_primes
+        .entry(npc_object_id)
+        .or_insert_with(|| super::npc_world::SoulCrystalPrimeEntry {
+            npc_self_id,
+            primed_at_ms: now_ms,
+            primers: HashSet::new(),
+        });
+    if entry.npc_self_id != npc_self_id
+        || now_ms.saturating_sub(entry.primed_at_ms) >= SOUL_CRYSTAL_PRIME_TTL_MS
+    {
+        entry.npc_self_id = npc_self_id;
+        entry.primers.clear();
+    }
+    entry.primed_at_ms = now_ms;
+    entry.primers.insert(char_id);
+}
+
+/// Consumes priming eligibility on mob death (enforcing TTL): `Normal` mobs credit the
+/// last-hitter only; `Boss` targets allow each primed player once.
+fn take_soul_crystal_prime_for_kill(
+    state: &mut WorldState,
+    npc_object_id: u32,
+    npc_self_id: i32,
+    char_id: i64,
+    is_party_credit: bool,
+    now_ms: u64,
+) -> bool {
+    use l2_quest_core::soul_crystal::{soul_crystal_rule, SoulCrystalTargetRule};
+    let Some(rule) = soul_crystal_rule(npc_self_id) else {
+        return false;
+    };
+    let map = &mut state.npc_world.soul_crystal_primes;
+    if let Some(entry) = map.get(&npc_object_id)
+        && (entry.npc_self_id != npc_self_id
+            || now_ms.saturating_sub(entry.primed_at_ms) >= SOUL_CRYSTAL_PRIME_TTL_MS)
+    {
+        map.remove(&npc_object_id);
+        return false;
+    }
+    match rule {
+        SoulCrystalTargetRule::Normal { .. } => {
+            if is_party_credit {
+                return false;
+            }
+            let Some(entry) = map.remove(&npc_object_id) else {
+                return false;
+            };
+            entry.primers.contains(&char_id)
+        }
+        SoulCrystalTargetRule::Boss { .. } => {
+            let Some(entry) = map.get_mut(&npc_object_id) else {
+                return false;
+            };
+            let hit = entry.primers.remove(&char_id);
+            if entry.primers.is_empty() {
+                map.remove(&npc_object_id);
+            }
+            hit
+        }
+    }
+}
+
+/// Lists unequipped, non-zero-amount Soul Crystals in a player's inventory.
+pub(super) fn eligible_soul_crystals(
+    store: &Arc<Mutex<WorldStore>>,
+    char_id: i64,
+) -> Vec<(i32, i64)> {
+    let Ok(st) = store.lock() else {
+        return Vec::new();
+    };
+    st.character_by_id(char_id)
+        .map(|ch| {
+            ch.items
+                .iter()
+                .filter(|it| {
+                    !it.equipped
+                        && it.amount > 0
+                        && l2_quest_core::soul_crystal::lookup_soul_crystal(it.self_id as i32)
+                            .is_some()
+                })
+                .map(|it| (it.self_id as i32, it.amount))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Applies a resolved Soul Crystal outcome to SQLite, failing closed (`Unable` + sysmsg `975`)
+/// when `WorldStore::exchange_items` returns an error.
+fn finalize_soul_crystal_outcome(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    outcome: l2_quest_core::soul_crystal::SoulCrystalOutcome,
+    outbound: &mut Vec<OutboundCmd>,
+) -> l2_quest_core::soul_crystal::SoulCrystalOutcome {
+    use l2_quest_core::soul_crystal::{SoulCrystalOutcome, SYSMSG_SOUL_CRYSTAL_UNABLE};
+    match outcome {
+        SoulCrystalOutcome::Upgraded {
+            old_item_id,
+            new_item_id,
+            sysmsg_id,
+        } => {
+            let swap_res = store.lock().map_err(|e| std::io::Error::other(e.to_string())).and_then(
+                |mut st| {
+                    let wire = world_data.item_wire.get(&(new_item_id as u32));
+                    let add_spec = [crate::persistence::AddItemSpec {
+                        self_id: new_item_id as u32,
+                        name: wire
+                            .map(|w| w.name.clone())
+                            .unwrap_or_else(|| format!("Soul Crystal {new_item_id}")),
+                        amount: 1,
+                        enchant: 0,
+                        slot: wire.map(|w| w.slot as i32).unwrap_or(0),
+                        stackable: false,
+                    }];
+                    st.exchange_items(char_id, &[(old_item_id as u32, 1)], &add_spec)
+                },
+            );
+            match swap_res {
+                Ok(_) => {
+                    super::items::refresh_actor_equipment_and_stats(
+                        world_data, store, state, conn_id, true, false, true, outbound,
+                    );
+                    let pkt = encode_console_text(sysmsg_id, &[]);
+                    queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+                    outcome
+                }
+                Err(err) => {
+                    eprintln!(
+                        "l2-server: warning: Soul Crystal upgrade swap failed for char {char_id} ({old_item_id}->{new_item_id}): {err}"
+                    );
+                    let pkt = encode_console_text(SYSMSG_SOUL_CRYSTAL_UNABLE, &[]);
+                    queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+                    SoulCrystalOutcome::Unable {
+                        sysmsg_id: SYSMSG_SOUL_CRYSTAL_UNABLE,
+                    }
+                }
+            }
+        }
+        SoulCrystalOutcome::Broken {
+            old_item_id,
+            sysmsg_id,
+        } => {
+            let swap_res = store
+                .lock()
+                .map_err(|e| std::io::Error::other(e.to_string()))
+                .and_then(|mut st| st.exchange_items(char_id, &[(old_item_id as u32, 1)], &[]));
+            match swap_res {
+                Ok(_) => {
+                    super::items::refresh_actor_equipment_and_stats(
+                        world_data, store, state, conn_id, true, false, true, outbound,
+                    );
+                    let pkt = encode_console_text(sysmsg_id, &[]);
+                    queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+                    outcome
+                }
+                Err(err) => {
+                    eprintln!(
+                        "l2-server: warning: Soul Crystal shatter swap failed for char {char_id} ({old_item_id}): {err}"
+                    );
+                    let pkt = encode_console_text(SYSMSG_SOUL_CRYSTAL_UNABLE, &[]);
+                    queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+                    SoulCrystalOutcome::Unable {
+                        sysmsg_id: SYSMSG_SOUL_CRYSTAL_UNABLE,
+                    }
+                }
+            }
+        }
+        SoulCrystalOutcome::Refused { sysmsg_id }
+        | SoulCrystalOutcome::Resonated { sysmsg_id }
+        | SoulCrystalOutcome::Unable { sysmsg_id } => {
+            let pkt = encode_console_text(sysmsg_id, &[]);
+            queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+            outcome
+        }
+    }
+}
+
+/// Executes Chronicle 4 Soul Crystal absorption (`Q350` / skill `2096`) against `npc_id`,
+/// atomically swapping or shattering the carried crystal and sending the C4 system message.
+pub(super) fn apply_soul_crystal_absorption(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    npc_id: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) -> l2_quest_core::soul_crystal::SoulCrystalOutcome {
+    use l2_quest_core::soul_crystal::{
+        resolve_soul_crystal_absorption, SoulCrystalOutcome, SYSMSG_SOUL_CRYSTAL_UNABLE,
+    };
+    let Some(char_id) = state
+        .sessions
+        .get(&conn_id)
+        .filter(|s| s.phase == ConnPhase::InWorld)
+        .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+    else {
+        return SoulCrystalOutcome::Unable {
+            sysmsg_id: SYSMSG_SOUL_CRYSTAL_UNABLE,
+        };
+    };
+    let carried = eligible_soul_crystals(store, char_id);
+    if carried.is_empty() {
+        return SoulCrystalOutcome::Unable {
+            sysmsg_id: SYSMSG_SOUL_CRYSTAL_UNABLE,
+        };
+    }
+    let roll = state.npc_world.rng.next_f64() * 100.0;
+    let outcome = resolve_soul_crystal_absorption(npc_id, &carried, roll);
+    finalize_soul_crystal_outcome(world_data, store, state, conn_id, char_id, outcome, outbound)
 }
 
 /// Cleans up temporary personal quest spawns owned by a disconnecting character.
@@ -7760,5 +8090,276 @@ mod tests {
             assert_eq!(item_count(&rt75, ch75, 7546), 0);
             assert_eq!(item_count(&rt75, ch75, 4042), 10, "Q631 reward_enria must grant 10 Enria");
         }
+    }
+
+    #[test]
+    fn f1_soul_crystal_q350_q359_q386_q627_q296_q631_q20_and_q367_e2e() {
+        use l2_quest_core::beast_farm::{resolve_beast_feed, BeastEvolution, SpiceKind, BEAST_FARM_ELDER_TEMPLATES};
+        use l2_quest_core::soul_crystal::{
+            SoulCrystalOutcome, SOUL_CRYSTAL_MOBS, SYSMSG_SOUL_CRYSTAL_ABSORBED,
+            SYSMSG_SOUL_CRYSTAL_RESONATED, SYSMSG_SOUL_CRYSTAL_UNABLE,
+        };
+
+        let reg = QuestRegistry::global();
+        // Verify Q350, Q359..Q386, Q296, Q627, Q631, Q20 registrations and key C4 fixes.
+        let q350 = reg.get(350).expect("Q350 registered");
+        assert_eq!(q350.kill_npcs().len(), SOUL_CRYSTAL_MOBS.len());
+        assert_eq!(q350.kill_npcs().len(), 109);
+        assert!(reg.get(296).unwrap().kill_npcs().contains(&394));
+        assert!(reg.get(348).unwrap().kill_npcs().contains(&860));
+        assert!(reg.get(365).unwrap().kill_npcs().contains(&1629));
+        assert!(reg.get(365).unwrap().kill_npcs().contains(&1630));
+        assert!(reg.get(381).unwrap().kill_npcs().contains(&5316));
+        assert!(reg.get(384).unwrap().kill_npcs().contains(&281));
+        assert!(reg.get(386).unwrap().kill_npcs().contains(&1258));
+        assert!(reg.get(386).unwrap().kill_npcs().contains(&1259));
+        assert!(reg.get(501).unwrap().kill_npcs().contains(&5173));
+        assert!(reg.get(503).unwrap().kill_npcs().contains(&282));
+        assert!(reg.get(503).unwrap().kill_npcs().contains(&285));
+        assert!(reg.get(367).unwrap().attack_npcs().is_empty(), "Q367 must not charge on outgoing player hits");
+        for &elder in BEAST_FARM_ELDER_TEMPLATES {
+            assert!(reg.get(631).unwrap().kill_npcs().contains(&elder));
+        }
+        assert!(reg.get(20).is_some() && reg.get(627).is_some());
+        for qid in [359, 360, 365, 366, 367, 368, 371, 374, 381, 382, 383, 384, 386] {
+            assert!(reg.get(qid).is_some(), "missing Q{qid}");
+        }
+        // Verify Beast Farm spice evolution covers Q20/Q631 paths.
+        assert_eq!(
+            resolve_beast_feed(1451, SpiceKind::Golden, 0.0, 0.0),
+            BeastEvolution::Evolve { next_npc_id: 1452, tamed: false }
+        );
+        assert_eq!(
+            resolve_beast_feed(1460, SpiceKind::Golden, 0.0, 0.1),
+            BeastEvolution::Evolve { next_npc_id: 12783, tamed: true }
+        );
+
+        // Verify Soul Crystal absorption runtime path: upgrade/break/refuse, ineligible mob, and resonance.
+        let item_count = |rt: &GameRuntime, char_id: i64, self_id: u32| -> i64 {
+            rt.store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|it| it.self_id == self_id)
+                .map(|it| it.amount)
+                .sum()
+        };
+        let register_player = |st: &mut WorldState, conn: u64, ch: i64| {
+            st.char_to_conn.insert(ch, conn);
+            let _ = st.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+                entity_id: ch as u32,
+                flags: l2_hot_world_core::FLAG_ALIVE | l2_hot_world_core::FLAG_REAL_PLAYER,
+                hp: 5000.0,
+                max_hp: 5000.0,
+                mp: 1000.0,
+                max_mp: 1000.0,
+                cp: 1000.0,
+                max_cp: 1000.0,
+                hp_regen: 2.0,
+                mp_regen: 1.0,
+                cp_regen: 1.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                move_speed: 120.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            });
+            st.aoi_grid.upsert(ch as u32, 0.0, 0.0);
+        };
+        let (_tmp, rt, conn_id, char_id, _) = setup_quest_runtime(50);
+        {
+            let mut db = rt.store.lock().unwrap();
+            db.add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 4629,
+                    name: "Red Soul Crystal - Stage 0".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: false,
+                },
+            )
+            .unwrap();
+        }
+        let mut st = rt.state.lock().unwrap();
+        register_player(&mut st, conn_id, char_id);
+        let mut upgraded = false;
+        let mut out = Vec::new();
+        // Exercise deterministic rolls until we verify the real SQLite swap 4629 -> 4630.
+        for seed in 0u64..16 {
+            out.clear();
+            st.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
+            let outcome =
+                apply_soul_crystal_absorption(&rt.world_data, &rt.store, &mut st, conn_id, 588, &mut out);
+            match outcome {
+                SoulCrystalOutcome::Upgraded {
+                    old_item_id,
+                    new_item_id,
+                    sysmsg_id,
+                } => {
+                    assert_eq!((old_item_id, new_item_id, sysmsg_id), (4629, 4630, SYSMSG_SOUL_CRYSTAL_ABSORBED));
+                    assert_eq!(item_count(&rt, char_id, 4629), 0);
+                    assert_eq!(item_count(&rt, char_id, 4630), 1);
+                    upgraded = true;
+                    break;
+                }
+                SoulCrystalOutcome::Broken { old_item_id, .. } => {
+                    assert_eq!(old_item_id, 4629);
+                    assert_eq!(item_count(&rt, char_id, 4629), 0);
+                    rt.store
+                        .lock()
+                        .unwrap()
+                        .add_item(
+                            char_id,
+                            AddItemSpec {
+                                self_id: 4629,
+                                name: "Red Soul Crystal - Stage 0".to_string(),
+                                amount: 1,
+                                enchant: 0,
+                                slot: 0,
+                                stackable: false,
+                            },
+                        )
+                        .unwrap();
+                }
+                SoulCrystalOutcome::Refused { .. } => {}
+                other => panic!("unexpected outcome on eligible mob 588: {other:?}"),
+            }
+        }
+        assert!(upgraded, "expected at least one Soul Crystal upgrade across deterministic seeds");
+        // Ineligible mob (12001) returns Unable without consuming crystal 4630.
+        let mut out2 = Vec::new();
+        let unable = apply_soul_crystal_absorption(&rt.world_data, &rt.store, &mut st, conn_id, 12001, &mut out2);
+        assert_eq!(unable, SoulCrystalOutcome::Unable { sysmsg_id: SYSMSG_SOUL_CRYSTAL_UNABLE });
+        assert_eq!(item_count(&rt, char_id, 4630), 1);
+        // Carrying two crystals triggers resonance without consuming either.
+        {
+            let mut db = rt.store.lock().unwrap();
+            db.add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 4640,
+                    name: "Green Soul Crystal - Stage 0".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: false,
+                },
+            )
+            .unwrap();
+        }
+        let mut out3 = Vec::new();
+        let res = apply_soul_crystal_absorption(&rt.world_data, &rt.store, &mut st, conn_id, 588, &mut out3);
+        assert_eq!(res, SoulCrystalOutcome::Resonated { sysmsg_id: SYSMSG_SOUL_CRYSTAL_RESONATED });
+        assert_eq!(item_count(&rt, char_id, 4630), 1);
+        assert_eq!(item_count(&rt, char_id, 4640), 1);
+
+        // Negative control: DB exchange_items Err fails closed as Unable (975), never Upgraded.
+        let mut out_err = Vec::new();
+        let failed = finalize_soul_crystal_outcome(
+            &rt.world_data,
+            &rt.store,
+            &mut st,
+            conn_id,
+            char_id,
+            SoulCrystalOutcome::Upgraded {
+                old_item_id: 4629,
+                new_item_id: 4630,
+                sysmsg_id: SYSMSG_SOUL_CRYSTAL_ABSORBED,
+            },
+            &mut out_err,
+        );
+        assert_eq!(failed, SoulCrystalOutcome::Unable { sysmsg_id: SYSMSG_SOUL_CRYSTAL_UNABLE });
+        assert!(packets_from(&out_err).iter().any(|b| b.first() == Some(&0x64) && i32::from_le_bytes(b[1..5].try_into().unwrap()) == SYSMSG_SOUL_CRYSTAL_UNABLE));
+
+        // Negative controls for death-only priming: unprimed kill and Normal-mob party credit do NOT roll.
+        let unprimed_obj = 777001u32;
+        let mut out_unprimed = Vec::new();
+        on_npc_kill(
+            &rt.world_data,
+            &rt.store,
+            &mut st,
+            conn_id,
+            588,
+            QuestHookTarget {
+                npc_object_id: Some(unprimed_obj),
+                source_id: Some(char_id as u32),
+                damage: 0,
+                skill_id: 0,
+                is_party_credit: false,
+            },
+            &mut out_unprimed,
+        );
+        assert_eq!(item_count(&rt, char_id, 4630), 1, "unprimed kill must not absorb");
+
+        let primed_obj = 777002u32;
+        prime_soul_crystal_target(&mut st, primed_obj, 588, char_id, 100_000);
+        assert!(!take_soul_crystal_prime_for_kill(&mut st, primed_obj, 588, char_id, true, 101_000), "Normal mob must ignore party credit");
+        assert!(take_soul_crystal_prime_for_kill(&mut st, primed_obj, 588, char_id, false, 101_000), "Normal mob must credit primed last-hitter once");
+        assert!(!take_soul_crystal_prime_for_kill(&mut st, primed_obj, 588, char_id, false, 101_000), "prime must be consumed on death");
+
+        // Negative control: expired priming entry must be rejected and dropped on TTL boundary.
+        let expired_obj = 777003u32;
+        prime_soul_crystal_target(&mut st, expired_obj, 588, char_id, 100_000);
+        assert!(
+            !take_soul_crystal_prime_for_kill(
+                &mut st,
+                expired_obj,
+                588,
+                char_id,
+                false,
+                100_000 + SOUL_CRYSTAL_PRIME_TTL_MS,
+            ),
+            "expired Soul Crystal prime must not absorb"
+        );
+        assert!(!st.npc_world.soul_crystal_primes.contains_key(&expired_obj));
+
+        // Cleanup check: remove_npc_runtime_state drops priming state.
+        let removed_obj = 777004u32;
+        prime_soul_crystal_target(&mut st, removed_obj, 588, char_id, 100_000);
+        st.npc_world.remove_npc_runtime_state(removed_obj);
+        assert!(!st.npc_world.soul_crystal_primes.contains_key(&removed_obj));
+
+        // Verify Q605 betrayal downgrade: tier 3 -> Started cond=3 with tier-2 mark; tier 1 -> Created.
+        let mut mctx_t3 = l2_quest_core::mid_quest::MidQuestContext {
+            status: QuestStatus::Started,
+            level: 75,
+            item_counts: [(7213, 1)].into_iter().collect(),
+            variables: [("cond".to_string(), "4".to_string())].into_iter().collect(),
+            ..Default::default()
+        };
+        let mut rng_det = || 0.0;
+        let down3 = l2_quest_core::mid_quest::on_kill(605, &mctx_t3, 1324, &mut rng_det);
+        assert!(
+            down3.actions.iter().any(|a| matches!(
+                a,
+                l2_quest_core::mid_quest::MidQuestAction::ApplyStep(s)
+                    if s.status == QuestStatus::Started
+                        && s.takes == vec![(7213, 1)]
+                        && s.gives == vec![(7212, 1)]
+                        && s.variables.get("cond").map(String::as_str) == Some("3")
+            )),
+            "Q605 tier-3 betrayal must downgrade to Started cond=3 with mark 7212: {:?}",
+            down3.actions
+        );
+        mctx_t3.item_counts = [(7211, 1)].into_iter().collect();
+        let down1 = l2_quest_core::mid_quest::on_kill(605, &mctx_t3, 1324, &mut rng_det);
+        assert!(
+            down1.actions.iter().any(|a| matches!(
+                a,
+                l2_quest_core::mid_quest::MidQuestAction::ApplyStep(s)
+                    if s.status == QuestStatus::Created
+                        && s.takes == vec![(7211, 1)]
+                        && s.gives.is_empty()
+            )),
+            "Q605 tier-1 betrayal must reset to Created: {:?}",
+            down1.actions
+        );
     }
 }
