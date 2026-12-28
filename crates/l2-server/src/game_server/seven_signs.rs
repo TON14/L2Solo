@@ -5792,41 +5792,102 @@ mod tests {
         state.sim.seven_signs.winner = SIDE_DAWN;
         state.sim.seven_signs.owners = [0, 0, SIDE_DAWN, 0];
         sync_mammon_npcs(wd, &mut state, 1000.0, false, &mut out);
-        let mut dyn_ids: Vec<u32> = state
+        let dawn_dyn: Vec<(u32, u32)> = state
             .sim
             .seven_signs
             .mammon_npcs
             .iter()
-            .filter_map(|&(_, sid)| {
-                (is_gnosis_priest_npc(sid)
-                    && !matches!(sid, GNOSIS_NPC_PREACHER | GNOSIS_NPC_ORATOR))
-                .then_some(sid)
+            .copied()
+            .filter(|&(_, sid)| {
+                is_gnosis_priest_npc(sid)
+                    && !matches!(sid, GNOSIS_NPC_PREACHER | GNOSIS_NPC_ORATOR)
             })
             .collect();
+        let dawn_obj_ids: HashSet<u32> = dawn_dyn.iter().map(|&(oid, _)| oid).collect();
+        let mut dyn_ids: Vec<u32> = dawn_dyn.iter().map(|&(_, sid)| sid).collect();
         dyn_ids.sort_unstable();
         let unique_len = {
             let mut u = dyn_ids.clone();
             u.dedup();
             u.len()
         };
-        assert_eq!(dyn_ids.len(), 70);
+        assert_eq!(dawn_dyn.len(), 70);
         assert_eq!(unique_len, 70, "opposite-cabal NPCs must not double-spawn");
 
-        // Switching winner to Dusk replaces Dawn spawns cleanly (still exactly 70 unique).
+        // Switching winner to Dusk despawns all 70 previous Dawn object IDs and spawns 70 new Dusk ones.
         state.sim.seven_signs.winner = SIDE_DUSK;
         state.sim.seven_signs.owners = [0, 0, SIDE_DUSK, 0];
         sync_mammon_npcs(wd, &mut state, 1000.0, false, &mut out);
-        let dusk_dyn_count = state
+        let dusk_dyn: Vec<(u32, u32)> = state
             .sim
             .seven_signs
             .mammon_npcs
             .iter()
-            .filter(|&&(_, sid)| {
+            .copied()
+            .filter(|&(_, sid)| {
                 is_gnosis_priest_npc(sid)
                     && !matches!(sid, GNOSIS_NPC_PREACHER | GNOSIS_NPC_ORATOR)
             })
-            .count();
-        assert_eq!(dusk_dyn_count, 70);
+            .collect();
+        assert_eq!(dusk_dyn.len(), 70);
+        for dawn_oid in &dawn_obj_ids {
+            assert!(
+                !state.npc_world.npcs.contains_key(dawn_oid),
+                "stale Dawn NPC obj_id {dawn_oid} was not despawned on winner flip"
+            );
+            assert!(
+                !dusk_dyn.iter().any(|&(oid, _)| oid == *dawn_oid),
+                "Dawn NPC obj_id {dawn_oid} remained in mammon_npcs after winner flip"
+            );
+        }
+
+        // Verify tick_priest_blessings applies winner buff (4364) from a dynamic Orator (!= 8094)
+        // and loser curse (4361) from a dynamic Preacher (!= 8093).
+        let dyn_orator_oid = dusk_dyn
+            .iter()
+            .find(|&&(_, sid)| is_orator_npc(sid))
+            .expect("dynamic orator present")
+            .0;
+        let dyn_preacher_oid = dusk_dyn
+            .iter()
+            .find(|&&(_, sid)| is_preacher_npc(sid))
+            .expect("dynamic preacher present")
+            .0;
+        let (ox, oy, oz) = {
+            let n = state.npc_world.npcs.get(&dyn_orator_oid).unwrap();
+            (n.home_x, n.home_y, n.home_z)
+        };
+        let (px, py, pz) = {
+            let n = state.npc_world.npcs.get(&dyn_preacher_oid).unwrap();
+            (n.home_x, n.home_y, n.home_z)
+        };
+        state.sim.seven_signs.players.insert(
+            _char_id,
+            SsqPlayer {
+                side: SIDE_DUSK,
+                seal: ssq_core::SEAL_GNOSIS,
+                ..SsqPlayer::default()
+            },
+        );
+        state.sessions.get_mut(&_conn_id).unwrap().effects.clear();
+        state.sessions.get_mut(&_conn_id).unwrap().next_effect_expiry_ms = None;
+        state.hot_world.set_position(_char_id as u32, (ox + 100) as f32, oy as f32, oz as f32);
+        tick_priest_blessings(wd, &rt.store, &mut state, &mut out);
+        assert_eq!(
+            state.sessions.get(&_conn_id).unwrap().effects[0].id,
+            ssq_core::SSQ_BLESSING_WINNER_FIGHTER as u32,
+            "dynamic Orator (!= 8094) must grant winner fighter buff 4364"
+        );
+        state.sessions.get_mut(&_conn_id).unwrap().effects.clear();
+        state.sessions.get_mut(&_conn_id).unwrap().next_effect_expiry_ms = None;
+        state.sim.seven_signs.players.get_mut(&_char_id).unwrap().side = SIDE_DAWN;
+        state.hot_world.set_position(_char_id as u32, (px + 100) as f32, py as f32, pz as f32);
+        tick_priest_blessings(wd, &rt.store, &mut state, &mut out);
+        assert_eq!(
+            state.sessions.get(&_conn_id).unwrap().effects[0].id,
+            ssq_core::SSQ_BLESSING_LOSER_FIGHTER as u32,
+            "dynamic Preacher (!= 8093) must apply loser fighter curse 4361"
+        );
 
         // Losing Gnosis despawns every dynamic Preacher/Orator.
         state.sim.seven_signs.owners = [0; 4];

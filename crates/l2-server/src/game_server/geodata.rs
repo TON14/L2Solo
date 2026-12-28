@@ -396,6 +396,7 @@ pub(super) struct NativeGeodata {
     perf: Option<SharedPerfCollector>,
     barriers: SharedDynamicBarriersHandle,
     clan_hall_bit_by_id: HashMap<i64, u8>,
+    sepulcher_bit_by_door_id: HashMap<u32, u8>,
     ch_barriers_synced: bool,
     garden_doors_synced: bool,
 }
@@ -444,6 +445,7 @@ impl NativeGeodata {
             perf: None,
             barriers,
             clan_hall_bit_by_id: HashMap::new(),
+            sepulcher_bit_by_door_id: HashMap::new(),
             ch_barriers_synced: false,
             garden_doors_synced: false,
         };
@@ -469,11 +471,57 @@ impl NativeGeodata {
         defs: &[ClanHallDoorDef],
         open_by_hall: &HashMap<i64, bool>,
     ) {
-        let (groups, bit_by_hall) = build_clan_hall_barriers(defs);
+        self.hydrate_clan_hall_barriers_with_sepulcher(defs, open_by_hall, &[]);
+    }
+
+    pub(super) fn hydrate_clan_hall_barriers_with_sepulcher(
+        &mut self,
+        defs: &[ClanHallDoorDef],
+        open_by_hall: &HashMap<i64, bool>,
+        world_doors: &[crate::data_loader::WorldDoorDef],
+    ) {
+        let (mut groups, bit_by_hall) = build_clan_hall_barriers(defs);
         let mut closed_mask = 0u64;
         for (&hall_id, &bit) in &bit_by_hall {
             let open = open_by_hall.get(&hall_id).copied().unwrap_or(false);
             if !open && bit < 64 {
+                closed_mask |= 1u64 << bit;
+            }
+        }
+        let mut sepulcher_bits = HashMap::new();
+        for def in world_doors {
+            if !(25_150_001..=25_150_036).contains(&def.id) {
+                continue;
+            }
+            let Some(b) = def.bounds else {
+                continue;
+            };
+            let Ok(bit) = u8::try_from(groups.len()) else {
+                break;
+            };
+            if bit >= 64 {
+                eprintln!("geodata: sepulcher barrier mask saturated at door {}", def.id);
+                break;
+            }
+            let dx = (b[3] - b[0]).abs();
+            let dy = (b[4] - b[1]).abs();
+            let (x0, y0, x1, y1) = if dx >= dy {
+                let my = (b[1] + b[4]) * 0.5;
+                (b[0], my, b[3], my)
+            } else {
+                let mx = (b[0] + b[3]) * 0.5;
+                (mx, b[1], mx, b[4])
+            };
+            let Some(plane) = segment_door_plane(x0, y0, x1, y1, b[2], b[5], 1.0) else {
+                continue;
+            };
+            let bounds = [b[0] - 1.0, b[1] - 1.0, b[2], b[3] + 1.0, b[4] + 1.0, b[5]];
+            groups.push(CastleBarriers {
+                bounds,
+                doors: vec![plane],
+            });
+            sepulcher_bits.insert(def.id, bit);
+            if !def.open_by_default {
                 closed_mask |= 1u64 << bit;
             }
         }
@@ -484,7 +532,14 @@ impl NativeGeodata {
         self.barriers.set_clan_hall_barriers(groups);
         self.barriers.set_clan_hall_closed_mask(closed_mask);
         self.clan_hall_bit_by_id = bit_by_hall;
+        self.sepulcher_bit_by_door_id = sepulcher_bits;
         self.ch_barriers_synced = true;
+    }
+
+    pub(super) fn set_sepulcher_door_open(&mut self, door_id: u32, open: bool) {
+        if let Some(&bit) = self.sepulcher_bit_by_door_id.get(&door_id) {
+            self.barriers.set_clan_hall_bit(bit, !open);
+        }
     }
 
     #[inline]

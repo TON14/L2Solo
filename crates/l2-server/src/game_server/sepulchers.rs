@@ -54,6 +54,7 @@ const SEPULCHER_AGGRO_GRACE_MS: u64 = 3_000;
 const SEPULCHER_TICK_INTERVAL_MS: i64 = 1_000;
 const SEPULCHER_MAX_RUN_MS: i64 = 55 * 60 * 1_000;
 const SEPULCHER_GOBLET_AWARD_RANGE: f64 = 2_000.0;
+const NPC_INTERACT_RANGE_3D: f64 = 300.0;
 const NUM_WINGS: usize = 4;
 const COMBAT_ROOMS: usize = 5;
 const BOSS_STAGE: usize = 5;
@@ -267,31 +268,22 @@ fn wing_by_keeper(npc_self_id: u32) -> Option<usize> {
     WINGS.iter().position(|w| w.keeper_id == npc_self_id)
 }
 
-fn wing_by_triggerbox(npc_self_id: u32) -> Option<(usize, usize)> {
-    for (wi, w) in WINGS.iter().enumerate() {
-        if let Some(ri) = w.triggerboxes.iter().position(|&id| id == npc_self_id) {
-            return Some((wi, ri));
-        }
-    }
-    None
+fn is_triggerbox_id(npc_self_id: u32) -> bool {
+    WINGS
+        .iter()
+        .any(|w| w.triggerboxes.contains(&npc_self_id))
 }
 
-fn wing_by_keybox(npc_self_id: u32) -> Option<(usize, usize)> {
-    for (wi, w) in WINGS.iter().enumerate() {
-        if let Some(ri) = w.keyboxes.iter().position(|&id| id == npc_self_id) {
-            return Some((wi, ri));
-        }
-    }
-    None
+fn is_keybox_id(npc_self_id: u32) -> bool {
+    WINGS.iter().any(|w| w.keyboxes.contains(&npc_self_id))
 }
 
-fn wing_by_lock(npc_self_id: u32) -> Option<(usize, usize)> {
-    for (wi, w) in WINGS.iter().enumerate() {
-        if let Some(ri) = w.locks.iter().position(|&id| id == npc_self_id) {
-            return Some((wi, ri));
-        }
-    }
-    None
+fn is_lock_id(npc_self_id: u32) -> bool {
+    WINGS.iter().any(|w| w.locks.contains(&npc_self_id))
+}
+
+pub(super) fn is_halisha_boss(self_id: u32) -> bool {
+    goblet_for_halisha(self_id).is_some()
 }
 
 fn goblet_for_halisha(self_id: u32) -> Option<u32> {
@@ -299,6 +291,91 @@ fn goblet_for_halisha(self_id: u32) -> Option<u32> {
         .iter()
         .find(|&&(bid, _)| bid == self_id)
         .map(|&(_, gid)| gid)
+}
+
+fn dist_3d_sq(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> f64 {
+    let dx = f64::from(ax) - f64::from(bx);
+    let dy = f64::from(ay) - f64::from(by);
+    let dz = f64::from(az) - f64::from(bz);
+    dx * dx + dy * dy + dz * dz
+}
+
+fn is_player_blocked(state: &WorldState, conn_id: u64, char_id: i64, now_wall_ms: u64) -> bool {
+    let Some(s) = state.sessions.get(&conn_id) else {
+        return true;
+    };
+    if s.phase != ConnPhase::InWorld {
+        return true;
+    }
+    let Some(actor) = s.actor.as_ref() else {
+        return true;
+    };
+    let Some(psnap) = state.hot_world.get_entity(char_id as u32) else {
+        return true;
+    };
+    if (psnap.flags & FLAG_ALIVE) == 0 {
+        return true;
+    }
+    s.combat.active_cast.is_some()
+        || s.combat.swing_end_ms > now_wall_ms
+        || actor.seated
+        || actor.private_store_type != 0
+        || s.active_trade.is_some()
+        || s.active_merchant_trade.is_some()
+        || s.active_enchant_item.is_some()
+        || s.fishing.is_some()
+        || s.in_rift
+        || super::olympiad::is_in_active_olympiad_match(state, char_id)
+        || super::olympiad::is_assigned_to_olympiad_match(state, char_id)
+        || super::olympiad::is_in_olympiad_prep(state, char_id)
+        || super::siege::active_siege_participant(
+            state,
+            actor.clan_id,
+            f64::from(psnap.x),
+            f64::from(psnap.y),
+            f64::from(psnap.z),
+        )
+        .is_some()
+        || state.arena_duel.as_ref().is_some_and(|d| d.char_id == char_id)
+}
+
+fn is_npc_alive_and_near_3d(
+    state: &WorldState,
+    player_id: u32,
+    npc_object_id: u32,
+    npc_self_id: u32,
+    max_range_3d: f64,
+) -> bool {
+    let Some(psnap) = state.hot_world.get_entity(player_id) else {
+        return false;
+    };
+    if (psnap.flags & FLAG_ALIVE) == 0 {
+        return false;
+    }
+    let Some(npc) = state.npc_world.npcs.get(&npc_object_id) else {
+        return false;
+    };
+    if npc.dead || npc.template.self_id != npc_self_id {
+        return false;
+    }
+    let Some(nsnap) = state.hot_world.get_entity(npc_object_id) else {
+        return false;
+    };
+    if (nsnap.flags & FLAG_ALIVE) == 0 {
+        return false;
+    }
+    dist_3d_sq(psnap.x, psnap.y, psnap.z, nsnap.x, nsnap.y, nsnap.z)
+        <= max_range_3d * max_range_3d
+}
+
+fn wing_has_online_living_member(state: &WorldState, members: &[i64]) -> bool {
+    members.iter().any(|&mid| {
+        state.char_to_conn.contains_key(&mid)
+            && state
+                .hot_world
+                .get_entity(mid as u32)
+                .is_some_and(|s| (s.flags & FLAG_ALIVE) != 0)
+    })
 }
 
 fn is_static_sepulcher_npc(self_id: u32) -> bool {
@@ -445,12 +522,11 @@ fn max_variants_for_room(stage: usize) -> u8 {
 
 fn set_wing_door_open(
     state: &mut WorldState,
-    wing_idx: usize,
     door_id: u32,
     open: bool,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let _ = wing_idx;
+    state.geodata.set_sepulcher_door_open(door_id, open);
     let mut pkt_and_oid = None;
     for door in state.npc_world.clan_hall_doors.values_mut() {
         if door.door_id == door_id {
@@ -483,7 +559,7 @@ fn set_wing_door_open(
 
 fn close_all_wing_doors(state: &mut WorldState, wing_idx: usize, outbound: &mut Vec<OutboundCmd>) {
     for door_id in WINGS[wing_idx].doors {
-        set_wing_door_open(state, wing_idx, door_id, false, outbound);
+        set_wing_door_open(state, door_id, false, outbound);
     }
 }
 
@@ -523,12 +599,17 @@ fn move_char_to(
         session.player_approach = None;
         session.skill_approach = None;
         session.pickup_approach = None;
+        session.target_id = None;
+        session.fishing = None;
         session.combat.reset();
         session.active_npc_talk = None;
         session.active_npc_shop = None;
         session.active_npc_sell_shop = None;
         session.active_warehouse = None;
         session.active_multisell = None;
+        session.active_trade = None;
+        session.active_merchant_trade = None;
+        session.active_enchant_item = None;
     }
     let tp_pkt = encode_teleport_to_location(entity_id as i32, dest.0, dest.1, dest.2, false);
     broadcast_to_player_and_viewers(state, conn_id, &tp_pkt, outbound);
@@ -1117,6 +1198,30 @@ pub(super) fn on_npc_talk_sepulcher(
     else {
         return false;
     };
+    let is_sep_npc = wing_by_keeper(npc_self_id).is_some()
+        || matches!(
+            npc_self_id,
+            NPC_WIGOTH_GHOST_B | NPC_EL_LORD_CHAMBER_GHOST | NPC_EL_CHAMBER_GHOST
+        )
+        || is_triggerbox_id(npc_self_id)
+        || is_keybox_id(npc_self_id)
+        || is_lock_id(npc_self_id);
+    if !is_sep_npc {
+        return false;
+    }
+    let now_wall_ms = state.wall_clock.now_ms();
+    if is_player_blocked(state, conn_id, char_id, now_wall_ms)
+        || !is_npc_alive_and_near_3d(
+            state,
+            char_id as u32,
+            npc_object_id,
+            npc_self_id,
+            NPC_INTERACT_RANGE_3D,
+        )
+    {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return true;
+    }
 
     if let Some(wing_idx) = wing_by_keeper(npc_self_id) {
         let html = render_keeper_html(state, wing_idx, "");
@@ -1133,17 +1238,26 @@ pub(super) fn on_npc_talk_sepulcher(
         return true;
     }
 
+    // Resolve active wing strictly from `npc_to_wing[npc_object_id]` because NPC_KEYBOX_BASIC
+    // (`8455`) is shared across all 4 Sepulchers wings.
+    let Some(&wing_idx) = state.sim.sepulchers.npc_to_wing.get(&npc_object_id) else {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return true;
+    };
+
     // Triggerbox interaction starts the current room wave.
-    if let Some((wing_idx, stage)) = wing_by_triggerbox(npc_self_id) {
-        let matches = state.sim.sepulchers.wings[wing_idx].as_ref().is_some_and(|r| {
-            r.stage == stage
+    if is_triggerbox_id(npc_self_id) {
+        let stage_opt = state.sim.sepulchers.wings[wing_idx].as_ref().and_then(|r| {
+            (r.stage < COMBAT_ROOMS
+                && WINGS[wing_idx].triggerboxes[r.stage] == npc_self_id
                 && r.trigger_npc_id == Some(npc_object_id)
-                && r.members.contains(&char_id)
+                && r.members.contains(&char_id))
+            .then_some(r.stage)
         });
-        if !matches {
+        let Some(stage) = stage_opt else {
             queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
             return true;
-        }
+        };
         let max_v = max_variants_for_room(stage);
         let variant = ((state.npc_world.rng.next_u64() as u8) % max_v) + 1;
         despawn_npc_ids(state, &[npc_object_id], outbound);
@@ -1171,23 +1285,27 @@ pub(super) fn on_npc_talk_sepulcher(
     }
 
     // Keybox interaction awards 1 Chapel Key (7260) once and spawns the room lock.
-    if let Some((wing_idx, stage)) = wing_by_keybox(npc_self_id) {
-        let matches = state.sim.sepulchers.wings[wing_idx].as_ref().is_some_and(|r| {
-            r.stage == stage
+    if is_keybox_id(npc_self_id) {
+        let stage_opt = state.sim.sepulchers.wings[wing_idx].as_ref().and_then(|r| {
+            (r.stage < 4
+                && WINGS[wing_idx].keyboxes[r.stage] == npc_self_id
                 && r.keybox_npc_id == Some(npc_object_id)
-                && r.members.contains(&char_id)
+                && r.members.contains(&char_id))
+            .then_some(r.stage)
         });
-        if !matches {
+        let Some(stage) = stage_opt else {
             queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
             return true;
-        }
+        };
         let key_spec = item_spec(world_data, ITEM_CHAPEL_KEY, 1);
-        let granted = store
+        let grant_res = store
             .lock()
-            .ok()
-            .and_then(|mut st| st.exchange_items(char_id, &[], &[key_spec]).ok())
-            .is_some();
-        if !granted {
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "store lock poisoned"))
+            .and_then(|mut st| st.exchange_items(char_id, &[], &[key_spec]));
+        if let Err(err) = grant_res {
+            eprintln!(
+                "[sepulchers] failed to grant Chapel Key to char={char_id} in wing={wing_idx}: {err}"
+            );
             queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
             return true;
         }
@@ -1222,26 +1340,40 @@ pub(super) fn on_npc_talk_sepulcher(
     }
 
     // Lock interaction consumes 1 Chapel Key (for rooms 0..=3) and opens the next door.
-    if let Some((wing_idx, stage)) = wing_by_lock(npc_self_id) {
-        let matches = state.sim.sepulchers.wings[wing_idx].as_ref().is_some_and(|r| {
-            r.stage == stage
+    if is_lock_id(npc_self_id) {
+        let stage_opt = state.sim.sepulchers.wings[wing_idx].as_ref().and_then(|r| {
+            (r.stage < COMBAT_ROOMS
+                && WINGS[wing_idx].locks[r.stage] == npc_self_id
                 && r.lock_npc_id == Some(npc_object_id)
-                && r.members.contains(&char_id)
+                && r.members.contains(&char_id))
+            .then_some(r.stage)
         });
-        if !matches {
+        let Some(stage) = stage_opt else {
             queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
             return true;
-        }
+        };
         if stage < 4 {
-            let debit = store
+            let debit_res = store
                 .lock()
-                .ok()
-                .and_then(|mut st| st.debit_items_multi(&[(char_id, ITEM_CHAPEL_KEY, 1)]).ok())
-                .is_some();
-            if !debit {
-                let html = "<html><body><font color=\"LEVEL\">Gatekeeper Lock</font><br>\
-                            You need a Chapel Key to open this gate.</body></html>";
-                send_npc_html(&mut state.sessions, conn_id, npc_object_id, html, outbound);
+                .map_err(|_| "Storage is temporarily unavailable.")
+                .and_then(|mut st| {
+                    st.debit_items_multi(&[(char_id, ITEM_CHAPEL_KEY, 1)])
+                        .map_err(|err| {
+                            if err.kind() == std::io::ErrorKind::InvalidInput {
+                                "You need a Chapel Key to open this gate."
+                            } else {
+                                eprintln!(
+                                    "[sepulchers] failed to debit Chapel Key for char={char_id}: {err}"
+                                );
+                                "Storage is temporarily unavailable."
+                            }
+                        })
+                });
+            if let Err(msg) = debit_res {
+                let html = format!(
+                    "<html><body><font color=\"LEVEL\">Gatekeeper Lock</font><br>{msg}</body></html>"
+                );
+                send_npc_html(&mut state.sessions, conn_id, npc_object_id, &html, outbound);
                 return true;
             }
             refresh_actor_equipment_and_stats(
@@ -1257,7 +1389,7 @@ pub(super) fn on_npc_talk_sepulcher(
         }
         despawn_npc_ids(state, &[npc_object_id], outbound);
         let next_door_id = WINGS[wing_idx].doors[stage + 1];
-        set_wing_door_open(state, wing_idx, next_door_id, true, outbound);
+        set_wing_door_open(state, next_door_id, true, outbound);
         let next_stage = stage + 1;
         if let Some(run) = state.sim.sepulchers.wings[wing_idx].as_mut() {
             run.lock_npc_id = None;
@@ -1276,6 +1408,43 @@ pub(super) fn on_npc_talk_sepulcher(
     false
 }
 
+fn depart_char_from_wing(
+    state: &mut WorldState,
+    char_id: i64,
+    dest: (i32, i32, i32),
+    aoi: f64,
+    show_lvl: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if let Some(wing_idx) = state.sim.sepulchers.wing_for_char(char_id) {
+        let (boss_killed, remaining) = {
+            let Some(run) = state.sim.sepulchers.wings[wing_idx].as_mut() else {
+                return;
+            };
+            run.members.retain(|&m| m != char_id);
+            (run.boss_killed, run.members.clone())
+        };
+        let should_close = boss_killed
+            || remaining.is_empty()
+            || !wing_has_online_living_member(state, &remaining);
+        if move_char_to(state, char_id, dest, outbound) {
+            refresh_all_aoi(state, aoi, show_lvl, outbound);
+        }
+        if should_close {
+            exit_wing(
+                state,
+                wing_idx,
+                aoi,
+                show_lvl,
+                "The Sepulcher party has departed and the chamber is resetting.",
+                outbound,
+            );
+        }
+    } else if move_char_to(state, char_id, dest, outbound) {
+        refresh_all_aoi(state, aoi, show_lvl, outbound);
+    }
+}
+
 /// Validates and executes Four Sepulchers bypass commands (`sepulcher enter <wing>`, `exit`,
 /// `tp_hub`, `tp_outer`, `tp_argos`).
 pub(super) fn handle_bypass_sepulcher(
@@ -1286,13 +1455,31 @@ pub(super) fn handle_bypass_sepulcher(
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let sub = parts.get(1).copied().unwrap_or("");
-    let Some(char_id) = state
-        .sessions
-        .get(&conn_id)
-        .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
-    else {
+    let Some((char_id, active_obj)) = state.sessions.get(&conn_id).and_then(|s| {
+        let cid = s.actor.as_ref()?.char_id;
+        Some((cid, s.active_npc_talk.as_ref().map(|t| (t.object_id, t.self_id))))
+    }) else {
         return;
     };
+    let now_wall_ms = state.wall_clock.now_ms();
+    if is_player_blocked(state, conn_id, char_id, now_wall_ms) {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+    let Some((npc_obj, npc_self)) = active_obj else {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    };
+    if !is_npc_alive_and_near_3d(
+        state,
+        char_id as u32,
+        npc_obj,
+        npc_self,
+        NPC_INTERACT_RANGE_3D,
+    ) {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
     let aoi = runtime.opts.aoi_radius;
     let show_lvl = runtime.opts.show_monster_level;
 
@@ -1302,20 +1489,7 @@ pub(super) fn handle_bypass_sepulcher(
                 queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
                 return;
             };
-            if wing_idx >= NUM_WINGS {
-                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
-                return;
-            }
-            let active_obj = state
-                .sessions
-                .get(&conn_id)
-                .and_then(|s| s.active_npc_talk.as_ref())
-                .map(|t| (t.object_id, t.self_id));
-            let Some((npc_obj, npc_self)) = active_obj else {
-                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
-                return;
-            };
-            if wing_by_keeper(npc_self) != Some(wing_idx) {
+            if wing_idx >= NUM_WINGS || wing_by_keeper(npc_self) != Some(wing_idx) {
                 queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
                 return;
             }
@@ -1336,50 +1510,42 @@ pub(super) fn handle_bypass_sepulcher(
             }
         }
         "exit" => {
-            if let Some(wing_idx) = state.sim.sepulchers.wing_for_char(char_id) {
-                let should_close = state.sim.sepulchers.wings[wing_idx]
-                    .as_ref()
-                    .is_some_and(|r| r.members.len() <= 1 || r.boss_killed);
-                if should_close {
-                    exit_wing(
-                        state,
-                        wing_idx,
-                        aoi,
-                        show_lvl,
-                        "You have departed the Four Sepulchers.",
-                        outbound,
-                    );
-                } else {
-                    if let Some(run) = state.sim.sepulchers.wings[wing_idx].as_mut() {
-                        run.members.retain(|&m| m != char_id);
-                    }
-                    if move_char_to(state, char_id, SEPULCHER_HUB_COORDS, outbound) {
-                        refresh_all_aoi(state, aoi, show_lvl, outbound);
-                    }
-                }
-            } else if move_char_to(state, char_id, SEPULCHER_HUB_COORDS, outbound) {
-                refresh_all_aoi(state, aoi, show_lvl, outbound);
+            if wing_by_keeper(npc_self).is_none() && npc_self != NPC_WIGOTH_GHOST_B {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
             }
+            depart_char_from_wing(state, char_id, SEPULCHER_HUB_COORDS, aoi, show_lvl, outbound);
         }
         "tp_hub" => {
-            if let Some(wing_idx) = state.sim.sepulchers.wing_for_char(char_id) {
-                if let Some(run) = state.sim.sepulchers.wings[wing_idx].as_mut() {
-                    run.members.retain(|&m| m != char_id);
-                }
+            if !matches!(
+                npc_self,
+                NPC_WIGOTH_GHOST_B | NPC_EL_LORD_CHAMBER_GHOST | NPC_EL_CHAMBER_GHOST
+            ) {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
             }
-            if move_char_to(state, char_id, SEPULCHER_HUB_COORDS, outbound) {
-                refresh_all_aoi(state, aoi, show_lvl, outbound);
-            }
+            depart_char_from_wing(state, char_id, SEPULCHER_HUB_COORDS, aoi, show_lvl, outbound);
         }
         "tp_outer" => {
-            if move_char_to(state, char_id, IMPERIAL_TOMB_OUTER_COORDS, outbound) {
-                refresh_all_aoi(state, aoi, show_lvl, outbound);
+            if !matches!(npc_self, NPC_WIGOTH_GHOST_B | NPC_EL_CHAMBER_GHOST) {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
             }
+            depart_char_from_wing(
+                state,
+                char_id,
+                IMPERIAL_TOMB_OUTER_COORDS,
+                aoi,
+                show_lvl,
+                outbound,
+            );
         }
         "tp_argos" => {
-            if move_char_to(state, char_id, WALL_OF_ARGOS_COORDS, outbound) {
-                refresh_all_aoi(state, aoi, show_lvl, outbound);
+            if npc_self != NPC_EL_LORD_CHAMBER_GHOST {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
             }
+            depart_char_from_wing(state, char_id, WALL_OF_ARGOS_COORDS, aoi, show_lvl, outbound);
         }
         _ => {
             queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
@@ -1427,13 +1593,14 @@ fn try_enter_wing(
     let keeper_pos = state
         .hot_world
         .get_entity(keeper_obj_id)
-        .map(|s| (f64::from(s.x), f64::from(s.y)))
+        .map(|s| (s.x, s.y, s.z))
         .ok_or("Keeper is unavailable.")?;
+    let now_wall_ms = state.wall_clock.now_ms();
 
     for &mid in &members {
-        if !state.char_to_conn.contains_key(&mid) {
+        let Some(&mcid) = state.char_to_conn.get(&mid) else {
             return Err("All party members must be online.");
-        }
+        };
         if state.sim.sepulchers.wing_for_char(mid).is_some() {
             return Err("A party member is already inside another Sepulcher.");
         }
@@ -1443,9 +1610,12 @@ fn try_enter_wing(
         if (snap.flags & FLAG_ALIVE) == 0 {
             return Err("All party members must be alive.");
         }
-        let dx = f64::from(snap.x) - keeper_pos.0;
-        let dy = f64::from(snap.y) - keeper_pos.1;
-        if dx * dx + dy * dy > SEPULCHER_ENTRY_RANGE * SEPULCHER_ENTRY_RANGE {
+        if is_player_blocked(state, mcid, mid, now_wall_ms) {
+            return Err("A party member is busy or inside another event.");
+        }
+        if dist_3d_sq(snap.x, snap.y, snap.z, keeper_pos.0, keeper_pos.1, keeper_pos.2)
+            > SEPULCHER_ENTRY_RANGE * SEPULCHER_ENTRY_RANGE
+        {
             return Err("All party members must gather near the Sepulcher keeper.");
         }
     }
@@ -1471,12 +1641,32 @@ fn try_enter_wing(
         .lock()
         .map_err(|_| "Storage unavailable.")?
         .debit_items_multi(&debits)
-        .map_err(|_| "Every party member needs an Entrance Pass to the Sepulcher.")?;
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::InvalidInput {
+                "Every party member needs an Entrance Pass to the Sepulcher."
+            } else {
+                eprintln!("[sepulchers] pass debit storage error: {err}");
+                "Storage is temporarily unavailable."
+            }
+        })?;
 
     let used_spec = item_spec(world_data, ITEM_USED_PASS, 1);
     for &mid in &members {
-        if let Ok(mut st) = store.lock() {
-            let _ = st.exchange_items(mid, &[], &[used_spec.clone()]);
+        let grant_res = store
+            .lock()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "store lock poisoned"))
+            .and_then(|mut st| st.exchange_items(mid, &[], &[used_spec.clone()]));
+        if let Err(err) = grant_res {
+            eprintln!("[sepulchers] failed to grant Used Grave Pass to char={mid}: {err}");
+            if let Some(&mcid) = state.char_to_conn.get(&mid) {
+                let warn = encode_speak(
+                    0,
+                    0,
+                    "Four Sepulchers",
+                    "Warning: could not deliver Used Grave Pass due to a storage error.",
+                );
+                queue_send(&mut state.sessions, mcid, &warn, outbound);
+            }
         }
         if let Some(&mcid) = state.char_to_conn.get(&mid) {
             refresh_actor_equipment_and_stats(
@@ -1582,8 +1772,26 @@ pub(super) fn on_npc_killed(
                 if !in_range {
                     continue;
                 }
-                if let Ok(mut st) = store.lock() {
-                    let _ = st.exchange_items(mid, &[], &[g_spec.clone()]);
+                let grant_res = store
+                    .lock()
+                    .map_err(|_| {
+                        std::io::Error::new(std::io::ErrorKind::Other, "store lock poisoned")
+                    })
+                    .and_then(|mut st| st.exchange_items(mid, &[], &[g_spec.clone()]));
+                if let Err(err) = grant_res {
+                    eprintln!(
+                        "[sepulchers] failed to grant Goblet {goblet_id} to char={mid}: {err}"
+                    );
+                    if let Some(&mcid) = state.char_to_conn.get(&mid) {
+                        let warn = encode_speak(
+                            0,
+                            0,
+                            "Four Sepulchers",
+                            "Warning: could not deliver your Goblet due to a storage error.",
+                        );
+                        queue_send(&mut state.sessions, mcid, &warn, outbound);
+                    }
+                    continue;
                 }
                 if let Some(&mcid) = state.char_to_conn.get(&mid) {
                     refresh_actor_equipment_and_stats(
@@ -1641,7 +1849,7 @@ pub(super) fn on_npc_killed(
         }
     };
     if let Some((stage, variant, substage)) = advance_info {
-        let next_sub = substage + 1;
+        let next_sub = substage.saturating_add(1);
         if spawn_room_wave(
             world_data,
             state,
@@ -1677,20 +1885,14 @@ pub(super) fn on_player_died(state: &mut WorldState, char_id: i64) {
     };
     let any_alive = state.sim.sepulchers.wings[wing_idx]
         .as_ref()
-        .is_some_and(|r| {
-            r.members.iter().any(|&mid| {
-                state
-                    .hot_world
-                    .get_entity(mid as u32)
-                    .is_some_and(|snap| (snap.flags & FLAG_ALIVE) != 0)
-            })
-        });
+        .is_some_and(|r| wing_has_online_living_member(state, &r.members));
     if !any_alive && !state.sim.sepulchers.pending_wipe_exits.contains(&wing_idx) {
         state.sim.sepulchers.pending_wipe_exits.push(wing_idx);
     }
 }
 
-/// Removes a departing/kicked member from an active wing and cleans up when disbanded/empty.
+/// Removes a departing/kicked member from an active wing and cleans up when disbanded or no
+/// online living members remain. Never teleports party members who were not inside the wing.
 pub(super) fn on_party_member_removed(
     state: &mut WorldState,
     party_id: u64,
@@ -1714,16 +1916,26 @@ pub(super) fn on_party_member_removed(
         );
         return;
     }
-    let empty = {
+    let (was_in_wing, remaining) = {
         let Some(run) = state.sim.sepulchers.wings[wing_idx].as_mut() else {
             return;
         };
-        run.members.retain(|&m| m != removed_char_id);
-        run.members
-            .iter()
-            .all(|mid| !state.char_to_conn.contains_key(mid))
+        let removed_idx = run.members.iter().position(|&m| m == removed_char_id);
+        let was_in = removed_idx.is_some();
+        if let Some(i) = removed_idx {
+            run.members.remove(i);
+        }
+        (was_in, run.members.clone())
     };
-    if empty {
+    if !was_in_wing {
+        return;
+    }
+    let empty_or_wiped =
+        remaining.is_empty() || !wing_has_online_living_member(state, &remaining);
+    if empty_or_wiped {
+        if move_char_to(state, removed_char_id, SEPULCHER_HUB_COORDS, outbound) {
+            refresh_all_aoi(state, aoi, show_lvl, outbound);
+        }
         exit_wing(state, wing_idx, aoi, show_lvl, "", outbound);
     } else if move_char_to(state, removed_char_id, SEPULCHER_HUB_COORDS, outbound) {
         refresh_all_aoi(state, aoi, show_lvl, outbound);
@@ -2081,6 +2293,18 @@ mod tests {
             .flat_map(|a| a.spawns.iter().map(|s| u64::from(s.total)))
             .sum();
         assert_eq!(total, 2611);
+        for a in &wd.sepulcher_spawns {
+            for s in &a.spawns {
+                for c in &s.coords {
+                    assert!(
+                        (0..65_536).contains(&c.head),
+                        "out-of-range heading {} in {}",
+                        c.head,
+                        a.self_id
+                    );
+                }
+            }
+        }
         for w in &WINGS {
             for r in 0..COMBAT_ROOMS {
                 assert!(
@@ -2155,6 +2379,8 @@ mod tests {
 
         // Progress through all 5 combat rooms (including multi-stage r2 b1->b2->b3 and r5 e->boss_e).
         for stage in 0..COMBAT_ROOMS {
+            let (rx, ry, rz) = WINGS[wing_idx].room_centers[stage];
+            assert!(state.hot_world.set_position(c1 as u32, rx as f32, ry as f32, rz as f32));
             let trig_oid = state.sim.sepulchers.wings[wing_idx]
                 .as_ref()
                 .unwrap()
@@ -2338,7 +2564,7 @@ mod tests {
         tick_sepulchers(&mut state, 61_000, 2000.0, false, &mut out);
         assert!(state.sim.sepulchers.wings[0].is_none());
 
-        // 2. Disconnect moves actor back to hub and cleans up last remaining member.
+        // 2. Disconnect moves actor back to hub; disband cleans up the remaining party.
         let (kx, ky, kz) = (181_061, -85_595, -7_200);
         for &m in &members {
             let pass_spec = item_spec(&rt.world_data, ITEM_ENTRANCE_PASS, 1);
@@ -2363,5 +2589,399 @@ mod tests {
         for did in WINGS[0].doors {
             assert!(!door_is_open(&state, did));
         }
+    }
+
+    #[test]
+    fn all_four_wings_complete_room1_shared_keybox_8455() {
+        for wing_idx in 0..NUM_WINGS {
+            let (_tmp, rt, members, _pid) = setup_runtime(&format!("wing-{wing_idx}"));
+            let c1 = members[0];
+            {
+                let pass_spec = item_spec(&rt.world_data, ITEM_ENTRANCE_PASS, 1);
+                rt.store
+                    .lock()
+                    .unwrap()
+                    .exchange_items(members[3], &[], &[pass_spec])
+                    .unwrap();
+            }
+            let mut state = rt.state.lock().unwrap();
+            let mut out = Vec::new();
+            let keeper_oid = state
+                .npc_world
+                .npcs
+                .values()
+                .find(|n| n.template.self_id == WINGS[wing_idx].keeper_id)
+                .unwrap()
+                .id;
+            let (kx, ky, kz) = {
+                let s = state.hot_world.get_entity(keeper_oid).unwrap();
+                (s.x, s.y, s.z)
+            };
+            for &m in &members {
+                assert!(state.hot_world.set_position(m as u32, kx, ky, kz));
+            }
+            state.sessions.get_mut(&1).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                self_id: WINGS[wing_idx].keeper_id,
+                object_id: keeper_oid,
+                name: WINGS[wing_idx].name.to_string(),
+                title: String::new(),
+            });
+            state.sim.sepulchers.clock_override_ms = Some(60_000);
+            let arg = wing_idx.to_string();
+            handle_bypass_sepulcher(&rt, &mut state, 1, &["sepulcher", "enter", &arg], &mut out);
+            assert!(
+                state.sim.sepulchers.wings[wing_idx].is_some(),
+                "wing {wing_idx} must enter cleanly"
+            );
+
+            let (rx, ry, rz) = WINGS[wing_idx].room_centers[0];
+            assert!(state.hot_world.set_position(c1 as u32, rx as f32, ry as f32, rz as f32));
+            let trig_oid = state.sim.sepulchers.wings[wing_idx]
+                .as_ref()
+                .unwrap()
+                .trigger_npc_id
+                .unwrap();
+            assert!(on_npc_talk_sepulcher(
+                &rt.world_data,
+                &rt.store,
+                &mut state,
+                1,
+                trig_oid,
+                WINGS[wing_idx].triggerboxes[0],
+                &mut out,
+            ));
+            let wave_ids: Vec<u32> = state.sim.sepulchers.wings[wing_idx]
+                .as_ref()
+                .unwrap()
+                .wave_alive
+                .iter()
+                .copied()
+                .collect();
+            for mid in wave_ids {
+                let msid = state.npc_world.npcs.get(&mid).unwrap().template.self_id;
+                assert!(on_npc_killed(
+                    &rt.world_data,
+                    &rt.store,
+                    &mut state,
+                    mid,
+                    msid,
+                    rx,
+                    ry,
+                    &mut out,
+                ));
+            }
+            let kb_oid = state.sim.sepulchers.wings[wing_idx]
+                .as_ref()
+                .unwrap()
+                .keybox_npc_id
+                .expect("shared keybox 8455 must spawn in room 1");
+            assert!(on_npc_talk_sepulcher(
+                &rt.world_data,
+                &rt.store,
+                &mut state,
+                1,
+                kb_oid,
+                NPC_KEYBOX_BASIC,
+                &mut out,
+            ));
+            assert_eq!(
+                item_count(&rt.store, c1, ITEM_CHAPEL_KEY),
+                1,
+                "wing {wing_idx} shared keybox 8455 must award Chapel Key"
+            );
+            let lock_oid = state.sim.sepulchers.wings[wing_idx]
+                .as_ref()
+                .unwrap()
+                .lock_npc_id
+                .expect("room 1 lock must spawn after keybox 8455");
+            assert!(on_npc_talk_sepulcher(
+                &rt.world_data,
+                &rt.store,
+                &mut state,
+                1,
+                lock_oid,
+                WINGS[wing_idx].locks[0],
+                &mut out,
+            ));
+            assert!(door_is_open(&state, WINGS[wing_idx].doors[1]));
+            assert_eq!(item_count(&rt.store, c1, ITEM_CHAPEL_KEY), 0);
+        }
+    }
+
+    #[test]
+    fn unauthenticated_bypass_teleports_rejected_and_seat_cleaned() {
+        let (_tmp, rt, members, _pid) = setup_runtime("bypass-auth");
+        let c1 = members[0];
+        let mut state = rt.state.lock().unwrap();
+        let mut out = Vec::new();
+        let orig = state.hot_world.get_entity(c1 as u32).unwrap();
+
+        // No active_npc_talk -> every bypass rejected, zero teleport.
+        for cmd in ["exit", "tp_hub", "tp_outer", "tp_argos"] {
+            state.sessions.get_mut(&1).unwrap().active_npc_talk = None;
+            handle_bypass_sepulcher(&rt, &mut state, 1, &["sepulcher", cmd], &mut out);
+            let after = state.hot_world.get_entity(c1 as u32).unwrap();
+            assert_eq!((after.x, after.y, after.z), (orig.x, orig.y, orig.z));
+        }
+
+        // Valid ghost talk but out of range -> rejected.
+        let wigoth_oid = state
+            .npc_world
+            .npcs
+            .values()
+            .find(|n| n.template.self_id == NPC_WIGOTH_GHOST_B)
+            .unwrap()
+            .id;
+        state.sessions.get_mut(&1).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+            self_id: NPC_WIGOTH_GHOST_B,
+            object_id: wigoth_oid,
+            name: "Ghost of Wigoth".to_string(),
+            title: String::new(),
+        });
+        handle_bypass_sepulcher(&rt, &mut state, 1, &["sepulcher", "tp_outer"], &mut out);
+        let after_far = state.hot_world.get_entity(c1 as u32).unwrap();
+        assert_eq!((after_far.x, after_far.y, after_far.z), (orig.x, orig.y, orig.z));
+
+        // Near ghost but in_rift -> rejected.
+        let wsnap = state.hot_world.get_entity(wigoth_oid).unwrap();
+        assert!(state.hot_world.set_position(c1 as u32, wsnap.x, wsnap.y, wsnap.z));
+        state.sessions.get_mut(&1).unwrap().in_rift = true;
+        handle_bypass_sepulcher(&rt, &mut state, 1, &["sepulcher", "tp_hub"], &mut out);
+        let after_rift = state.hot_world.get_entity(c1 as u32).unwrap();
+        assert_eq!((after_rift.x, after_rift.y, after_rift.z), (wsnap.x, wsnap.y, wsnap.z));
+        state.sessions.get_mut(&1).unwrap().in_rift = false;
+
+        // Wrong NPC (keeper cannot execute tp_argos).
+        let keeper_oid = state
+            .npc_world
+            .npcs
+            .values()
+            .find(|n| n.template.self_id == WINGS[0].keeper_id)
+            .unwrap()
+            .id;
+        let ksnap = state.hot_world.get_entity(keeper_oid).unwrap();
+        assert!(state.hot_world.set_position(c1 as u32, ksnap.x, ksnap.y, ksnap.z));
+        state.sessions.get_mut(&1).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+            self_id: WINGS[0].keeper_id,
+            object_id: keeper_oid,
+            name: "Conquerors Keeper".to_string(),
+            title: String::new(),
+        });
+        handle_bypass_sepulcher(&rt, &mut state, 1, &["sepulcher", "tp_argos"], &mut out);
+        let after_wrong = state.hot_world.get_entity(c1 as u32).unwrap();
+        assert_eq!((after_wrong.x, after_wrong.y, after_wrong.z), (ksnap.x, ksnap.y, ksnap.z));
+
+        // Authenticated tp_outer as sole remaining member in a wing releases the wing cleanly.
+        state.sim.sepulchers.wings[0] = Some(SepulcherRun {
+            party_id: 99,
+            members: vec![c1],
+            deadline_ms: i64::MAX,
+            stage: BOSS_STAGE,
+            wave_variant: None,
+            wave_substage: 0,
+            trigger_npc_id: None,
+            keybox_npc_id: None,
+            lock_npc_id: None,
+            boss_npc_id: None,
+            boss_self_id: None,
+            boss_killed: true,
+            exit_ghost_npc_id: None,
+            wave_alive: HashSet::new(),
+            spawned_npcs: Vec::new(),
+        });
+        assert!(state.hot_world.set_position(c1 as u32, wsnap.x, wsnap.y, wsnap.z));
+        state.sessions.get_mut(&1).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+            self_id: NPC_WIGOTH_GHOST_B,
+            object_id: wigoth_oid,
+            name: "Ghost of Wigoth".to_string(),
+            title: String::new(),
+        });
+        handle_bypass_sepulcher(&rt, &mut state, 1, &["sepulcher", "tp_outer"], &mut out);
+        assert!(state.sim.sepulchers.wings[0].is_none());
+        let after_ok = state.hot_world.get_entity(c1 as u32).unwrap();
+        assert_eq!(after_ok.x as i32, IMPERIAL_TOMB_OUTER_COORDS.0);
+    }
+
+    #[test]
+    fn halisha_kill_via_kill_rewards_fires_saga_quest_credit() {
+        use std::collections::BTreeMap;
+        let (_tmp, rt, members, _pid) = setup_runtime("halisha-quest");
+        let c1 = members[0];
+        let vars: BTreeMap<String, String> = [("cond".to_string(), "6".to_string())]
+            .into_iter()
+            .collect();
+        {
+            let mut st = rt.store.lock().unwrap();
+            st.apply_quest_step(
+                c1,
+                70,
+                "created",
+                &BTreeMap::new(),
+                "started",
+                &vars,
+                &[],
+                &[],
+                0,
+                0,
+                None,
+                78,
+            )
+            .unwrap();
+        }
+        let loaded_quests = rt.store.lock().unwrap().quests_for_character(c1).unwrap();
+        let mut state = rt.state.lock().unwrap();
+        let mut out = Vec::new();
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.actor.as_mut().unwrap().class_id = 5; // Paladin -> Q70 Saga of the Phoenix Knight
+            s.quest_states = loaded_quests;
+            s.quest_states_loaded = true;
+        }
+        let (bx, by, bz) = WINGS[0].boss_coords;
+        assert!(state.hot_world.set_position(c1 as u32, bx as f32, by as f32, bz as f32));
+        state.sim.sepulchers.wings[0] = Some(SepulcherRun {
+            party_id: 77,
+            members: vec![c1],
+            deadline_ms: i64::MAX,
+            stage: BOSS_STAGE,
+            wave_variant: None,
+            wave_substage: 0,
+            trigger_npc_id: None,
+            keybox_npc_id: None,
+            lock_npc_id: None,
+            boss_npc_id: None,
+            boss_self_id: None,
+            boss_killed: false,
+            exit_ghost_npc_id: None,
+            wave_alive: HashSet::new(),
+            spawned_npcs: Vec::new(),
+        });
+        let boss_oid = spawn_halisha_test_boss(&rt.world_data, &mut state, 0, 10339, bx, by, bz);
+        super::super::kill_rewards::on_npc_killed(
+            &rt.world_data,
+            &rt.store,
+            &mut state,
+            c1 as u32,
+            boss_oid,
+            0,
+            &mut out,
+        );
+        assert_eq!(item_count(&rt.store, c1, ITEM_GOBLET_ALECTIA), 1);
+        let q70_cond = state
+            .sessions
+            .get(&1)
+            .unwrap()
+            .quest_states
+            .iter()
+            .find(|q| q.quest_id == 70)
+            .and_then(|q| q.variables.get("cond"))
+            .map(String::as_str);
+        assert_eq!(q70_cond, Some("7"), "Halisha kill must reach quests::on_npc_kill for Q70");
+    }
+
+    fn spawn_halisha_test_boss(
+        world_data: &LoadedWorldData,
+        state: &mut WorldState,
+        wing_idx: usize,
+        boss_self_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> u32 {
+        let mut out = Vec::new();
+        let oid = spawn_sepulcher_npc(
+            world_data,
+            state,
+            wing_idx,
+            boss_self_id,
+            "Halisha Alectia",
+            false,
+            x,
+            y,
+            z,
+            0,
+            2000.0,
+            false,
+            &mut out,
+        )
+        .unwrap();
+        let run = state.sim.sepulchers.wings[wing_idx].as_mut().unwrap();
+        run.boss_npc_id = Some(oid);
+        run.boss_self_id = Some(boss_self_id);
+        oid
+    }
+
+    #[test]
+    fn party_member_outside_sepulchers_not_teleported_on_leave() {
+        let (_tmp, rt, members, pid) = setup_runtime("outside-member");
+        let outsider = members[3];
+        let mut state = rt.state.lock().unwrap();
+        let mut out = Vec::new();
+        let (ox, oy, oz) = (83_400_i32, 147_900_i32, -3_400_i32); // Giran town
+        assert!(state.hot_world.set_position(outsider as u32, ox as f32, oy as f32, oz as f32));
+        state.sim.sepulchers.wings[0] = Some(SepulcherRun {
+            party_id: pid,
+            members: vec![members[0], members[1], members[2]], // outsider intentionally excluded
+            deadline_ms: i64::MAX,
+            stage: 0,
+            wave_variant: None,
+            wave_substage: 0,
+            trigger_npc_id: None,
+            keybox_npc_id: None,
+            lock_npc_id: None,
+            boss_npc_id: None,
+            boss_self_id: None,
+            boss_killed: false,
+            exit_ghost_npc_id: None,
+            wave_alive: HashSet::new(),
+            spawned_npcs: Vec::new(),
+        });
+        on_party_member_removed(&mut state, pid, outsider, false, &mut out);
+        let after = state.hot_world.get_entity(outsider as u32).unwrap();
+        assert_eq!((after.x as i32, after.y as i32, after.z as i32), (ox, oy, oz));
+        assert!(state.sim.sepulchers.wings[0].is_some());
+    }
+
+    #[test]
+    fn sepulcher_door_geodata_barrier_blocks_and_opens() {
+        let (_tmp, rt, _members, _pid) = setup_runtime("door-geo");
+        let mut state = rt.state.lock().unwrap();
+        let mut out = Vec::new();
+        let door_id = WINGS[0].doors[0]; // 25150011 conq_mos at x=181195, y=-85594, z=-7064
+        let west = (181_100, -85_594, -7_150);
+        let east = (181_300, -85_594, -7_150);
+        let rx = l2_geodata_core::region_x_of(181_195);
+        let ry = l2_geodata_core::region_y_of(-85_594);
+        let zb = (-7_150_i16).to_le_bytes();
+        state
+            .geodata
+            .register_test_region(rx, ry, vec![0i32; l2_geodata_core::L2J_REGION_BLOCKS], vec![0u8, zb[0], zb[1]])
+            .unwrap();
+        assert!(
+            !state.geodata.has_line_of_sight(west, east),
+            "closed sepulcher door must block LoS"
+        );
+        assert!(
+            !state.geodata.can_walk_straight(west, east),
+            "closed sepulcher door must block movement"
+        );
+        set_wing_door_open(&mut state, door_id, true, &mut out);
+        assert!(
+            state.geodata.has_line_of_sight(west, east),
+            "opened sepulcher door must clear LoS barrier"
+        );
+        assert!(
+            state.geodata.can_walk_straight(west, east),
+            "opened sepulcher door must clear movement barrier"
+        );
+        set_wing_door_open(&mut state, door_id, false, &mut out);
+        assert!(
+            !state.geodata.has_line_of_sight(west, east),
+            "re-closed sepulcher door must restore LoS barrier"
+        );
+        assert!(
+            !state.geodata.can_walk_straight(west, east),
+            "re-closed sepulcher door must restore movement barrier"
+        );
     }
 }

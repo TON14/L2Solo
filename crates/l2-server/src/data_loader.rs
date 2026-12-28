@@ -1032,7 +1032,7 @@ pub struct ClanHallDoorDef {
 }
 
 /// Non-castle C4 world door entry (`data/World/{cruma,sepulcher,colosseum,valakas}_doors.json`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorldDoorDef {
     pub id: u32,
     pub loc_x: i32,
@@ -1040,6 +1040,7 @@ pub struct WorldDoorDef {
     pub loc_z: i32,
     pub max_hp: i64,
     pub open_by_default: bool,
+    pub bounds: Option<[f64; 6]>,
 }
 
 /// C4 Garden of Eva timed door definition (`data/World/garden_of_eva_doors.json`).
@@ -4209,6 +4210,16 @@ fn load_world_doors(data_dir: &Path) -> Result<Vec<WorldDoorDef>, DataLoadError>
                 .get("openByDefault")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false);
+            let bounds = raw.get("bounds").and_then(|b| {
+                Some([
+                    b.get("minX")?.as_f64()?,
+                    b.get("minY")?.as_f64()?,
+                    b.get("minZ")?.as_f64()?,
+                    b.get("maxX")?.as_f64()?,
+                    b.get("maxY")?.as_f64()?,
+                    b.get("maxZ")?.as_f64()?,
+                ])
+            });
             out.push(WorldDoorDef {
                 id,
                 loc_x: loc_x as i32,
@@ -4216,6 +4227,7 @@ fn load_world_doors(data_dir: &Path) -> Result<Vec<WorldDoorDef>, DataLoadError>
                 loc_z: loc_z as i32,
                 max_hp,
                 open_by_default,
+                bounds,
             });
         }
     }
@@ -7623,6 +7635,15 @@ pub fn load_sepulcher_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataL
     };
     let mut out = Vec::with_capacity(arr.len());
     parse_spawn_areas(arr, &mut out);
+    if out.len() != 119 || out.iter().all(|a| a.spawns.is_empty()) {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: format!(
+                "expected 119 non-empty Four Sepulchers spawn areas, found {}",
+                out.len()
+            ),
+        });
+    }
     Ok(out)
 }
 
@@ -7649,6 +7670,15 @@ pub fn load_ssq_dynamic_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, Dat
     };
     let mut out = Vec::with_capacity(arr.len());
     parse_spawn_areas(arr, &mut out);
+    if out.len() != 136 || out.iter().all(|a| a.spawns.is_empty()) {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: format!(
+                "expected 136 non-empty Seven Signs dynamic spawn areas, found {}",
+                out.len()
+            ),
+        });
+    }
     Ok(out)
 }
 
@@ -9096,5 +9126,26 @@ mod tests {
         apply_festival_monster_clans(&world.npc_templates, &mut clans);
         assert_eq!(clans[&12622].clan_name, "door_clan, mercenary_siege_clan");
         assert_eq!(clans[&12622].help_radius, 500.0);
+    }
+
+    #[test]
+    fn sepulcher_and_ssq_dynamic_loaders_reject_empty_catalog() {
+        let dir = std::env::temp_dir().join(format!(
+            "l2solo-empty-spawn-catalogs-{}",
+            std::process::id()
+        ));
+        let spawns_dir = dir.join("Npcs").join("Spawns");
+        std::fs::create_dir_all(&spawns_dir).unwrap();
+        std::fs::write(spawns_dir.join("c4_four_sepulchers.json"), "[]").unwrap();
+        std::fs::write(spawns_dir.join("c4_ssq_dynamic.json"), "[]").unwrap();
+        assert!(matches!(
+            load_sepulcher_spawns(&dir),
+            Err(DataLoadError::InvalidSchema { .. })
+        ));
+        assert!(matches!(
+            load_ssq_dynamic_spawns(&dir),
+            Err(DataLoadError::InvalidSchema { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

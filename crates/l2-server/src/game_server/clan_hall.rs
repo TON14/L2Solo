@@ -118,7 +118,11 @@ pub(super) fn hydrate_clan_hall_doors(
             },
         );
     }
-    geodata.hydrate_clan_hall_barriers(&world_data.clan_hall_doors, &open_by_hall);
+    geodata.hydrate_clan_hall_barriers_with_sepulcher(
+        &world_data.clan_hall_doors,
+        &open_by_hall,
+        &world_data.world_doors,
+    );
 }
 
 /// Syncs clan hall doors into/out of a player's AOI via `DoorInfo` (`0x4c`)

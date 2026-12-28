@@ -223,7 +223,8 @@ pub(super) fn on_npc_killed(
         npc_x,
         npc_y,
         outbound,
-    ) {
+    ) && !super::sepulchers::is_halisha_boss(npc_self_id)
+    {
         return;
     }
 
