@@ -6823,10 +6823,12 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
     });
     let crop_at_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
         is_crop: true,
+        reward_type: 1,
         ..base_cap_in
     });
     let crop_over_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
         is_crop: true,
+        reward_type: 1,
         amount: max_amt + 1,
         ..base_cap_in
     });
@@ -6839,8 +6841,8 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         "NEW-3.15",
         seal_ok && manor_cap_ok,
         format!(
-            "seal_ok={seal_ok} (max={seal_d},eff={seal_eff}) manor_cap_ok={manor_cap_ok} (MANOR_MAX_AMOUNT={max_amt}, at_cap={}, over_cap={})",
-            trade_at_cap.ok, trade_over_cap.ok
+            "seal_ok={seal_ok} (max={seal_d},eff={seal_eff}) manor_cap_ok={manor_cap_ok} (MANOR_MAX_AMOUNT={max_amt}, seed_at_cap={}, seed_over_cap={}, crop_at_cap={}, crop_over_cap={})",
+            trade_at_cap.ok, trade_over_cap.ok, crop_at_cap.ok, crop_over_cap.ok
         ),
     );
 
