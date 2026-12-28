@@ -2253,6 +2253,9 @@ fn collect_reward_def_stats(
     items_out: &mut BTreeSet<i32>,
     has_exp_sp: &mut bool,
 ) {
+    if reward.adena > 0 || !reward.per_item_adena.is_empty() {
+        items_out.insert(l2_quest_core::declarative::ADENA_ITEM_ID);
+    }
     for &(item_id, _) in &reward.items {
         if item_id != 0 {
             items_out.insert(item_id);
@@ -2262,6 +2265,9 @@ fn collect_reward_def_stats(
         *has_exp_sp = true;
     }
     for choice in &reward.choices {
+        if choice.adena > 0 || !choice.per_item_adena.is_empty() {
+            items_out.insert(l2_quest_core::declarative::ADENA_ITEM_ID);
+        }
         for &(item_id, _) in &choice.items {
             if item_id != 0 {
                 items_out.insert(item_id);
@@ -2281,6 +2287,19 @@ fn declarative_quest_entry(def: &l2_quest_core::declarative::DeclarativeQuestDef
     let meta = l2_quest_core::declarative::compiled_meta(def);
     let mut reward_items = BTreeSet::new();
     let mut has_exp_sp = false;
+    let priced_items: BTreeSet<i32> = def
+        .stages
+        .iter()
+        .flat_map(|st| st.prices.iter().map(|&(id, _)| id))
+        .collect();
+    if let Some(br) = &def.beginner_reward {
+        if br.soulshots > 0 {
+            reward_items.insert(l2_quest_core::beginner_reward::SOULSHOT);
+        }
+        if br.spiritshots > 0 {
+            reward_items.insert(l2_quest_core::beginner_reward::SPIRITSHOT);
+        }
+    }
     if let Some(r) = &def.reward {
         collect_reward_def_stats(r, &mut reward_items, &mut has_exp_sp);
     }
@@ -2288,8 +2307,46 @@ fn declarative_quest_entry(def: &l2_quest_core::declarative::DeclarativeQuestDef
         if let Some(r) = &ex.reward {
             collect_reward_def_stats(r, &mut reward_items, &mut has_exp_sp);
         }
+        for &(item_id, _) in &ex.gives {
+            if item_id != 0 && !def.quest_items.contains(&item_id) && !priced_items.contains(&item_id) {
+                reward_items.insert(item_id);
+            }
+        }
     }
     for st in &def.stages {
+        if !st.prices.is_empty()
+            || st.bonus_adena > 0
+            || !st.owned_bonuses.is_empty()
+            || !st.hand_in_extras.is_empty()
+        {
+            reward_items.insert(l2_quest_core::declarative::ADENA_ITEM_ID);
+        }
+        for b in &st.bonuses {
+            if b.adena > 0 {
+                reward_items.insert(l2_quest_core::declarative::ADENA_ITEM_ID);
+            }
+            for &(item_id, _) in &b.give {
+                if item_id != 0 {
+                    reward_items.insert(item_id);
+                }
+            }
+        }
+        if let Some(once) = &st.once_reward {
+            for &(item_id, _) in &once.items {
+                if item_id != 0 && !def.quest_items.contains(&item_id) {
+                    reward_items.insert(item_id);
+                }
+            }
+        }
+        for d in &st.deliveries {
+            if let Some(once) = &d.once_reward {
+                for &(item_id, _) in &once.items {
+                    if item_id != 0 && !def.quest_items.contains(&item_id) {
+                        reward_items.insert(item_id);
+                    }
+                }
+            }
+        }
         for ch in &st.choices {
             if let Some(r) = &ch.reward {
                 collect_reward_def_stats(r, &mut reward_items, &mut has_exp_sp);
@@ -2344,7 +2401,11 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                     all_npcs,
                     kill_npcs,
                     attack_npcs: Vec::new(),
-                    reward_items: Vec::new(),
+                    reward_items: if ch.reward.adena > 0 {
+                        vec![l2_quest_core::declarative::ADENA_ITEM_ID]
+                    } else {
+                        Vec::new()
+                    },
                     awards_exp_sp: Some(ch.reward.exp > 0 || ch.reward.sp > 0),
                     client_journal: true,
                 },
@@ -7163,19 +7224,138 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
     );
 
     // =========================================================================
-    // 24 FIXED ledger IDs (16 genuine compiled pure-core/catalog checks + 8
+    // 24 FIXED ledger IDs (20 genuine compiled pure-core/catalog checks + 4
     // runtime-only/unmapped IDs reported honestly as false without fabrication)
     // =========================================================================
 
-    for id in [
-        "P1-10", "P1-11", "P1-16", "NEW-1.13b", "NEW-1.13c", "NEW-2.7", "NEW-2.12", "NEW-2.14",
-    ] {
+    for id in ["P1-16", "NEW-1.13b", "NEW-2.12", "NEW-2.14"] {
         record(
             id,
             false,
             "unmapped_in_pure_core: rule semantics live outside l2-*-core catalog; verify via live server oracle".to_string(),
         );
     }
+
+    // P1-10: C4 MP consume split (magic default 20%/80%, min mp1=1, explicit override, physical all on completion).
+    let mp_magic = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(0.0, 0.0, 100.0, true);
+    let mp_min1 = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(0.0, 0.0, 3.0, true);
+    let mp_explicit = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(5.0, 40.0, 100.0, true);
+    let mp_phys = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(0.0, 0.0, 60.0, false);
+    let mp_nan = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(f64::NAN, 0.0, f64::NAN, true);
+    let p110_ok = mp_magic == (20.0, 80.0)
+        && mp_min1 == (1.0, 2.0)
+        && mp_explicit == (5.0, 40.0)
+        && mp_phys == (0.0, 60.0)
+        && mp_nan == (0.0, 0.0);
+    record(
+        "P1-10",
+        p110_ok,
+        format!("magic={mp_magic:?} min1={mp_min1:?} explicit={mp_explicit:?} phys={mp_phys:?} nan={mp_nan:?}"),
+    );
+
+    // P1-11: Clan war either-direction (outgoing || incoming) quarters death EXP penalty (playable killer & clan > 0 only).
+    let base_death = l2_cold_world_core::death::DeathContextInputs {
+        source: l2_cold_world_core::death::DeathSourceKind::Playable,
+        victim_clan_id: 10,
+        killer_clan_id: 20,
+        ..l2_cold_world_core::death::DeathContextInputs::default()
+    };
+    let out_ctx = l2_cold_world_core::death::derive_death_penalty_context(
+        l2_cold_world_core::death::DeathContextInputs { clan_war_outgoing: true, ..base_death },
+    );
+    let in_ctx = l2_cold_world_core::death::derive_death_penalty_context(
+        l2_cold_world_core::death::DeathContextInputs { clan_war_incoming: true, ..base_death },
+    );
+    let neutral_ctx = l2_cold_world_core::death::derive_death_penalty_context(base_death);
+    let npc_ctx = l2_cold_world_core::death::derive_death_penalty_context(
+        l2_cold_world_core::death::DeathContextInputs {
+            source: l2_cold_world_core::death::DeathSourceKind::Npc,
+            clan_war_outgoing: true,
+            ..base_death
+        },
+    );
+    let noclan_ctx = l2_cold_world_core::death::derive_death_penalty_context(
+        l2_cold_world_core::death::DeathContextInputs {
+            victim_clan_id: 0,
+            clan_war_outgoing: true,
+            ..base_death
+        },
+    );
+    let p111_ok = out_ctx.context.clan_war
+        && out_ctx.context.quarter_penalty()
+        && in_ctx.context.clan_war
+        && in_ctx.context.quarter_penalty()
+        && !neutral_ctx.context.clan_war
+        && !npc_ctx.context.clan_war
+        && !noclan_ctx.context.clan_war;
+    record(
+        "P1-11",
+        p111_ok,
+        format!(
+            "out={} in={} neutral={} npc={} noclan={}",
+            out_ctx.context.quarter_penalty(),
+            in_ctx.context.quarter_penalty(),
+            neutral_ctx.context.clan_war,
+            npc_ctx.context.clan_war,
+            noclan_ctx.context.clan_war
+        ),
+    );
+
+    // NEW-1.13c: Fatal Blow (1->2->0) vs Backstab (always ->0) soulshot state transition.
+    let mut s_fb = 1u8;
+    let fb1 = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_fb, true, false);
+    let fb1_state = s_fb;
+    let fb2 = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_fb, false, false);
+    let fb2_state = s_fb;
+    let mut s_fb_off = 1u8;
+    let fb_off = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_fb_off, false, false);
+    let mut s_bs1 = 1u8;
+    let bs1 = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_bs1, true, true);
+    let mut s_bs2 = 2u8;
+    let bs2 = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_bs2, true, true);
+    let mut s_bs2_off = 2u8;
+    let bs2_off = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_bs2_off, false, true);
+    let n113c_ok = fb1 && fb1_state == 2
+        && fb2 && fb2_state == 0
+        && !fb_off && s_fb_off == 0
+        && bs1 && s_bs1 == 0
+        && bs2 && s_bs2 == 0
+        && !bs2_off && s_bs2_off == 0;
+    record(
+        "NEW-1.13c",
+        n113c_ok,
+        format!(
+            "fb_1_to_2={fb1}:{fb1_state} fb_2_to_0={fb2}:{fb2_state} bs_1_to_0={bs1}:{s_bs1} bs_2_to_0={bs2}:{s_bs2} bs_uncharged={bs2_off}:{s_bs2_off}"
+        ),
+    );
+
+    // NEW-2.7: PK>=6 chaotic drop rules (max 5 drops, Adena/5575 excluded, siege/arena/PvP-zone guards).
+    // (Note: pet inventory, equip, rename, and foreign-owner checks are verified live in c4_party_pets_ai.)
+    let pk_guards = l2_cold_world_core::pk_drop::PkDeathDropContext::default();
+    let n27_ok = l2_cold_world_core::pk_drop::PK_DROP_MIN_PK == 6
+        && l2_cold_world_core::pk_drop::PK_DROP_MAX_DROPS == 5
+        && l2_cold_world_core::pk_drop::PK_DROP_EXCLUDED_IDS == [57, 5575]
+        && l2_cold_world_core::pk_drop::pk_drop_enabled(240, 6)
+        && !l2_cold_world_core::pk_drop::pk_drop_enabled(240, 5)
+        && !l2_cold_world_core::pk_drop::pk_drop_enabled(0, 6)
+        && l2_cold_world_core::pk_drop::pk_death_drop_allowed(240, 6, pk_guards)
+        && !l2_cold_world_core::pk_drop::pk_death_drop_allowed(
+            240,
+            6,
+            l2_cold_world_core::pk_drop::PkDeathDropContext { siege_or_arena: true, ..pk_guards },
+        )
+        && !l2_cold_world_core::pk_drop::pk_death_drop_allowed(
+            240,
+            6,
+            l2_cold_world_core::pk_drop::PkDeathDropContext { pvp_zone_with_playable_killer: true, ..pk_guards },
+        );
+    record(
+        "NEW-2.7",
+        n27_ok,
+        format!(
+            "pk_drop_min_6_max_5_guards_ok={n27_ok} (pet inv/equip/rename/owner verified in live oracle)"
+        ),
+    );
 
     // NEW-1.5: Resurrection offer replacement strictly requires higher percentage (or absent/expired).
     let existing_offer = l2_c4_rules_core::skills_buffs::PendingResurrectOffer {
@@ -9186,9 +9366,18 @@ const BOAT_DEFS: &[BoatDef] = &[
             let e = by_id.get(&qid).unwrap_or_else(|| panic!("missing Q{qid}"));
             assert!(!e.name.is_empty(), "empty name for Q{qid}");
         }
-        assert_eq!(by_id[&362].reward_items, vec![4410]);
+        assert_eq!(by_id[&362].reward_items, vec![57, 4410]);
+        assert!(!(4411..=4416).any(|id| by_id[&362].reward_items.contains(&id)));
         assert_eq!(by_id[&362].awards_exp_sp, Some(false));
         assert_eq!(by_id[&296].min_level, Some(15));
+        assert_eq!(by_id[&296].reward_items, vec![57]);
+        assert!(by_id[&264].reward_items.contains(&57));
+        assert!(by_id[&294].reward_items.contains(&57));
+        assert!(by_id[&295].reward_items.contains(&57));
+        assert!(by_id[&319].reward_items.contains(&57) && by_id[&319].reward_items.contains(&1060));
+        assert!(by_id[&325].reward_items.contains(&57) && by_id[&325].reward_items.contains(&1358));
+        assert!(by_id[&259].reward_items.contains(&1061) && by_id[&259].reward_items.contains(&17));
+        assert!(by_id[&257].reward_items.contains(&5789) && by_id[&257].reward_items.contains(&5790));
         assert_eq!(by_id[&501].awards_exp_sp, Some(true));
         assert_eq!(by_id[&503].awards_exp_sp, Some(true));
         assert!(!by_id[&1001].client_journal);
@@ -9202,10 +9391,14 @@ const BOAT_DEFS: &[BoatDef] = &[
             let p = probes.get(id).unwrap_or_else(|| panic!("missing partial probe {id}"));
             assert!(!p.passed, "partial item {id} must honestly report false on current HEAD");
         }
+        for id in ["P1-16", "NEW-1.13b", "NEW-2.12", "NEW-2.14"] {
+            let p = probes.get(id).unwrap_or_else(|| panic!("missing unmapped probe {id}"));
+            assert!(!p.passed, "unmapped item {id} must honestly report false");
+        }
         for id in [
-            "NEW-1.5", "NEW-1.6", "NEW-1.11", "NEW-2.6", "NEW-2.9", "NEW-3.1", "NEW-3.4",
-            "NEW-3.10", "NEW-3.11", "NEW-4.1", "NEW-4.2", "NEW-4.3", "NEW-4.4", "NEW-4.5",
-            "NEW-4.6", "NEW-4.7",
+            "P1-10", "P1-11", "NEW-1.5", "NEW-1.6", "NEW-1.11", "NEW-1.13c", "NEW-2.6", "NEW-2.7",
+            "NEW-2.9", "NEW-3.1", "NEW-3.4", "NEW-3.10", "NEW-3.11", "NEW-4.1", "NEW-4.2",
+            "NEW-4.3", "NEW-4.4", "NEW-4.5", "NEW-4.6", "NEW-4.7",
         ] {
             let p = probes.get(id).unwrap_or_else(|| panic!("missing fixed probe {id}"));
             assert!(p.passed, "fixed probe {id} failed: {}", p.detail);
