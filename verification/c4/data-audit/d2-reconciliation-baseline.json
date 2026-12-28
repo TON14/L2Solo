@@ -268,8 +268,8 @@
         "missingItemReferences": 0
       },
       "shopBuyLists": {
-        "entries": 3832,
-        "uniqueItemSelfIds": 544,
+        "entries": 3905,
+        "uniqueItemSelfIds": 1085,
         "missingItemTemplates": 0
       },
       "questCatalog": {
@@ -2413,37 +2413,36 @@
         }
       },
       "shopBuyList71": {
-        "lists": 87,
-        "npcShops": 100,
-        "list71Entries": 39,
-        "list72Entries": 39,
-        "list71IdenticalToList72": true,
-        "list71ReferencedByNpcIds": [],
+        "lists": 160,
+        "npcShops": 228,
+        "list71Entries": 75,
+        "list72Entries": 21,
+        "list71IdenticalToList72": false,
+        "list71ReferencedByNpcIds": [
+          8284,
+          8338,
+          8421
+        ],
         "list72ReferencedByNpcIds": [
-          7731,
-          7827,
-          7828,
-          7830,
-          7831,
-          7869
+          8291,
+          8339,
+          8429
         ],
-        "unreferencedLists": [
-          71
-        ],
+        "unreferencedLists": [],
         "publicC4ShopReference": {
           "shopId": 71,
           "npcId": 7420,
           "itemCount": 25
         },
-        "embeddedNpc7420ShopMapping": false,
+        "embeddedNpc7420ShopMapping": true,
         "localNpc7420Template": true,
         "localNpc7420OtherDataFiles": [],
         "missingItemTemplates": 0,
         "census": {
-          "lists": 87,
-          "npcShops": 100,
-          "entries": 3832,
-          "uniqueItemSelfIds": 544,
+          "lists": 160,
+          "npcShops": 228,
+          "entries": 3905,
+          "uniqueItemSelfIds": 1085,
           "missingItemTemplates": 0,
           "missingNpcReferences": 0
         }

@@ -3481,6 +3481,29 @@ fn raw_npc_data_scan() -> Result<(HashSet<i64>, usize), String> {
             }
         }
     }
+    let castle_svc = read_data_json("data/World/c4_castle_services.json")?;
+    if let Some(castles) = castle_svc.get("castles").and_then(Value::as_array) {
+        for castle in castles {
+            if let Some(npcs) = castle.get("npcs").and_then(Value::as_array) {
+                for row in npcs {
+                    if let Some(id) = row
+                        .as_array()
+                        .and_then(|arr| arr.get(1))
+                        .and_then(json_integer_i64)
+                    {
+                        ids.insert(id);
+                    }
+                }
+            }
+            if let Some(manors) = castle.get("manorNpcs").and_then(Value::as_array) {
+                for val in manors {
+                    if let Some(id) = json_integer_i64(val) {
+                        ids.insert(id);
+                    }
+                }
+            }
+        }
+    }
     Ok((ids, files.len()))
 }
 

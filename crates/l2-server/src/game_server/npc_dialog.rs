@@ -1048,8 +1048,15 @@ pub(super) fn on_npc_talk(
         return;
     }
 
-    let has_npc_shop =
-        i32::try_from(npc_self_id).is_ok_and(|id| !npc_shop_buy_lists::fetch_for_npc(id).is_empty());
+    let has_npc_shop = i32::try_from(npc_self_id)
+        .is_ok_and(|id| !npc_shop_buy_lists::fetch_for_npc(id).is_empty())
+        && !super::shop::is_restricted_shop_blocked(
+            world_data,
+            store,
+            state,
+            conn_id,
+            npc_self_id,
+        );
     let has_multisell = !multisell::fetch_for_npc(npc_self_id).is_empty();
     let is_dual_sword = multisell::is_dual_sword_smith(npc_self_id);
     let is_blacksmith = is_dual_sword || super::multisell::is_blacksmith_npc(&npc_kind, &npc_title);

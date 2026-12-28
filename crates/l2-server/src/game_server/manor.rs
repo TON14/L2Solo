@@ -602,6 +602,7 @@ fn item_price_for(world_data: &LoadedWorldData, item_id: i32) -> i64 {
 
 fn render_main_html(
     castle: &ManorCastleDef,
+    npc_self_id: u32,
     state: &WorldState,
     is_lord: bool,
     message: &str,
@@ -616,10 +617,8 @@ fn render_main_html(
     html.push_str(r#"<a action="bypass -h manor seed_info">View &amp; Buy Seeds</a><br>"#);
     html.push_str(r#"<a action="bypass -h manor crop_info">View &amp; Sell Crops</a><br>"#);
     html.push_str(r#"<a action="bypass -h manor buy_harvester">Buy Harvester (500 Adena)</a><br>"#);
-    if castle
-        .manor_npc_ids
-        .iter()
-        .any(|&id| i32::try_from(id).is_ok_and(|i| !l2_items_core::npc_shop_buy_lists::fetch_for_npc(i).is_empty()))
+    if i32::try_from(npc_self_id)
+        .is_ok_and(|i| !l2_items_core::npc_shop_buy_lists::fetch_for_npc(i).is_empty())
     {
         html.push_str(r#"<a action="bypass -h buy-shop npc">Buy supplies</a><br>"#);
     }
@@ -883,7 +882,7 @@ pub(super) fn on_npc_talk_manor(
         .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
         .unwrap_or(0);
     let is_lord = is_castle_lord(store, state, char_id, castle.castle_id);
-    let html = render_main_html(castle, state, is_lord, "");
+    let html = render_main_html(castle, npc_self_id, state, is_lord, "");
     send_npc_html(&mut state.sessions, conn_id, npc_object_id, &html, outbound);
     true
 }
@@ -948,18 +947,18 @@ pub(super) fn handle_bypass_manor(
     // manor_configure_allowed_at keeps 20:00 open to match manor.order_and_trade vectors.
     let in_lockout = is_manor_lockout_window(now_ms);
     let html = match action {
-        "menu" => render_main_html(castle, state, is_lord, ""),
+        "menu" => render_main_html(castle, npc_self_id, state, is_lord, ""),
         "seed_info" => render_seed_info_html(world_data, store, castle, now_ms, ""),
         "crop_info" => render_crop_info_html(world_data, store, castle, now_ms, ""),
         "seed_setting" if !is_lord => {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
-            render_main_html(castle, state, false, "Only the castle lord can view manor settings.")
+            render_main_html(castle, npc_self_id, state, false, "Only the castle lord can view manor settings.")
         }
         "crop_setting" if !is_lord => {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
-            render_main_html(castle, state, false, "Only the castle lord can view manor settings.")
+            render_main_html(castle, npc_self_id, state, false, "Only the castle lord can view manor settings.")
         }
         "seed_setting" => match build_seed_setting_packet(world_data, store, castle) {
             Ok(pkt) => {
@@ -1024,6 +1023,7 @@ pub(super) fn handle_bypass_manor(
                     );
                     render_main_html(
                         castle,
+                        npc_self_id,
                         state,
                         is_lord,
                         "Purchased Harvester for 500 Adena.",
@@ -1033,12 +1033,13 @@ pub(super) fn handle_bypass_manor(
                     eprintln!("l2-server: manor buy_harvester rejected: {err}");
                     render_main_html(
                         castle,
+                        npc_self_id,
                         state,
                         is_lord,
                         "Harvester purchase failed (check Adena or bag space).",
                     )
                 }
-                None => render_main_html(castle, state, is_lord, "Server store unavailable."),
+                None => render_main_html(castle, npc_self_id, state, is_lord, "Server store unavailable."),
             }
         }
         "buy_seed" => {
@@ -1250,14 +1251,14 @@ pub(super) fn handle_bypass_manor(
         }
         "configure" => {
             if !is_lord {
-                render_main_html(castle, state, false, "Only the castle lord can configure the manor.")
+                render_main_html(castle, npc_self_id, state, false, "Only the castle lord can configure the manor.")
             } else {
                 render_configure_html(castle, store, now_ms, "")
             }
         }
         "set_seed" => {
             if !is_lord {
-                render_main_html(castle, state, false, "Only the castle lord can configure the manor.")
+                render_main_html(castle, npc_self_id, state, false, "Only the castle lord can configure the manor.")
             } else if let (Some(seed_id), Some(qty), Some(price)) = (
                 parts.get(2).and_then(|v| v.parse::<i32>().ok()),
                 parts.get(3).and_then(|v| v.parse::<i64>().ok()),
@@ -1308,7 +1309,7 @@ pub(super) fn handle_bypass_manor(
         }
         "set_crop" => {
             if !is_lord {
-                render_main_html(castle, state, false, "Only the castle lord can configure the manor.")
+                render_main_html(castle, npc_self_id, state, false, "Only the castle lord can configure the manor.")
             } else if let (Some(crop_id), Some(qty), Some(price), Some(reward_type)) = (
                 parts.get(2).and_then(|v| v.parse::<i32>().ok()),
                 parts.get(3).and_then(|v| v.parse::<i64>().ok()),
@@ -1361,7 +1362,7 @@ pub(super) fn handle_bypass_manor(
         }
         "approve" => {
             if !is_lord {
-                render_main_html(castle, state, false, "Only the castle lord can approve the manor.")
+                render_main_html(castle, npc_self_id, state, false, "Only the castle lord can approve the manor.")
             } else {
                 let res = store
                     .lock()
@@ -1384,7 +1385,7 @@ pub(super) fn handle_bypass_manor(
                 }
             }
         }
-        _ => render_main_html(castle, state, is_lord, ""),
+        _ => render_main_html(castle, npc_self_id, state, is_lord, ""),
     };
 
     send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
@@ -2143,12 +2144,12 @@ pub(in crate::game_server) mod tests {
         // Negative control: non-manor NPC returns false
         assert!(!on_npc_talk_manor(&world, &store, &mut state, conn_id, 555_002, 1, &mut out));
         // Non-lord trying to configure via manor_npc_talk HTML must not get Configure link
-        let html = render_main_html(world.manor_castle_by_npc(7996).unwrap(), &state, false, "");
+        let html = render_main_html(world.manor_castle_by_npc(7996).unwrap(), 7996, &state, false, "");
         assert!(html.contains("seed_info"));
         assert!(html.contains("crop_info"));
         assert!(!html.contains("bypass -h manor configure"));
         // Lord gets Configure link
-        let lord_html = render_main_html(world.manor_castle_by_npc(7996).unwrap(), &state, true, "");
+        let lord_html = render_main_html(world.manor_castle_by_npc(7996).unwrap(), 7996, &state, true, "");
         assert!(lord_html.contains("bypass -h manor configure"));
     }
 

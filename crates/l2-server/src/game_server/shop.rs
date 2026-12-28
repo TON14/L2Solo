@@ -322,6 +322,76 @@ pub(super) fn build_sell_rows_and_map(
     (rows, map)
 }
 
+/// Enforces ownership and active service checks on castle chamberlain,
+/// mercenary manager, and clan hall manager shops.
+fn check_restricted_shop_access(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &WorldState,
+    char_id: i64,
+    npc_self_id: u32,
+) -> Result<(), &'static str> {
+    if let Some(castle_id) = super::siege::chamberlain_castle_id(world_data, npc_self_id)
+        .or_else(|| world_data.castle_services.role_castle_id("mercenary", npc_self_id))
+    {
+        let clan_id = store
+            .lock()
+            .ok()
+            .and_then(|st| st.character_by_id(char_id))
+            .map(|ch| ch.clan_id)
+            .unwrap_or(0);
+        if !super::siege::is_castle_owner(state, castle_id, clan_id) {
+            return Err("Only the castle owner clan may purchase from this shop.");
+        }
+        return Ok(());
+    }
+    if matches!(npc_self_id, 12256 | 12321) {
+        return Err("Only the castle owner clan may purchase from this shop.");
+    }
+    if let Some(hall) = world_data
+        .clan_halls
+        .iter()
+        .find(|h| h.manager_ids.contains(&npc_self_id))
+    {
+        let now_sec = state.epoch_now_ms() / 1000;
+        let Ok(st) = store.lock() else {
+            return Err("Clan hall shop is temporarily unavailable.");
+        };
+        let clan_id = st
+            .character_by_id(char_id)
+            .map(|ch| ch.clan_id)
+            .unwrap_or(0);
+        let Some(row) = st.clan_hall_by_id(hall.id) else {
+            return Err("Only the clan hall owner may purchase from this shop.");
+        };
+        if clan_id <= 0 || row.owner_clan_id != clan_id {
+            return Err("Only the clan hall owner may purchase from this shop.");
+        }
+        if row.item_level <= 0 || !super::clan_hall::service_is_active(row.service_due_at, now_sec)
+        {
+            return Err("The clan hall item creation service is not active.");
+        }
+    }
+    Ok(())
+}
+
+/// Returns `true` when `npc_self_id` is an owner/lease-gated shop that this
+/// session is not currently allowed to purchase from (so greetings hide `buy-shop`).
+pub(super) fn is_restricted_shop_blocked(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &WorldState,
+    conn_id: u64,
+    npc_self_id: u32,
+) -> bool {
+    let char_id = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.actor.as_ref())
+        .map_or(0, |a| a.char_id);
+    check_restricted_shop_access(world_data, store, state, char_id, npc_self_id).is_err()
+}
+
 /// Handles `bypass -h buy-shop <npc|fallback>` (`BuyShop.js`).
 pub(super) fn handle_bypass_buy_shop(
     runtime: &GameRuntime,
@@ -330,14 +400,14 @@ pub(super) fn handle_bypass_buy_shop(
     parts: &[&str],
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let Some((char_id, active_talk)) = state.sessions.get_mut(&conn_id).and_then(|s| {
+    let Some((char_id, actor_name, active_talk)) = state.sessions.get_mut(&conn_id).and_then(|s| {
         if s.phase != ConnPhase::InWorld {
             return None;
         }
         let actor = s.actor.as_ref()?;
         s.active_npc_shop = None;
         s.active_npc_sell_shop = None;
-        Some((actor.char_id, s.active_npc_talk.clone()))
+        Some((actor.char_id, actor.name.clone(), s.active_npc_talk.clone()))
     }) else {
         return;
     };
@@ -348,6 +418,18 @@ pub(super) fn handle_bypass_buy_shop(
         active_talk.as_ref().map_or(0, |t| t.object_id),
         outbound,
     ) {
+        return;
+    }
+    if let Some(talk) = active_talk.as_ref()
+        && let Err(msg) = check_restricted_shop_access(
+            &runtime.world_data,
+            &runtime.store,
+            state,
+            char_id,
+            talk.self_id,
+        )
+    {
+        reject_with_speak(state, conn_id, char_id, &actor_name, msg, outbound);
         return;
     }
 
@@ -570,6 +652,21 @@ impl GameRuntime {
             if let Some(s) = state.sessions.get_mut(&conn_id) {
                 s.active_npc_shop = None;
             }
+            return;
+        }
+        if !shop.is_admin
+            && let Err(msg) = check_restricted_shop_access(
+                &self.world_data,
+                &self.store,
+                state,
+                char_id,
+                shop.npc_self_id,
+            )
+        {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.active_npc_shop = None;
+            }
+            reject_with_speak(state, conn_id, char_id, &actor_name, msg, outbound);
             return;
         }
         if req.list_id <= 0 || (req.list_id as u32) != shop.list_id {
@@ -1903,5 +2000,163 @@ mod tests {
             .unwrap();
         assert_eq!(income.get(&1), Some(&5));
         assert_eq!(income.get(&5), Some(&8));
+    }
+
+    #[test]
+    fn restricted_shops_enforce_owner_and_active_service_lease() {
+        let (_temp, runtime, conn_id, char_id, _) = setup_lector_shop_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let (px, py, pz) = {
+            let s = state.hot_world.get_entity(char_id as u32).unwrap();
+            (s.x.round() as i32, s.y.round() as i32, s.z.round() as i32)
+        };
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 57,
+                    name: "Adena".to_string(),
+                    amount: 1_000_000,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        let owner_clan = runtime
+            .store
+            .lock()
+            .unwrap()
+            .create_clan("ShopOwnerClan", char_id)
+            .unwrap();
+        let enemy_clan_id = owner_clan.id + 99;
+        let talk_npc = |rt: &GameRuntime, st: &mut WorldState, npc_id: u32| -> u32 {
+            let oid = super::super::teleport::tests::spawn_npc_in_world(&rt.world_data, st, npc_id, px, py, pz);
+            let name = st.npc_world.npcs[&oid].template.name.clone();
+            let title = st.npc_world.npcs[&oid].template.title.clone();
+            st.sessions.get_mut(&conn_id).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                self_id: npc_id, object_id: oid, name, title,
+            });
+            oid
+        };
+        let first_html = |cmds: &[OutboundCmd]| -> String {
+            packets_from(cmds)
+                .iter()
+                .find_map(|p| {
+                    if p.first() == Some(&0x0f) {
+                        let mut r = PacketReader::new(p);
+                        let _ = r.read_d();
+                        r.read_s().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default()
+        };
+        let ops = |cmds: &[OutboundCmd]| -> Vec<u8> {
+            packets_from(cmds).into_iter().map(|p| p[0]).collect()
+        };
+        let first_buy_item = |npc_id: u32| -> i32 {
+            npc_shop_buy_lists::fetch_for_npc(npc_id as i32)[0].self_id
+        };
+
+        // 1. Chamberlain (12252, castle 1) & Mercenary Manager (12316, castle 1): enemy clan blocked on npc, grocer, and direct on_purchase.
+        super::siege::ensure_castles_initialized(&mut state.sim, &runtime.store, 0);
+        set_castle(&mut state, 1, Some(enemy_clan_id), 0, 0);
+        for npc_id in [12252u32, 12316u32, 12256u32] {
+            let oid = talk_npc(&runtime, &mut state, npc_id);
+            let mut out = Vec::new();
+            runtime.on_html_link(&mut state, conn_id, "buy-shop npc", &mut out);
+            assert!(!ops(&out).contains(&0x11), "enemy/unassigned must not open shop on {npc_id}");
+            out.clear();
+            runtime.on_html_link(&mut state, conn_id, "buy-shop grocer", &mut out);
+            assert!(!ops(&out).contains(&0x11), "fallback key must not bypass restriction on {npc_id}");
+            if npc_id == 12252 {
+                out.clear();
+                super::super::siege::castle_service_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, oid, npc_id, &mut out);
+                assert!(!first_html(&out).contains("buy-shop"), "non-owner chamberlain HTML must hide buy-shop");
+            }
+            // Stale active_npc_shop spoof check directly on on_purchase.
+            let item_id = first_buy_item(npc_id) as u32;
+            state.sessions.get_mut(&conn_id).unwrap().active_npc_shop = Some(ActiveNpcShop {
+                list_id: 777,
+                npc_self_id: npc_id,
+                npc_object_id: oid,
+                prices: HashMap::from([(item_id, 100)]),
+                base_prices: HashMap::from([(item_id, 100)]),
+                castle_tax: None,
+                is_admin: false,
+            });
+            out.clear();
+            runtime.on_purchase(
+                &mut state,
+                conn_id,
+                Some(PurchaseRequest { list_id: 777, items_flat: vec![item_id as i32, 1] }),
+                &mut out,
+            );
+            assert!(!ops(&out).contains(&0x1b), "non-owner direct on_purchase must fail on {npc_id}");
+            assert!(state.sessions[&conn_id].active_npc_shop.is_none());
+        }
+
+        // Positive control: castle owner can see buy-shop, open PurchaseList, and purchase on 12252 & 12316.
+        set_castle(&mut state, 1, Some(owner_clan.id), 0, 0);
+        for npc_id in [12252u32, 12316u32] {
+            let oid = talk_npc(&runtime, &mut state, npc_id);
+            if npc_id == 12252 {
+                let mut h_out = Vec::new();
+                super::super::siege::castle_service_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, oid, npc_id, &mut h_out);
+                assert!(first_html(&h_out).contains("buy-shop"), "owner chamberlain HTML must expose buy-shop");
+            }
+            let (list_id, _) = open_buy_shop(&runtime, &mut state, conn_id);
+            let item_id = first_buy_item(npc_id) as u32;
+            let buy_ops = buy_one_line(&runtime, &mut state, conn_id, list_id, item_id, 1);
+            assert!(buy_ops.contains(&0x1b), "owner must be able to buy from {npc_id}, got {buy_ops:?}");
+        }
+
+        // 2. Clan Hall Manager (12833, hall 43): non-owner, inactive item_level=0, expired lease rejected; active owner succeeds.
+        let now_sec = state.epoch_now_ms() / 1000;
+        let ch_oid = talk_npc(&runtime, &mut state, 12833);
+        let write_ch = |owner: i64, item_lv: i64, due_at: i64| {
+            runtime.store.lock().unwrap().upsert_clan_hall(&crate::persistence::ClanHallRow {
+                hall_id: 43,
+                owner_clan_id: owner,
+                state: 0,
+                item_level: item_lv,
+                service_due_at: due_at,
+                ..Default::default()
+            }).unwrap();
+        };
+        for (owner, item_lv, due_at, label) in [
+            (enemy_clan_id, 2, now_sec + 3600, "enemy"),
+            (owner_clan.id, 0, now_sec + 3600, "item_level=0"),
+            (owner_clan.id, 2, now_sec - 10, "expired_lease"),
+        ] {
+            write_ch(owner, item_lv, due_at);
+            let mut out = Vec::new();
+            super::super::clan_hall::on_npc_talk_clan_hall(&runtime.world_data, &runtime.store, &mut state, conn_id, ch_oid, 12833, &mut out);
+            assert!(!first_html(&out).contains("buy-shop"), "{label} CH talk must hide buy-shop");
+            out.clear();
+            runtime.on_html_link(&mut state, conn_id, "buy-shop npc", &mut out);
+            assert!(!ops(&out).contains(&0x11), "{label} CH must reject buy-shop");
+            let item_id = first_buy_item(12833) as u32;
+            state.sessions.get_mut(&conn_id).unwrap().active_npc_shop = Some(ActiveNpcShop {
+                list_id: 778, npc_self_id: 12833, npc_object_id: ch_oid,
+                prices: HashMap::from([(item_id, 100)]), base_prices: HashMap::from([(item_id, 100)]),
+                castle_tax: None, is_admin: false,
+            });
+            out.clear();
+            runtime.on_purchase(&mut state, conn_id, Some(PurchaseRequest { list_id: 778, items_flat: vec![item_id as i32, 1] }), &mut out);
+            assert!(!ops(&out).contains(&0x1b), "{label} CH direct on_purchase must fail");
+        }
+        write_ch(owner_clan.id, 2, now_sec + 3600);
+        let mut h_out = Vec::new();
+        super::super::clan_hall::on_npc_talk_clan_hall(&runtime.world_data, &runtime.store, &mut state, conn_id, ch_oid, 12833, &mut h_out);
+        assert!(first_html(&h_out).contains("buy-shop"), "active owner CH talk must show buy-shop");
+        let (list_id, _) = open_buy_shop(&runtime, &mut state, conn_id);
+        let buy_ops = buy_one_line(&runtime, &mut state, conn_id, list_id, first_buy_item(12833) as u32, 1);
+        assert!(buy_ops.contains(&0x1b), "active owner CH must buy successfully, got {buy_ops:?}");
     }
 }

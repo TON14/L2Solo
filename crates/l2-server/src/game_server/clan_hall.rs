@@ -395,7 +395,7 @@ pub(super) fn clan_hall_restart_coords(
 
 /// `service_due_at` stores the paid-through expiry timestamp (`0` = unset / active in fixtures).
 #[inline]
-fn service_is_active(service_due_at: i64, now_sec: i64) -> bool {
+pub(super) fn service_is_active(service_due_at: i64, now_sec: i64) -> bool {
     service_due_at == 0 || now_sec < service_due_at
 }
 
@@ -715,6 +715,14 @@ pub(super) fn on_npc_talk_clan_hall(
         return false;
     };
     let is_doorman = def.doorman_ids.contains(&npc_self_id);
+    let actor_clan_id = store
+        .lock()
+        .ok()
+        .and_then(|st| {
+            let char_id = state.sessions.get(&conn_id)?.actor.as_ref()?.char_id;
+            st.character_by_id(char_id).map(|ch| ch.clan_id)
+        })
+        .unwrap_or(0);
     let body = if let Ok(st) = store.lock() {
         let row = st.clan_hall_by_id(def.id).unwrap_or(ClanHallRow {
             hall_id: def.id,
@@ -772,8 +780,13 @@ pub(super) fn on_npc_talk_clan_hall(
                 def.id,
                 def.id,
                 def.id,
-                if i32::try_from(npc_self_id)
-                    .is_ok_and(|id| !l2_items_core::npc_shop_buy_lists::fetch_for_npc(id).is_empty())
+                if actor_clan_id > 0
+                    && row.owner_clan_id == actor_clan_id
+                    && row.item_level > 0
+                    && active
+                    && i32::try_from(npc_self_id).is_ok_and(|id| {
+                        !l2_items_core::npc_shop_buy_lists::fetch_for_npc(id).is_empty()
+                    })
                 {
                     "<a action=\"bypass -h buy-shop npc\">Buy supplies</a><br>"
                 } else {

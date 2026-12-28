@@ -6370,41 +6370,69 @@ pub fn load_seven_signs_npcs(
             })
             .collect();
     }
-    if let Some(pt_obj) = root.get("priestTravel").and_then(JsonValue::as_object) {
+    if let Some(pt_val) = root.get("priestTravel") {
+        let pt_obj = pt_val
+            .as_object()
+            .ok_or_else(|| tp_schema_err(&path, "'priestTravel' must be an object"))?;
         for (npc_key, rows_val) in pt_obj {
-            let Ok(npc_id) = npc_key.parse::<u32>() else {
-                continue;
-            };
-            let Some(rows) = rows_val.as_array() else {
-                continue;
-            };
-            let dests: Vec<SevenSignsTravelDest> = rows
-                .iter()
-                .filter_map(|row| {
-                    let parts = row.as_array()?;
-                    if parts.len() < 5 {
-                        return None;
-                    }
-                    let name = parts[0].as_str()?.to_string();
-                    let x = parts[1].as_i64()? as i32;
-                    let y = parts[2].as_i64()? as i32;
-                    let z = parts[3].as_i64()? as i32;
-                    let price = parts[4].as_i64()?;
-                    if price < 0 {
-                        return None;
-                    }
-                    Some(SevenSignsTravelDest {
-                        name,
-                        x,
-                        y,
-                        z,
-                        price,
-                    })
-                })
-                .collect();
-            if !dests.is_empty() {
-                catalog.priest_travel.insert(npc_id, dests);
+            let npc_id = npc_key.parse::<u32>().map_err(|_| {
+                tp_schema_err(&path, format!("priestTravel key '{npc_key}' is not a valid u32"))
+            })?;
+            let rows = rows_val.as_array().ok_or_else(|| {
+                tp_schema_err(&path, format!("priestTravel[{npc_key}] must be an array"))
+            })?;
+            if rows.is_empty() {
+                return Err(tp_schema_err(
+                    &path,
+                    format!("priestTravel[{npc_key}] must not be empty"),
+                ));
             }
+            let mut dests = Vec::with_capacity(rows.len());
+            for (idx, row) in rows.iter().enumerate() {
+                let ctx = format!("priestTravel[{npc_key}][{idx}]");
+                let parts = row
+                    .as_array()
+                    .ok_or_else(|| tp_schema_err(&path, format!("{ctx} must be an array")))?;
+                if parts.len() < 5 {
+                    return Err(tp_schema_err(
+                        &path,
+                        format!("{ctx} expected at least 5 elements"),
+                    ));
+                }
+                let name = parts[0]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        tp_schema_err(&path, format!("{ctx}[0] must be a non-empty string"))
+                    })?
+                    .to_string();
+                let x = parts[1]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .ok_or_else(|| tp_schema_err(&path, format!("{ctx}[1] invalid i32 x")))?;
+                let y = parts[2]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .ok_or_else(|| tp_schema_err(&path, format!("{ctx}[2] invalid i32 y")))?;
+                let z = parts[3]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .ok_or_else(|| tp_schema_err(&path, format!("{ctx}[3] invalid i32 z")))?;
+                let price = parts[4]
+                    .as_i64()
+                    .filter(|&p| p >= 0)
+                    .ok_or_else(|| {
+                        tp_schema_err(&path, format!("{ctx}[4] invalid non-negative price"))
+                    })?;
+                dests.push(SevenSignsTravelDest {
+                    name,
+                    x,
+                    y,
+                    z,
+                    price,
+                });
+            }
+            catalog.priest_travel.insert(npc_id, dests);
         }
     }
 
@@ -8695,6 +8723,13 @@ mod tests {
         assert_eq!(cat.ziggurats.len(), 28);
         assert_eq!(cat.grand_boss_lairs.len(), 2);
         assert_eq!(cat.special_teleporters.len(), 87);
+        let special_route_total: usize = cat
+            .special_teleporters
+            .values()
+            .flat_map(|lists| lists.iter())
+            .map(|list| list.routes.len())
+            .sum();
+        assert_eq!(special_route_total, 690);
         assert_eq!(
             cat.special_route(7952, "Position", 1)
                 .and_then(|(_, r)| r.item_id),

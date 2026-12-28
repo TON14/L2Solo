@@ -410,10 +410,10 @@
       },
       "expected": {
         "source": "crates/l2-items-core/src/npc_shop_buy_lists_data.rs",
-        "lists": 87,
+        "lists": 160,
         "allListsClosed": true,
-        "npcShops": 100,
-        "uniqueNpcShops": 100,
+        "npcShops": 228,
+        "uniqueNpcShops": 228,
         "duplicateNpcIds": [],
         "npcShopsSorted": true,
         "fallbackShops": 8,
@@ -428,12 +428,12 @@
           "weapons"
         ],
         "fallbackKeysSorted": true,
-        "entries": 3832,
-        "uniqueItemSelfIds": 544,
+        "entries": 3905,
+        "uniqueItemSelfIds": 1085,
         "badSelfIds": 0,
         "missingItemTemplates": 0,
-        "basePriceSome": 3799,
-        "basePriceNone": 33,
+        "basePriceSome": 3905,
+        "basePriceNone": 0,
         "badBasePrices": 0,
         "minBasePrice": {
           "value": 2,
@@ -441,23 +441,21 @@
           "selfId": 17
         },
         "maxBasePrice": {
-          "value": 12000000,
-          "listIndex": 73,
-          "selfId": 5175
+          "value": 15000000,
+          "listIndex": 86,
+          "selfId": 6534
         },
         "badListIndices": 0,
         "emptyListRefs": 0,
-        "unreferencedLists": [
-          71
-        ],
-        "npcSourceFiles": 67,
+        "unreferencedLists": [],
+        "npcSourceFiles": 68,
         "inlineLateTownNpcIds": [
           8275,
           8320,
           8256,
           8300
         ],
-        "resolvedNpcReferencesInData": 99,
+        "resolvedNpcReferencesInData": 227,
         "resolvedNpcReferencesInline": 1,
         "missingNpcReferences": 0
       },

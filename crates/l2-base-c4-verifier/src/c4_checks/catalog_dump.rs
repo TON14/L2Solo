@@ -5292,36 +5292,71 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
             }
         }
     }
-    if let Some(pt_obj) = ss.get("priestTravel").and_then(Value::as_object) {
+    if let Some(pt_val) = ss.get("priestTravel") {
+        let ss_path = data_dir.join("World").join("c4_seven_signs.json");
+        let pt_obj = pt_val
+            .as_object()
+            .ok_or_else(|| format!("invalid priestTravel object in {}", ss_path.display()))?;
         let sorted_pt: BTreeMap<&String, &Value> = pt_obj.iter().collect();
         for (npc_key, rows_val) in sorted_pt {
-            let Ok(npc_id) = npc_key.parse::<i32>() else {
-                continue;
-            };
-            if let Some(rows) = rows_val.as_array() {
-                for row in rows {
-                    if let Some(r) = row.as_array()
-                        && r.len() >= 5
-                    {
-                        let dest_name = r[0].as_str().unwrap_or("").to_string();
-                        let x = val_i32(Some(&r[1]), 0);
-                        let y = val_i32(Some(&r[2]), 0);
-                        let z = val_i32(Some(&r[3]), 0);
-                        let price = r[4].as_i64().unwrap_or(0);
-                        out.push(TeleportDump {
-                            source: "seven_signs".to_string(),
-                            npc_id: Some(npc_id),
-                            list_name: Some("seven_signs_priest_travel".to_string()),
-                            dest_name,
-                            x,
-                            y,
-                            z,
-                            price,
-                            noblesse: false,
-                            item_id: (price > 0).then_some(ANCIENT_ADENA_ID),
-                        });
-                    }
+            let npc_id = npc_key.parse::<i32>().map_err(|_| {
+                format!("priestTravel key '{npc_key}' is not a valid i32 in {}", ss_path.display())
+            })?;
+            let rows = rows_val.as_array().ok_or_else(|| {
+                format!("priestTravel[{npc_key}] must be an array in {}", ss_path.display())
+            })?;
+            if rows.is_empty() {
+                return Err(format!(
+                    "priestTravel[{npc_key}] must not be empty in {}",
+                    ss_path.display()
+                ));
+            }
+            for (idx, row) in rows.iter().enumerate() {
+                let ctx = format!("priestTravel[{npc_key}][{idx}]");
+                let r = row
+                    .as_array()
+                    .ok_or_else(|| format!("{ctx} must be an array in {}", ss_path.display()))?;
+                if r.len() < 5 {
+                    return Err(format!(
+                        "{ctx} expected at least 5 elements in {}",
+                        ss_path.display()
+                    ));
                 }
+                let dest_name = r[0]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        format!("{ctx}[0] must be a non-empty string in {}", ss_path.display())
+                    })?
+                    .to_string();
+                let x = r[1]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .ok_or_else(|| format!("{ctx}[1] invalid i32 x in {}", ss_path.display()))?;
+                let y = r[2]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .ok_or_else(|| format!("{ctx}[2] invalid i32 y in {}", ss_path.display()))?;
+                let z = r[3]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .ok_or_else(|| format!("{ctx}[3] invalid i32 z in {}", ss_path.display()))?;
+                let price = r[4]
+                    .as_i64()
+                    .filter(|&p| p >= 0)
+                    .ok_or_else(|| format!("{ctx}[4] invalid non-negative price in {}", ss_path.display()))?;
+                out.push(TeleportDump {
+                    source: "seven_signs".to_string(),
+                    npc_id: Some(npc_id),
+                    list_name: Some("seven_signs_priest_travel".to_string()),
+                    dest_name,
+                    x,
+                    y,
+                    z,
+                    price,
+                    noblesse: false,
+                    item_id: (price > 0).then_some(ANCIENT_ADENA_ID),
+                });
             }
         }
     }
