@@ -218,10 +218,6 @@ mod tests {
         assert!(is_manor_lockout_window(21_899_999));
         assert!(!is_manor_lockout_window(21_900_000));
         assert_eq!(MANOR_MAX_AMOUNT, i32::MAX as i64);
-        assert_eq!(roll_procure_dice(10, 0), 10);
-        assert_eq!(roll_procure_dice(10, 99), 10);
-        assert_eq!(roll_procure_dice(0, 50), 0);
-        assert_eq!(roll_procure_dice(-5, 50), 0);
         assert_eq!(manor_price_bounds(5), (3, 50));
         assert_eq!(manor_price_bounds(50), (30, 500));
         assert_eq!(manor_price_bounds(101), (61, 1010));
@@ -261,14 +257,6 @@ pub fn is_manor_lockout_window(now_ms: i64) -> bool {
         && tod < MANOR_WINDOW_START_MS + after_ms)
         || (tod >= MANOR_WINDOW_END_MS - MANOR_LOCKOUT_BEFORE_MS
             && tod < MANOR_WINDOW_END_MS + after_ms)
-}
-
-/// Evaluates canonical C4 crop procurement roll floor (`max(0, base_amount)`).
-/// A deterministic floor ensures positive procured counts never collapse below `1` when
-/// rounding mature harvest transfers; callers may layer server RNG bonuses separately.
-#[inline]
-pub fn roll_procure_dice(base_amount: i64, _roll_pct: i32) -> i64 {
-    base_amount.max(0)
 }
 
 /// Returns `(min_price, max_price)` enforcing C4 `0.6x..=10x` bounds around `base_price`

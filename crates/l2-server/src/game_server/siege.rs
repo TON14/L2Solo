@@ -1568,7 +1568,7 @@ fn build_structure_template(
             cloned.kind = "Monster".to_string();
         }
         if let Some(hp) = override_hp {
-            if hp > 0.0 {
+            if hp > 0.0 && (npc_id == SIEGE_HQ_NPC_ID || cloned.max_hp < hp) {
                 cloned.max_hp = hp;
             }
         }
@@ -2252,6 +2252,45 @@ pub(super) fn hydrate_castle_doors(
         hydrate_castle_doors_for_castle(door_hp_scale, siege_runtime, aoi_grid, castle_id);
         let mask = castle_door_geodata_mask(siege_runtime, castle_id);
         geodata.set_siege_mask(castle_id, mask);
+    }
+}
+
+/// Applies persisted `castle_door_upgrades` HP multipliers onto already-hydrated doors
+/// so server restarts preserve paid gate reinforcements.
+pub(super) fn apply_persisted_door_upgrades(
+    store: &Arc<Mutex<WorldStore>>,
+    door_hp_scale: f64,
+    siege_runtime: &mut SiegeRuntimeState,
+) {
+    let Ok(st) = store.lock() else {
+        return;
+    };
+    let castle_ids = std::iter::once(GLUDIO_DEF.id).chain(CASTLE_DEFS.iter().map(|c| c.id));
+    for castle_id in castle_ids {
+        let upgrades = match st.fetch_castle_door_upgrades(i64::from(castle_id)) {
+            Ok(map) => map,
+            Err(err) => {
+                eprintln!("siege fetch_castle_door_upgrades error (castle {castle_id}): {err}");
+                continue;
+            }
+        };
+        if upgrades.is_empty() {
+            continue;
+        }
+        for def in castle_doors_def(castle_id) {
+            let Some(&mult) = upgrades.get(&def.id) else {
+                continue;
+            };
+            if let Some(&oid) = siege_runtime.door_by_catalog_id.get(&def.id) {
+                if let Some(door) = siege_runtime.doors.get_mut(&oid) {
+                    let upgraded = scale_siege_door_hp(def.hp, door_hp_scale).saturating_mul(mult);
+                    if upgraded > door.max_hp {
+                        door.max_hp = upgraded;
+                        door.hp = upgraded;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3567,6 +3606,14 @@ fn validate_siege_skill_target_with_seal_range(
         if door.castle_id != castle_id || door.is_destroyed() || door.invulnerable {
             return Err("Target door is invalid or already destroyed.");
         }
+        // Enforce geodata line-of-sight explicitly because generic cast checks defer
+        // LoS for `is_siege_skill` ids (`246`/`247`/`326`).
+        if !state.geodata.has_line_of_sight(
+            (px.round() as i32, py.round() as i32, pz.round() as i32),
+            (door.x.round() as i32, door.y.round() as i32, door.z.round() as i32),
+        ) {
+            return Err("Cannot see target door.");
+        }
         return Ok((door.x, door.y, door.z, 25.0));
     }
     if skill_id == HEADQUARTERS as u32 || skill_id == ADVANCED_HEADQUARTERS as u32 {
@@ -3749,7 +3796,32 @@ pub(super) fn apply_siege_skill_landing(
             outbound,
         )
         .map(|_| ())
-    } else if SIEGE_SUMMONS.contains(&(skill_id as i32)) || matches!(skill_id, 4079 | 4230) {
+    } else if SIEGE_SUMMONS.contains(&(skill_id as i32)) {
+        Ok(())
+    } else if matches!(skill_id, 4079 | 4230) {
+        let Some(actor_id) = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id as u32))
+        else {
+            return Err("Character unavailable.");
+        };
+        let Some(summon_oid) = state
+            .npc_world
+            .summons
+            .iter()
+            .find_map(|(&oid, s)| {
+                (s.owner_char_id == i64::from(actor_id)
+                    && is_registered_siege_golem_for_door(state, oid, target_id))
+                .then_some(oid)
+            })
+        else {
+            return Err("Siege hammer and cannon skills require a registered siege golem or cannon.");
+        };
+        let raw_dmg = if skill_id == 4230 { 2_500 } else { 1_500 };
+        if apply_damage_to_door(state, summon_oid, target_id, raw_dmg, outbound) <= 0 {
+            return Err("Target door could not be damaged.");
+        }
         Ok(())
     } else {
         Err("Unsupported siege skill.")
@@ -4923,16 +4995,52 @@ pub(super) fn chamberlain_bypass(
                     return;
                 }
             };
-            let total_cost = cost_per_door.saturating_mul(targets.len() as i64);
-            if total_cost <= 0 {
-                castle_service_fail(state, conn_id, npc_obj, "No upgradeable doors found.", outbound);
+            let scale = state.sim.config.sieges.door_hp_scale;
+            let mut valid_upgrades: Vec<(u32, u32, i64, i64)> = Vec::new();
+            for (did, base_hp) in &targets {
+                let Some(&oid) = state.npc_world.siege_runtime.door_by_catalog_id.get(did) else {
+                    castle_service_fail(state, conn_id, npc_obj, "Castle door is not hydrated.", outbound);
+                    return;
+                };
+                let Some(door) = state.npc_world.siege_runtime.doors.get(&oid) else {
+                    castle_service_fail(state, conn_id, npc_obj, "Castle door is unavailable.", outbound);
+                    return;
+                };
+                if door.is_destroyed() {
+                    castle_service_fail(
+                        state,
+                        conn_id,
+                        npc_obj,
+                        "Destroyed doors must be repaired before reinforcing.",
+                        outbound,
+                    );
+                    return;
+                }
+                let new_max = scale_siege_door_hp(*base_hp, scale).saturating_mul(mult);
+                if new_max > door.max_hp {
+                    valid_upgrades.push((*did, oid, mult, new_max));
+                }
+            }
+            if valid_upgrades.is_empty() {
+                castle_service_fail(
+                    state,
+                    conn_id,
+                    npc_obj,
+                    "Selected castle door(s) are already at or above that tier.",
+                    outbound,
+                );
                 return;
             }
+            let total_cost = cost_per_door.saturating_mul(valid_upgrades.len() as i64);
+            let persist_rows: Vec<(u32, i64)> =
+                valid_upgrades.iter().map(|&(did, _, m, _)| (did, m)).collect();
             let debit_res = runtime
                 .store
                 .lock()
                 .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "store lock poisoned"))
-                .and_then(|mut st| st.castle_treasury_debit_atomic(i64::from(castle_id), total_cost));
+                .and_then(|mut st| {
+                    st.upgrade_castle_doors_atomic(i64::from(castle_id), total_cost, &persist_rows)
+                });
             let new_treasury = match debit_res {
                 Ok(t) => t,
                 Err(err) => {
@@ -4943,18 +5051,12 @@ pub(super) fn chamberlain_bypass(
             if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == castle_id) {
                 c.treasury = new_treasury;
             }
-            let scale = state.sim.config.sieges.door_hp_scale;
-            let mut upgraded = Vec::new();
-            for (did, base_hp) in targets {
-                if let Some(&oid) = state.npc_world.siege_runtime.door_by_catalog_id.get(&did) {
-                    if let Some(door) = state.npc_world.siege_runtime.doors.get_mut(&oid) {
-                        let new_max = scale_siege_door_hp(base_hp, scale).saturating_mul(mult);
-                        if new_max > door.max_hp {
-                            door.max_hp = new_max;
-                            door.hp = new_max;
-                            upgraded.push(door.clone());
-                        }
-                    }
+            let mut upgraded = Vec::with_capacity(valid_upgrades.len());
+            for &(_, oid, _, new_max) in &valid_upgrades {
+                if let Some(door) = state.npc_world.siege_runtime.doors.get_mut(&oid) {
+                    door.max_hp = new_max;
+                    door.hp = new_max;
+                    upgraded.push(door.clone());
                 }
             }
             for door in &upgraded {
@@ -5063,7 +5165,7 @@ pub(super) fn chamberlain_bypass(
                 .find(|c| c.id == castle_id)
                 .and_then(|c| c.owner_clan_id)
                 .unwrap_or(0);
-            let targets: Vec<u64> = state
+            let mut targets: Vec<(i64, u64)> = state
                 .sessions
                 .iter()
                 .filter_map(|(&cid, s)| {
@@ -5076,13 +5178,14 @@ pub(super) fn chamberlain_bypass(
                     }
                     let snap = state.hot_world.get_entity(actor.char_id as u32)?;
                     zone_contains(zone, f64::from(snap.x), f64::from(snap.y), f64::from(snap.z))
-                        .then_some(cid)
+                        .then_some((actor.char_id, cid))
                 })
                 .collect();
+            targets.sort_by_key(|&(char_id, _)| char_id);
             let count = targets.len();
             let aoi_radius = state.npc_world.aoi_radius;
             let show_lvl = state.npc_world.show_monster_level;
-            for target_conn in targets {
+            for (_, target_conn) in targets {
                 super::teleport::teleport_to_with_deps(
                     &runtime.world_data,
                     &runtime.store,
@@ -8035,14 +8138,34 @@ mod tests {
         chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "vault", "withdraw", "99000000"], &mut out);
         assert_eq!(state.sim.sieges[0].treasury, 10_500_000);
 
-        // Door upgrade (tier 2 = 200% HP, cost 3,000,000) & invalid tier rejected.
+        // Door upgrade (tier 2 = 200% HP, cost 3,000,000), invalid tier, duplicate tier, and destroyed door rejected with 0 debit.
         let door_oid = state.npc_world.siege_runtime.door_by_catalog_id[&19_210_001];
         let base_hp = state.npc_world.siege_runtime.doors[&door_oid].max_hp;
         chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "door_upgrade", "19210001", "4"], &mut out);
         assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].max_hp, base_hp);
+        // Destroyed door cannot be reinforced without repairing first (0 debit).
+        state.npc_world.siege_runtime.doors.get_mut(&door_oid).unwrap().hp = 0;
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "door_upgrade", "19210001", "2"], &mut out);
+        assert_eq!(state.sim.sieges[0].treasury, 10_500_000);
+        assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].max_hp, base_hp);
+        state.npc_world.siege_runtime.doors.get_mut(&door_oid).unwrap().hp = base_hp;
+        // Valid tier 2 upgrade persists to SQLite.
         chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "door_upgrade", "19210001", "2"], &mut out);
         assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].max_hp, base_hp * 2);
         assert_eq!(state.sim.sieges[0].treasury, 7_500_000);
+        // Duplicate tier 2 upgrade rejected with 0 debit.
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "door_upgrade", "19210001", "2"], &mut out);
+        assert_eq!(state.sim.sieges[0].treasury, 7_500_000);
+        // Simulate server restart hydration: persisted upgrade restores upgraded max_hp.
+        {
+            let mut restarted_runtime = SiegeRuntimeState::default();
+            let mut grid = super::SpatialGrid2D::new(256.0).unwrap();
+            hydrate_castle_doors_for_castle(1.0, &mut restarted_runtime, &mut grid, 1);
+            apply_persisted_door_upgrades(&runtime.store, 1.0, &mut restarted_runtime);
+            let r_oid = restarted_runtime.door_by_catalog_id[&19_210_001];
+            assert_eq!(restarted_runtime.doors[&r_oid].max_hp, base_hp * 2);
+            assert_eq!(restarted_runtime.doors[&r_oid].hp, base_hp * 2);
+        }
 
         // Damage door halfway -> repair restores full HP & charges proportional cost (500,000).
         let upgraded_hp = state.npc_world.siege_runtime.doors[&door_oid].max_hp;
@@ -8084,6 +8207,32 @@ mod tests {
         assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 4079, door_oid).is_ok());
         assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 4230, door_oid).is_ok());
         assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 4079, chmb_oid).is_err());
+        // Unregistered caster cannot apply 4079 door damage.
+        assert!(apply_siege_skill_landing(&runtime.world_data, &runtime.store, &mut state, 3, 4079, door_oid, &mut out).is_err());
+        // Registered siege golem applies real door damage on 4079 landing.
+        let golem_oid = 995_001_u32;
+        state.npc_world.summons.insert(
+            golem_oid,
+            super::summon::SummonState::new_servitor(
+                outsider_id,
+                13,
+                super::summon::SummonControlMode::Idle,
+                false,
+                60_000,
+                60_000,
+                1000,
+                1000,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ),
+        );
+        assert!(register_siege_golem(&mut state, golem_oid, outsider_id, 13));
+        let hp_before_hammer = state.npc_world.siege_runtime.doors[&door_oid].hp;
         assert!(apply_siege_skill_landing(&runtime.world_data, &runtime.store, &mut state, 3, 4079, door_oid, &mut out).is_ok());
+        assert!(state.npc_world.siege_runtime.doors[&door_oid].hp < hp_before_hammer);
     }
 }

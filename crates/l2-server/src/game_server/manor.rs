@@ -167,7 +167,8 @@ pub(super) fn can_sow(
 }
 
 /// Pre-cast gate for Harvesting (skill 2098): checks dead, sown, not harvested,
-/// and owned by caster (or a member of the same party using loot mode type 2).
+/// and owned by caster (or a member of the same party using loot mode type 2:
+/// Random including Spoil).
 pub(super) fn validate_harvest_cast_target(
     state: &WorldState,
     player_id: u32,
@@ -186,7 +187,7 @@ pub(super) fn validate_harvest_cast_target(
     if sown.sower_char_id == caster_id {
         return true;
     }
-    // Party type-2 (by-turn / party-shared) permits party mates of the sower to harvest.
+    // Party loot mode 2 (Random incl. Spoil) permits party mates of the sower to harvest.
     state
         .sim
         .parties
@@ -2717,6 +2718,18 @@ pub(in crate::game_server) mod tests {
         assert!(render_configure_html(castle, &store, 72_299_000, "").contains("LOCKOUT"));
         let open_html = render_configure_html(castle, &store, 72_300_000, "");
         assert!(open_html.contains("OPEN"), "20:05 must render OPEN: {open_html}");
+        // Turnover boundary matches lockout end (20:05:00 UTC) with zero open gap.
+        assert_eq!(crate::persistence::MANOR_TURNOVER_BOUNDARY_MS, 72_300_000);
+        assert!(is_manor_lockout_window(72_299_999));
+        assert!(!is_manor_lockout_window(crate::persistence::MANOR_TURNOVER_BOUNDARY_MS));
+        assert_eq!(
+            crate::persistence::next_manor_turnover_ms(72_299_999),
+            72_300_000
+        );
+        assert_eq!(
+            crate::persistence::next_manor_turnover_ms(72_300_000),
+            72_300_000 + l2_siege_core::manor::MANOR_DAY_MS
+        );
 
         // Configure period=1 seed order and wire Goddard Manor Manager (8402).
         let npc_id = castle.manor_npc_ids[0];
@@ -2945,14 +2958,20 @@ pub(in crate::game_server) mod tests {
         assert!(validate_harvest_cast_target(&state, sower_id, mob_id));
         assert!(!validate_harvest_cast_target(&state, mate_id, mob_id));
         assert!(!validate_harvest_cast_target(&state, outsider_id, mob_id));
-        // Party with distribution=0 (Finders Keepers): mate denied.
+        // Party with distribution=0 (Finder's Keepers), 1 (Random), 3 (By Turn), 4 (By Turn incl. Spoil): mate denied.
         let pid = state.sim.parties.insert_test_party(
             i64::from(sower_id),
             0,
             &[(i64::from(sower_id), "HeadlessSower"), (i64::from(mate_id), "HeadlessMate")],
         );
-        assert!(!validate_harvest_cast_target(&state, mate_id, mob_id));
-        // Party with distribution=2 (By Turn): mate allowed, outsider still denied.
+        for mode in [0, 1, 3, 4] {
+            state.sim.parties.groups_mut_for_test(pid, mode, 0);
+            assert!(
+                !validate_harvest_cast_target(&state, mate_id, mob_id),
+                "party mode {mode} must not share harvest rights"
+            );
+        }
+        // Party with distribution=2 (Random incl. Spoil): mate allowed, outsider still denied.
         state.sim.parties.groups_mut_for_test(pid, 2, 0);
         assert!(validate_harvest_cast_target(&state, sower_id, mob_id));
         assert!(validate_harvest_cast_target(&state, mate_id, mob_id));

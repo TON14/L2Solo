@@ -379,7 +379,7 @@
           "gamechosis-c4-heroes-olympiad"
         ]
       },
-      "notes": "Period starts first day of month 00:00 UTC; nomination occurs at month boundary and starts the next season."
+      "notes": "Rolling 30-day Olympiad cycle bounds anchored to UTC midnight boundaries."
     },
     {
       "id": "olympiad-window-boundary",

@@ -886,14 +886,14 @@
         ],
         "amount": 2147483648,
         "quantity": 2147483648,
-        "price": 100,
+        "price": 1,
         "rewardType": 0,
-        "maxAdena": 2147483647,
+        "maxAdena": 2147483648,
         "treasury": 500
       },
       "expected": {
         "ok": false,
-        "cost": 214748364800,
+        "cost": 2147483648,
         "rewardType": null,
         "rewardCount": null,
         "treasuryDelta": 0,
@@ -908,7 +908,7 @@
           "c4-patch-notes-manor-system"
         ]
       },
-      "notes": "Amount over the 50,000 trade bound: rejected, treasury unchanged."
+      "notes": "Amount over i32::MAX (2,147,483,647) with cost <= maxAdena isolates MANOR_MAX_AMOUNT rejection; treasury unchanged."
     },
     {
       "id": "trade-price-over-1000000",
@@ -1207,7 +1207,7 @@
           "c4-patch-notes-manor-system"
         ]
       },
-      "notes": "Sell amount over the 50,000 trade bound: rejected, treasury unchanged."
+      "notes": "Sell amount over i32::MAX (2,147,483,647) rejected; treasury unchanged."
     },
     {
       "id": "trade-crop-over-stock",

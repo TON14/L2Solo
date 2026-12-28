@@ -1405,6 +1405,12 @@ impl WorldStore {
                 endTime INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (castleId, type)
             ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS castle_door_upgrades (
+                castleId INTEGER NOT NULL,
+                doorId INTEGER NOT NULL,
+                hpMult INTEGER NOT NULL,
+                PRIMARY KEY (castleId, doorId)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS olympiad_meta (
                 key TEXT PRIMARY KEY,
                 value INTEGER NOT NULL
@@ -4312,6 +4318,80 @@ impl WorldStore {
         Ok(new_treasury)
     }
 
+    /// Loads persisted castle door HP multipliers (`door_id -> hp_mult`) for `castle_id`.
+    pub fn fetch_castle_door_upgrades(
+        &self,
+        castle_id: i64,
+    ) -> io::Result<std::collections::HashMap<u32, i64>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT doorId, hpMult FROM castle_door_upgrades WHERE castleId = ?1",
+            )
+            .map_err(sql_err)?;
+        let mut out = std::collections::HashMap::new();
+        let rows = stmt
+            .query_map(params![castle_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map_err(sql_err)?;
+        for row in rows {
+            let (did, mult) = row.map_err(sql_err)?;
+            if let Ok(door_id) = u32::try_from(did) {
+                if mult >= 2 {
+                    out.insert(door_id, mult);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Atomically debits `cost` from `castle_id`'s treasury and persists upgraded door multipliers.
+    pub fn upgrade_castle_doors_atomic(
+        &mut self,
+        castle_id: i64,
+        cost: i64,
+        upgrades: &[(u32, i64)],
+    ) -> io::Result<i64> {
+        if cost <= 0 || upgrades.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "door upgrade requires positive cost and target doors",
+            ));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let (tax_percent, treasury) = tx_load_castle_tax_treasury(&tx, castle_id)?;
+        if cost > treasury {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "insufficient castle treasury",
+            ));
+        }
+        let new_treasury = treasury - cost;
+        tx_save_castle_finance(
+            &tx,
+            &CastleFinanceUpdate {
+                castle_id,
+                tax_percent,
+                treasury: new_treasury,
+            },
+        )?;
+        for &(door_id, hp_mult) in upgrades {
+            tx.execute(
+                "INSERT INTO castle_door_upgrades (castleId, doorId, hpMult) \
+                 VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(castleId, doorId) DO UPDATE SET hpMult = excluded.hpMult",
+                params![castle_id, i64::from(door_id), hp_mult],
+            )
+            .map_err(sql_err)?;
+        }
+        tx.commit().map_err(sql_err)?;
+        Ok(new_treasury)
+    }
+
     #[cfg(test)]
     pub(crate) fn insert_adena_stack_for_test(&mut self, character_id: i64, amount: i64) {
         self.conn
@@ -7116,9 +7196,10 @@ pub struct ManorTurnoverOutcome {
     pub next_turnover_ms: i64,
 }
 
-pub const MANOR_TURNOVER_BOUNDARY_MS: i64 = 72_360_000;
+pub const MANOR_TURNOVER_BOUNDARY_MS: i64 = 72_300_000;
 
-/// Next `20:06 UTC` manor turnover timestamp relative to `now_ms`.
+/// Next `20:05 UTC` manor turnover timestamp relative to `now_ms`, aligned with the
+/// end of the `[19:55:00, 20:05:00)` UTC maintenance lockout window.
 pub fn next_manor_turnover_ms(now_ms: i64) -> i64 {
     let day_ms = l2_siege_core::manor::MANOR_DAY_MS;
     let tod = now_ms.rem_euclid(day_ms);
