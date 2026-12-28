@@ -74,7 +74,7 @@
       "c4SpecModules": 61,
       "c4SpecProofModules": 61,
       "c4SpecAudits": 5452,
-      "ruleTheoremClaims": 5161,
+      "ruleTheoremClaims": 5166,
       "leanLayerGaps": 0,
       "leanLayerStatuses": {
         "none": 0,
@@ -82,7 +82,7 @@
         "unsupported": 0
       },
       "oracleVectorFiles": 103,
-      "oracleVectorCount": 7446
+      "oracleVectorCount": 7456
     },
     "bridgeCoverage": {
       "totalRules": 316,

@@ -8111,7 +8111,7 @@
         "D5"
       ],
       "provenScope": "full",
-      "description": "1 Hz sweep over live actors. A hostile attackable is eligible when not a town guard, alive, not already in combat and past its 10 s spawn grace. Range: siege guard uses effective physical attack range in 3-D; other NPCs use C4 aggro range from data/Npcs/aggro-ranges.json (fallback 500), 2-D squared distance and |dz| <= 400. Silent Move skips unless raid boss; a siege guard only sees silent actors within 250 units. Seven Signs festival runs only engage members and switch range to 1200 from swarmAt. Town guards are excluded from generic sweeps and use the red-name guard path; geodata LOS gates when loaded.",
+      "description": "1 Hz sweep over live actors. A hostile attackable is eligible when not a town guard, alive, not already in combat and past its 3..=7 s spawn grace. Range: siege guard uses effective physical attack range in 3-D; other NPCs use C4 aggro range from data/Npcs/aggro-ranges.json (fallback 500), 2-D squared distance and |dz| <= 400. Silent Move skips unless raid boss; a siege guard only sees silent actors within 250 units. Seven Signs festival runs only engage members and switch range to 1200 from swarmAt. Town guards are excluded from generic sweeps and use the red-name guard path; geodata LOS gates when loaded.",
       "leanSpec": {
         "crate": "formal/c4-spec",
         "module": "C4Spec/WorldRules.lean",
