@@ -39,6 +39,22 @@ pub fn apply_give_sp(current_sp: i64, power: f64) -> (i64, i64) {
     (gained, current_sp.saturating_add(gained))
 }
 
+/// Computes the C4 `i_hp_by_level_self` / `i_mp_by_level_self` self-restore
+/// amount scaled by the caster-minus-target level gap:
+/// `diff = max(0, caster_level - target_level)`,
+/// `pct = max(0, (10 - diff) * 10)`,
+/// `floor((power * pct) / 100)`.
+/// Returns `0.0` for non-finite or non-positive `power`.
+#[inline]
+pub fn restore_by_level_self(power: f64, caster_level: i32, target_level: i32) -> f64 {
+    if !power.is_finite() || power <= 0.0 {
+        return 0.0;
+    }
+    let diff = caster_level.saturating_sub(target_level).max(0);
+    let pct = (10i32.saturating_sub(diff)).saturating_mul(10).max(0);
+    ((power * f64::from(pct)) / 100.0).floor().max(0.0)
+}
+
 /// C4 `Attack.shouldConsumeSkillItems`: only `damage`, `effect`, `healPercent`,
 /// `siegeFlag`, and `resurrect` casts consume generic reagents at landing.
 #[inline]
@@ -543,6 +559,21 @@ pub fn select_tree_skill_level(levels: &[(i32, i32)], target_level: i32) -> Opti
 #[inline]
 pub fn should_upsert_skill_level(stored_level: i32, resolved_level: i32) -> bool {
     resolved_level > stored_level
+}
+
+/// C4 Charm of Luck (`2168`, `p_reduce_drop_penalty`) inclusive character-level
+/// brackets per skill level (No-Grade through S-Grade).
+#[inline]
+pub fn charm_of_luck_covers_level(skill_level: i32, char_level: i32) -> bool {
+    match skill_level {
+        1 => (1..=19).contains(&char_level),
+        2 => (20..=39).contains(&char_level),
+        3 => (40..=51).contains(&char_level),
+        4 => (52..=60).contains(&char_level),
+        5 => (61..=75).contains(&char_level),
+        6 => (76..=80).contains(&char_level),
+        _ => false,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1538,5 +1569,19 @@ mod tests {
         assert_eq!(c4_dispel_all_chance(99, 10), 100.0);
         assert_eq!(c4_dispel_all_chance(10, 70), 20.0);
         assert_eq!(c4_dispel_all_chance(50, 70), 35.0);
+    }
+
+    #[test]
+    fn restore_by_level_self_scales_by_caster_minus_target_level() {
+        assert_eq!(restore_by_level_self(260.0, 50, 50), 260.0);
+        assert_eq!(restore_by_level_self(260.0, 45, 50), 260.0);
+        assert_eq!(restore_by_level_self(260.0, 53, 50), 182.0);
+        assert_eq!(restore_by_level_self(260.0, 55, 50), 130.0);
+        assert_eq!(restore_by_level_self(260.0, 60, 50), 0.0);
+        assert_eq!(restore_by_level_self(260.0, 75, 50), 0.0);
+        assert_eq!(restore_by_level_self(15.0, 62, 60), 12.0);
+        assert_eq!(restore_by_level_self(0.0, 50, 50), 0.0);
+        assert_eq!(restore_by_level_self(-10.0, 50, 50), 0.0);
+        assert_eq!(restore_by_level_self(f64::NAN, 50, 50), 0.0);
     }
 }

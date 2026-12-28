@@ -87,10 +87,16 @@ pub(super) fn refresh_actor_equipment_and_stats(
     ) = {
         let session = state.sessions.get(&conn_id)?;
         let actor = session.actor.as_ref()?;
-        let expand_inv = session
-            .known_skills
-            .get(&EXPAND_INVENTORY_SKILL_ID)
-            .map_or(0, |&(lv, _)| lv);
+        let expand_inv = crate::warehouse_limits::effective_expand_inventory_level(
+            session
+                .known_skills
+                .get(&EXPAND_INVENTORY_SKILL_ID)
+                .map_or(0, |&(lv, _)| lv),
+            session
+                .known_skills
+                .get(&crate::warehouse_limits::EXTRA_INVENTORY_SKILL_ID)
+                .map_or(0, |&(lv, _)| lv),
+        );
         let mut mods = super::effects::compute_modifiers(&session.effects, now_ms);
         super::movement::apply_env_zone_mods(
             &mut mods,
@@ -370,10 +376,16 @@ pub(super) fn refresh_player_conditional_stats_after_hp_change(
         if max_hp <= 0.0 {
             return None;
         }
-        let expand_inv = session
-            .known_skills
-            .get(&EXPAND_INVENTORY_SKILL_ID)
-            .map_or(0, |&(lv, _)| lv);
+        let expand_inv = crate::warehouse_limits::effective_expand_inventory_level(
+            session
+                .known_skills
+                .get(&EXPAND_INVENTORY_SKILL_ID)
+                .map_or(0, |&(lv, _)| lv),
+            session
+                .known_skills
+                .get(&crate::warehouse_limits::EXTRA_INVENTORY_SKILL_ID)
+                .map_or(0, |&(lv, _)| lv),
+        );
         let mut mods = super::effects::compute_modifiers(&session.effects, now_ms);
         super::movement::apply_env_zone_mods(
             &mut mods,
@@ -708,7 +720,11 @@ impl GameRuntime {
             } else if let Some(item_skill) = i32::try_from(target.self_id)
                 .ok()
                 .and_then(l2_items_core::item_skills::resolve)
-                .filter(|d| d.handler.is_none() && d.teleport.is_none() && d.food_for.is_empty())
+                .filter(|d| {
+                    d.handler.is_none()
+                        && matches!(d.teleport, None | Some("skillCoords"))
+                        && d.food_for.is_empty()
+                })
             {
                 consumable_skill_use = Some((target.id, item_skill));
                 Vec::new()
@@ -1103,11 +1119,83 @@ impl GameRuntime {
                 | "manaHot"
                 | "effect"
                 | "cleanse"
+                | "giveSp"
+                | "cosmeticFaceLift"
+                | "cosmeticHairColor"
+                | "cosmeticHairStyle"
                 | "dummy"
         ) {
             queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
             return;
         }
+        // Charm of Luck (2168) enforces per-grade inclusive level brackets before consumption.
+        if skill_id == 2168 {
+            let char_level = state
+                .sessions
+                .get(&conn_id)
+                .and_then(|s| s.actor.as_ref().map(|a| a.level))
+                .unwrap_or(0);
+            if !l2_skills_core::lifecycle::charm_of_luck_covers_level(level_def.level, char_level) {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
+            }
+        }
+        // Validate cosmetic appearance value and gender restrictions before
+        // consuming the potion so invalid uses never destroy the item.
+        let cosmetic_update: Option<(Option<i32>, Option<i32>, Option<i32>)> =
+            match semantic.skill_type.as_str() {
+                "cosmeticFaceLift" | "cosmeticHairColor" | "cosmeticHairStyle" => {
+                    let Some(raw_val) = semantic
+                        .cosmetic_value
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                    else {
+                        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                        return;
+                    };
+                    let val = raw_val.round() as i32;
+                    let sex = self
+                        .store
+                        .lock()
+                        .ok()
+                        .and_then(|st| st.character_by_id(char_id).map(|ch| ch.sex));
+                    let Some(sex) = sex else {
+                        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                        return;
+                    };
+                    match semantic.skill_type.as_str() {
+                        "cosmeticFaceLift" if (0..=2).contains(&val) => {
+                            Some((Some(val), None, None))
+                        }
+                        "cosmeticHairColor" if (0..=3).contains(&val) => {
+                            Some((None, None, Some(val)))
+                        }
+                        "cosmeticHairStyle" => {
+                            let max_hair = if sex == 0 { 4 } else { 6 };
+                            if (0..=max_hair).contains(&val) {
+                                Some((None, Some(val), None))
+                            } else {
+                                queue_send(
+                                    &mut state.sessions,
+                                    conn_id,
+                                    &encode_action_failed(),
+                                    outbound,
+                                );
+                                return;
+                            }
+                        }
+                        _ => {
+                            queue_send(
+                                &mut state.sessions,
+                                conn_id,
+                                &encode_action_failed(),
+                                outbound,
+                            );
+                            return;
+                        }
+                    }
+                }
+                _ => None,
+            };
         let now_ms = state.wall_clock.now_ms();
         let blocked = state.sessions.get(&conn_id).is_some_and(|s| {
             let imp = super::effects::player_impairments(s, now_ms);
@@ -1159,7 +1247,82 @@ impl GameRuntime {
             }
             _ => None,
         };
-        if item_skill.consume {
+        // Persist SP scroll and cosmetic potion mutations BEFORE consuming the item
+        // so a DB error never destroys the consumable.
+        let mut pre_persisted_sp: Option<(i64, i64)> = None;
+        let mut pre_persisted_cosmetic = false;
+        let mut consumed_with_pre_persist = false;
+        if semantic.skill_type == "giveSp" {
+            let sp_power = semantic.power.unwrap_or(level_def.power);
+            let res = self.store.lock().map_err(|_| ()).and_then(|mut st| {
+                let (gained, after) =
+                    match st.consume_item_and_grant_sp(char_id, item_obj_id, item_skill.consume, sp_power) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            eprintln!(
+                                "l2-server: atomic giveSp failed for char {char_id}: {err}"
+                            );
+                            return Err(());
+                        }
+                    };
+                let updated_items = if item_skill.consume {
+                    st.character_by_id(char_id).map(|c| c.items)
+                } else {
+                    None
+                };
+                Ok((gained, after, updated_items))
+            });
+            let Ok((gained, after, updated_items)) = res else {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
+            };
+            if let Some(items) = updated_items {
+                let list_pkt = build_items_list_sorted_packet(false, &items);
+                queue_send(&mut state.sessions, conn_id, &list_pkt, outbound);
+            }
+            pre_persisted_sp = Some((gained, after));
+            consumed_with_pre_persist = true;
+        } else if matches!(
+            semantic.skill_type.as_str(),
+            "cosmeticFaceLift" | "cosmeticHairColor" | "cosmeticHairStyle"
+        ) {
+            let Some((face, hair, hair_color)) = cosmetic_update else {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
+            };
+            let res = self.store.lock().map_err(|_| ()).and_then(|mut st| {
+                if let Err(err) = st.consume_item_and_update_appearance(
+                    char_id,
+                    item_obj_id,
+                    item_skill.consume,
+                    face,
+                    hair,
+                    hair_color,
+                ) {
+                    eprintln!(
+                        "l2-server: atomic cosmetic update failed for char {char_id}: {err}"
+                    );
+                    return Err(());
+                }
+                let updated_items = if item_skill.consume {
+                    st.character_by_id(char_id).map(|c| c.items)
+                } else {
+                    None
+                };
+                Ok(updated_items)
+            });
+            let Ok(updated_items) = res else {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
+            };
+            if let Some(items) = updated_items {
+                let list_pkt = build_items_list_sorted_packet(false, &items);
+                queue_send(&mut state.sessions, conn_id, &list_pkt, outbound);
+            }
+            pre_persisted_cosmetic = true;
+            consumed_with_pre_persist = true;
+        }
+        if item_skill.consume && !consumed_with_pre_persist {
             let updated_items = self.store.lock().ok().and_then(|mut st| {
                 st.consume_item(char_id, item_obj_id, 1, true).ok()?;
                 st.character_by_id(char_id).map(|ch| ch.items)
@@ -1438,6 +1601,37 @@ impl GameRuntime {
                         conn_id,
                         now_ms,
                         recompute,
+                        outbound,
+                    );
+                }
+            }
+            "giveSp" => {
+                if let Some((gained, after)) = pre_persisted_sp {
+                    let text = format!("Your SP has increased by {gained}. (SP: {after})");
+                    let msg = encode_console_text(614, &[ConsoleParam::Text(&text)]);
+                    queue_send(&mut state.sessions, conn_id, &msg, outbound);
+                    refresh_actor_equipment_and_stats(
+                        &self.world_data,
+                        &self.store,
+                        state,
+                        conn_id,
+                        true,
+                        false,
+                        false,
+                        outbound,
+                    );
+                }
+            }
+            "cosmeticFaceLift" | "cosmeticHairColor" | "cosmeticHairStyle" => {
+                if pre_persisted_cosmetic {
+                    refresh_actor_equipment_and_stats(
+                        &self.world_data,
+                        &self.store,
+                        state,
+                        conn_id,
+                        true,
+                        true,
+                        false,
                         outbound,
                     );
                 }
@@ -3831,5 +4025,332 @@ mod tests {
             Some(1),
             "indoor ceiling within 300u must reject firecracker 6407 (2025) without consuming it"
         );
+    }
+
+    #[test]
+    fn cosmetic_potions_and_sp_scroll_update_persisted_character_state() {
+        let decode_user_info_appearance = |pkt: &[u8]| -> (i32, i32, i32) {
+            let mut r = l2_c4_protocol::wire::PacketReader::new(&pkt[2..]);
+            for _ in 0..5 {
+                let _ = r.read_d().unwrap();
+            }
+            let _name = r.read_s().unwrap();
+            // race..max_load + 0x28 + paperdoll(16) + paperdoll_oid(16) + p_atk..karma(12) + speeds(8) = 71 ints
+            for _ in 0..71 {
+                let _ = r.read_d().unwrap();
+            }
+            // move_mult, atk_spd_mult, radius, size
+            for _ in 0..4 {
+                let _ = r.read_f().unwrap();
+            }
+            let hair = r.read_d().unwrap();
+            let hair_color = r.read_d().unwrap();
+            let face = r.read_d().unwrap();
+            (face, hair, hair_color)
+        };
+        let (_dir, store, rt, mut state, char_id) =
+            real_data_actor("cosmetic-sp", Vec::new(), Vec::new(), 500.0);
+        // Set initial appearance (male sex=0, face=2, hair=1, hair_color=2).
+        store
+            .lock()
+            .unwrap()
+            .update_character_appearance(char_id, Some(2), Some(1), Some(2))
+            .unwrap();
+        let add_item = |target_char: i64, self_id: u32| -> i64 {
+            store
+                .lock()
+                .unwrap()
+                .add_item(
+                    target_char,
+                    AddItemSpec {
+                        self_id,
+                        name: format!("Item {self_id}"),
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    },
+                )
+                .unwrap()
+                .into_iter()
+                .find(|it| it.self_id == self_id)
+                .unwrap()
+                .id
+        };
+        let face_item = add_item(char_id, 5235);
+        let color_item = add_item(char_id, 5238);
+        let hair_ok_item = add_item(char_id, 5242);
+        let hair_female_item = add_item(char_id, 5247);
+        let sp_item = add_item(char_id, 5593);
+
+        let mut out = Vec::new();
+        // Negative control via real on_use_item: female-only hair style 5 (item 5247) rejected on male char.
+        rt.on_use_item(&mut state, 1, hair_female_item as i32, &mut out);
+        assert_eq!(store.lock().unwrap().character_by_id(char_id).unwrap().hair, 1);
+        assert!(store
+            .lock()
+            .unwrap()
+            .character_by_id(char_id)
+            .unwrap()
+            .items
+            .iter()
+            .any(|it| it.id == hair_female_item && it.amount == 1));
+
+        // Positive controls via real on_use_item: face=0, hair_color=0, hair=0 persist and appear in UserInfo.
+        for obj_id in [face_item, color_item, hair_ok_item] {
+            out.clear();
+            rt.on_use_item(&mut state, 1, obj_id as i32, &mut out);
+        }
+        let after = store.lock().unwrap().character_by_id(char_id).unwrap();
+        assert_eq!((after.face, after.hair, after.hair_color), (0, 0, 0));
+        let ui_pkt = out
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                OutboundCmd::Send(1, b) if b.len() > 2 && b[2] == 0x04 => Some(b),
+                _ => None,
+            })
+            .expect("UserInfo emitted after cosmetic use");
+        assert_eq!(decode_user_info_appearance(ui_pkt), (0, 0, 0));
+
+        // Female positive controls: hair styles 5 (5247) and 6 (5248) succeed for sex == 1.
+        let female_id = {
+            let mut st = store.lock().unwrap();
+            let spawn = rt.world_data.default_spawn_for_class(0);
+            st.create_character(NewCharacterSpec {
+                username: "headless_1".to_string(),
+                name: "FemaleHair".to_string(),
+                class_id: 0,
+                race: 0,
+                sex: 1,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 60,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 400.0,
+                max_mp: 400.0,
+                cp: 50.0,
+                max_cp: 50.0,
+                loc_x: spawn.loc_x,
+                loc_y: spawn.loc_y,
+                loc_z: spawn.loc_z,
+                starter_items: Vec::new(),
+                starter_skills: Vec::new(),
+                starter_shortcuts: Vec::new(),
+            })
+            .unwrap()
+            .id
+        };
+        let f_ch = store.lock().unwrap().character_by_id(female_id).unwrap();
+        let mut fs = ConnSession::new([0u8; 8]);
+        fs.phase = ConnPhase::InWorld;
+        fs.username = Some(f_ch.username.clone());
+        fs.selected_char_id = Some(f_ch.id);
+        let (_, f_view, f_mhp, f_mmp, f_mcp) = build_user_info_and_view_with_effects(
+            &f_ch,
+            &rt.world_data,
+            0,
+            true,
+            0,
+            false,
+            &l2_hot_combat_core::EffectStatModifiers::default(),
+            0,
+            false,
+        );
+        fs.actor = Some(f_view);
+        state.sessions.insert(2, fs);
+        state.char_to_conn.insert(female_id, 2);
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: female_id as u32,
+            flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+            hp: f_mhp as f32,
+            max_hp: f_mhp as f32,
+            mp: f_mmp as f32,
+            max_mp: f_mmp as f32,
+            cp: f_mcp as f32,
+            max_cp: f_mcp as f32,
+            hp_regen: 2.0,
+            mp_regen: 1.0,
+            cp_regen: 1.0,
+            x: f_ch.loc_x as f32,
+            y: f_ch.loc_y as f32,
+            z: f_ch.loc_z as f32,
+            move_speed: 115.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        let f_hair5 = add_item(female_id, 5247);
+        let f_hair6 = add_item(female_id, 5248);
+        for (obj_id, want_hair) in [(f_hair5, 5), (f_hair6, 6)] {
+            out.clear();
+            rt.on_use_item(&mut state, 2, obj_id as i32, &mut out);
+            assert_eq!(store.lock().unwrap().character_by_id(female_id).unwrap().hair, want_hair);
+            let f_ui = out
+                .iter()
+                .rev()
+                .find_map(|c| match c {
+                    OutboundCmd::Send(2, b) if b.len() > 2 && b[2] == 0x04 => Some(b),
+                    _ => None,
+                })
+                .expect("female UserInfo emitted");
+            assert_eq!(decode_user_info_appearance(f_ui).1, want_hair);
+        }
+
+        // SP scroll (5593 -> 2167 power 500) via real on_use_item grants +500 SP and consumes item.
+        let sp_before = after.sp;
+        out.clear();
+        rt.on_use_item(&mut state, 1, sp_item as i32, &mut out);
+        let after_sp = store.lock().unwrap().character_by_id(char_id).unwrap();
+        assert_eq!(after_sp.sp, sp_before + 500);
+        assert!(after_sp.items.iter().all(|it| it.id != sp_item || it.amount == 0));
+
+        // Direct atomic transaction rollback controls: missing item_id rolls back cleanly.
+        let sp_before_fail = after_sp.sp;
+        let sp_fail_res = store
+            .lock()
+            .unwrap()
+            .consume_item_and_grant_sp(char_id, 999_999_999, true, 500.0);
+        assert!(sp_fail_res.is_err(), "missing SP scroll must fail atomically");
+        assert_eq!(
+            store.lock().unwrap().character_by_id(char_id).unwrap().sp,
+            sp_before_fail,
+            "failed SP scroll tx must roll back SP"
+        );
+        let app_before_fail = {
+            let c = store.lock().unwrap().character_by_id(char_id).unwrap();
+            (c.face, c.hair, c.hair_color)
+        };
+        let app_fail_res = store
+            .lock()
+            .unwrap()
+            .consume_item_and_update_appearance(char_id, 999_999_999, true, Some(2), Some(3), Some(1));
+        assert!(app_fail_res.is_err(), "missing cosmetic potion must fail atomically");
+        let app_after_fail = {
+            let c = store.lock().unwrap().character_by_id(char_id).unwrap();
+            (c.face, c.hair, c.hair_color)
+        };
+        assert_eq!(app_after_fail, app_before_fail, "failed cosmetic tx must roll back appearance");
+
+        // Negative control: Charm of Luck No-Grade (5703 -> 2168:1, lv 1..=19) rejected on lv 60 player.
+        let charm_ng = add_item(char_id, 5703);
+        out.clear();
+        rt.on_use_item(&mut state, 1, charm_ng as i32, &mut out);
+        assert!(store
+            .lock()
+            .unwrap()
+            .character_by_id(char_id)
+            .unwrap()
+            .items
+            .iter()
+            .any(|it| it.id == charm_ng && it.amount == 1));
+    }
+
+    #[test]
+    fn scroll_teleport_via_on_use_item_moves_player_to_exact_coords() {
+        let (_dir, store, rt, mut state, char_id) =
+            real_data_actor("scroll-tp", Vec::new(), Vec::new(), 500.0);
+        let scroll_giran = store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 7126, // Scroll of Escape: Giran (2213:10)
+                    name: "Scroll of Escape: Giran".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|it| it.self_id == 7126)
+            .unwrap()
+            .id;
+
+        // Negative control: seated player cannot use Escape Scroll and keeps the item.
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().seated = true;
+        let mut out = Vec::new();
+        rt.on_use_item(&mut state, 1, scroll_giran as i32, &mut out);
+        assert!(state.sessions[&1].combat.active_cast.is_none());
+        assert!(store
+            .lock()
+            .unwrap()
+            .character_by_id(char_id)
+            .unwrap()
+            .items
+            .iter()
+            .any(|it| it.id == scroll_giran && it.amount == 1));
+
+        // Positive control: standing player casts 2213:10 via UseItem -> lands at Giran coords.
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().seated = false;
+        out.clear();
+        rt.on_use_item(&mut state, 1, scroll_giran as i32, &mut out);
+        let land_at = state.sessions[&1]
+            .combat
+            .active_cast
+            .as_ref()
+            .expect("UseItem must start recall cast for skillCoords scroll 7126")
+            .land_at_ms;
+        super::super::combat::tick_combat(&rt.world_data, &rt.store, &mut state, land_at, &mut out);
+        let snap = state.hot_world.get_entity(char_id as u32).unwrap();
+        assert_eq!(
+            (snap.x.round() as i32, snap.y.round() as i32, snap.z.round() as i32),
+            (83_378, 147_999, -3_400)
+        );
+        assert!(store
+            .lock()
+            .unwrap()
+            .character_by_id(char_id)
+            .unwrap()
+            .items
+            .iter()
+            .all(|it| it.id != scroll_giran || it.amount == 0));
+    }
+
+    #[test]
+    fn enter_world_applies_extra_inventory_332_without_1372() {
+        let (_dir, store, rt, mut state, char_id) = real_data_actor(
+            "enter-332",
+            Vec::new(),
+            vec![NewSkillSpec {
+                self_id: crate::warehouse_limits::EXTRA_INVENTORY_SKILL_ID as u32,
+                name: "Extra Inventory".to_string(),
+                level: 1,
+                passive: true,
+            }],
+            500.0,
+        );
+        // Reset session to pre-EnterWorld state and invoke real on_enter_world.
+        let ch = store.lock().unwrap().character_by_id(char_id).unwrap();
+        let mut s = ConnSession::new([0u8; 8]);
+        s.phase = ConnPhase::Lobby;
+        s.username = Some(ch.username.clone());
+        s.selected_char_id = Some(ch.id);
+        state.sessions.insert(1, s);
+        let mut out = Vec::new();
+        rt.on_enter_world(&mut state, 1, &mut out);
+        assert_eq!(
+            state.sessions[&1].actor.as_ref().unwrap().expand_inventory_level,
+            1
+        );
+        let storage_pkt = out
+            .iter()
+            .find_map(|c| match c {
+                OutboundCmd::Send(1, b)
+                    if b.len() >= 9 && b[2] == 0xfe && b[3] == 0x2e && b[4] == 0x00 =>
+                {
+                    Some(b)
+                }
+                _ => None,
+            })
+            .expect("ExStorageMaxCount packet");
+        let mut r = l2_c4_protocol::wire::PacketReader::new_from_offset(&storage_pkt[5..], 0);
+        let inv_limit = r.read_d().unwrap();
+        assert_eq!(inv_limit, 86);
     }
 }

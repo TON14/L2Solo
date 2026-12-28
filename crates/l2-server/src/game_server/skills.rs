@@ -1701,6 +1701,32 @@ pub(super) fn handle_skill_use_request(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     }
+    // C4 instant recipe-book skills (`1321` Dwarven Craft, `1322` Common Craft) are
+    // allowed while seated, but blocked while impaired (stun/sleep), casting, or in a private store.
+    if matches!(skill_id, 1321 | 1322) {
+        let blocked = state.sessions.get(&conn_id).is_none_or(|s| {
+            let imp = super::effects::player_impairments(s, now_ms);
+            !l2_hot_combat_core::can_use_basic_action(&imp)
+                || s.combat.active_cast.is_some()
+                || s.actor.as_ref().is_none_or(|a| a.private_store_type != 0)
+                || !s.known_skills.contains_key(&skill_id)
+        });
+        if blocked {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        let _ = if skill_id == 1321 {
+            super::craft::open_dwarf_recipe_book_from_skill(
+                world_data, state, conn_id, outbound,
+            )
+        } else {
+            super::craft::open_common_recipe_book_from_skill(
+                world_data, state, conn_id, outbound,
+            )
+        };
+        return;
+    }
     // Seated actors cannot cast non-seated skills (Relax 226 / Fake Death 60 stay allowed).
     let is_seated = state
         .sessions
@@ -2764,8 +2790,15 @@ pub(super) fn tick_player_skill_cast(
                     outbound,
                 );
             } else if cast.is_sweep {
-                super::spoil_sweep::land_sweep(
-                    world_data, store, state, conn_id, player_id, cast.target_id, outbound,
+                super::spoil_sweep::land_sweep_with_level(
+                    world_data,
+                    store,
+                    state,
+                    conn_id,
+                    player_id,
+                    cast.target_id,
+                    cast.skill_level,
+                    outbound,
                 );
             } else if cast.is_sow {
                 super::manor::land_sow(
@@ -4053,12 +4086,26 @@ fn apply_skill_drain(
     let Some(psnap) = state.hot_world.get_entity(player_id) else {
         return;
     };
-    let heal = calc_drain_heal(
-        f64::from(hp_lost),
-        target_hp_before,
-        cast.absorb_part,
-        cast.absorb_abs,
-    );
+    let target_npc_level = state
+        .npc_world
+        .npcs
+        .get(&cast.target_id)
+        .map(|n| n.template.level)
+        .unwrap_or(attacker_level);
+    let heal = if cast.is_corpse_target && cast.absorb_abs > 0.0 && cast.absorb_part == 0.0 {
+        l2_skills_core::lifecycle::restore_by_level_self(
+            cast.absorb_abs,
+            attacker_level,
+            target_npc_level,
+        )
+    } else {
+        calc_drain_heal(
+            f64::from(hp_lost),
+            target_hp_before,
+            cast.absorb_part,
+            cast.absorb_abs,
+        )
+    };
     let caster_imp = state
         .sessions
         .get(&conn_id)
@@ -6602,7 +6649,22 @@ fn apply_skill_recall(
             continue;
         }
         let dest = match outcome.destination {
-            Some("town") => respawn_coords(x, y, Some(z)),
+            Some("town") => {
+                if let Some((loc_x, loc_y, loc_z)) =
+                    l2_items_core::item_skills::scroll_teleport_coords(
+                        cast.skill_id as i32,
+                        cast.skill_level,
+                    )
+                {
+                    RestartDestination {
+                        loc_x,
+                        loc_y,
+                        loc_z,
+                    }
+                } else {
+                    respawn_coords(x, y, Some(z))
+                }
+            }
             Some("clan_hall") => clan_hall_coords
                 .map(|(loc_x, loc_y, loc_z)| RestartDestination {
                     loc_x,
@@ -12857,5 +12919,124 @@ mod tests {
         assert!(apply_skill_damage(&wd, &store, &mut state, 1, player_id, &cast, now, &mut reflected, &mut out));
         let dmg_10 = 50_000.0 - state.hot_world.get_entity(mob_id).unwrap().hp;
         assert!(dmg_10 > dmg_40 * 1.4, "Fatal Counter at 10% HP ({dmg_10}) must exceed 1.4x 40% HP damage ({dmg_40})");
+    }
+
+    #[test]
+    fn corpse_drain_scales_by_level_and_recipe_skills_and_scroll_teleport_work() {
+        let (mut world_data, store, mut state, player_id, mob_id) = mystic_test_world(1000.0, 50);
+        let now_ms = state.wall_clock.now_ms() + 100;
+        // 1. i_hp_by_level_self: caster lv55 vs corpse lv50 -> 50% of 260 = 130 HP.
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().level = 55;
+        state.npc_world.npcs.get_mut(&mob_id).unwrap().dead = true;
+        state.npc_world.npcs.get_mut(&mob_id).unwrap().template = Arc::new(NpcTemplate {
+            level: 50,
+            ..(*state.npc_world.npcs[&mob_id].template).clone()
+        });
+        let _ = state.hot_world.set_vitals(mob_id, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0);
+        let _ = state.hot_world.set_vitals(player_id, 200.0, 1000.0, 500.0, 500.0, 0.0, 0.0);
+        let mut drain = drain_cast(mob_id, 0.0);
+        drain.skill_id = 1151;
+        drain.is_corpse_target = true;
+        drain.absorb_abs = 260.0;
+        drain.absorb_part = 0.0;
+        let mut out = Vec::new();
+        apply_skill_drain(&world_data, &store, &mut state, 1, player_id, &drain, now_ms, &mut false, &mut out);
+        assert_eq!(state.hot_world.get_entity(player_id).unwrap().hp, 330.0);
+
+        // 2. i_open_dwarf_recipebook (1321) and i_open_common_recipebook (1322).
+        for (sid, name) in [(1321, "Dwarven Craft"), (1322, "Common Craft"), (172, "Create Item"), (1320, "Create Common Item")] {
+            world_data.add_test_skill(SkillDef {
+                self_id: sid, name: name.to_string(), passive: matches!(sid, 172 | 1320), spell: false,
+                distance: -1, hit_time: 0, reuse: 0, buff: 0, summon_total_life_time: 0,
+                summon_time_lost_idle: 0, summon_time_lost_active: 0, summon_item_id_ot: 0,
+                summon_item_consume_steps: 0, summon_is_cubic: false, summon_activation_time_s: 0,
+                summon_activation_chance: 0, summon_save_cubic_on_exit: false, levels: vec![1],
+                level_defs: vec![SkillLevelDef {
+                    level: 1, power: 0.0, mp: 0.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0,
+                    magic_level: None, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None,
+                }],
+            });
+        }
+        state.sessions.get_mut(&1).unwrap().known_skills.insert(1321, (1, false));
+        state.sessions.get_mut(&1).unwrap().known_skills.insert(172, (1, true));
+        state.sessions.get_mut(&1).unwrap().known_skills.insert(1322, (1, false));
+        state.sessions.get_mut(&1).unwrap().known_skills.insert(1320, (1, true));
+        // 2. i_open_dwarf_recipebook (1321) and i_open_common_recipebook (1322) work while seated.
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().seated = true;
+        let decode_recipe_book = |cmds: &[OutboundCmd]| -> Option<(i32, i32, Vec<i32>)> {
+            let pkt = cmds.iter().find_map(|c| match c {
+                OutboundCmd::Send(1, b) if b.len() >= 15 && b[2] == 0xd6 => Some(b),
+                _ => None,
+            })?;
+            let mut r = l2_c4_protocol::wire::PacketReader::new(&pkt[2..]);
+            let dwarven_flag = r.read_d().unwrap();
+            let max_mp = r.read_d().unwrap();
+            let count = r.read_d().unwrap();
+            let mut ids = Vec::new();
+            for _ in 0..count {
+                ids.push(r.read_d().unwrap());
+                let _ = r.read_d().unwrap();
+            }
+            Some((dwarven_flag, max_mp, ids))
+        };
+        let mut out_dwarf = Vec::new();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1321, false, &mut out_dwarf);
+        let (dwarf_flag, dwarf_max_mp, _) =
+            decode_recipe_book(&out_dwarf).expect("seated skill 1321 must emit RecipeBookItemList (0xd6)");
+        assert_eq!(dwarf_flag, 0);
+        assert!(dwarf_max_mp > 0);
+        let mut out_common = Vec::new();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1322, false, &mut out_common);
+        let (common_flag, common_max_mp, _) =
+            decode_recipe_book(&out_common).expect("seated skill 1322 must emit RecipeBookItemList (0xd6)");
+        assert_eq!(common_flag, 1);
+        assert!(common_max_mp > 0);
+
+        // Negative controls: blocked while private store is open or while stunned.
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().private_store_type = 1;
+        let mut out_store = Vec::new();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1321, false, &mut out_store);
+        assert!(decode_recipe_book(&out_store).is_none());
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().private_store_type = 0;
+        state.sessions.get_mut(&1).unwrap().effects.push(super::super::effects::ActiveEffect {
+            id: 100,
+            level: 1,
+            key: "stun".to_string(),
+            name: "Stun".to_string(),
+            category: "stun".to_string(),
+            stack_family: None,
+            stack_order: 1.0,
+            kind: l2_hot_combat_core::effects::EffectKind::Debuff,
+            toggle: false,
+            dispellable: true,
+            stats: Vec::new(),
+            conditional_stats: Vec::new(),
+            bool_stats: vec![("stunned".to_string(), true)],
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: mob_id,
+            expires_at_ms: Some(now_ms + 5000),
+            sequence: 1,
+        });
+        let mut out_stun = Vec::new();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1322, false, &mut out_stun);
+        assert!(decode_recipe_book(&out_stun).is_none());
+        state.sessions.get_mut(&1).unwrap().effects.clear();
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().seated = false;
+
+        // 3. i_teleport (2213:10 -> Giran exact coords 83378, 147999, -3400).
+        let mut tp_cast = base_test_cast(player_id, CastLandingKind::Recall, 0.0);
+        tp_cast.skill_id = 2213;
+        tp_cast.skill_level = 10;
+        tp_cast.recall_where = RecallWhere::Town;
+        let mut out_tp = Vec::new();
+        apply_skill_recall(&world_data, &store, &mut state, 1, player_id, &tp_cast, &mut out_tp);
+        let snap_after = state.hot_world.get_entity(player_id).unwrap();
+        assert_eq!(
+            (snap_after.x.round() as i32, snap_after.y.round() as i32, snap_after.z.round() as i32),
+            (83_378, 147_999, -3_400)
+        );
     }
 }

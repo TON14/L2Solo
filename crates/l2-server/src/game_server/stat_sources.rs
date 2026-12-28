@@ -279,7 +279,11 @@ fn apply_weight_penalty(
     // l2-c4-conformance (`C4Spec.Stats.weightGrade`, 333/500 = 66.6%):
     // grades 1-3 use 50% regen, grade 4 uses 10%; grades 2-3 use 50% speed, grade 4 uses 0%.
     let (grade, run_spd_pct, regen_pct, _, _) =
-        l2_c4_rules_core::canonical_weight_penalty_effects(load, max_load);
+        l2_c4_rules_core::canonical_weight_penalty_effects_with_bonus(
+            load,
+            max_load,
+            mods.weight_penalty_bonus,
+        );
     if grade == 0 {
         return 0;
     }
@@ -1576,7 +1580,7 @@ mod source_tests {
 
     #[test]
     fn armor_set_conditional_bow_bonus_uses_weapon_kind() {
-        // Majestic Light Set (3539): maxMpAdd 240, maxLoad 5759, DEX +1, CON -1;
+        // Majestic Light Set (3539): maxMpAdd 240, weightPenaltyBonus 5759, DEX +1, CON -1;
         // the pAtkMul 1.08 block requires a Bow/Crossbow.
         let pieces = vec![
             gear(1, 2395, 15, 0),
@@ -1593,7 +1597,8 @@ mod source_tests {
         let bow = add(&character(bow_items, vec![])).mods;
         let sword = add(&character(sword_items, vec![])).mods;
         close(bow.max_mp_add, 240.0);
-        close(bow.max_load_add, 5759.0);
+        close(bow.max_load_add, 0.0);
+        close(bow.weight_penalty_bonus, 5759.0);
         close(bow.dex_add, 1.0);
         close(bow.con_add, -1.0);
         close(bow.p_atk_mul, 1.08);
@@ -1988,6 +1993,69 @@ mod source_tests {
         assert!(!weight_penalty_blocks_move(3));
         assert!(weight_penalty_blocks_move(4));
         assert!(!weight_penalty_blocks_combat(0));
+
+        // Decrease Weight (1257, p_weight_penalty;3000) shifts penalty cutoffs by +3000
+        // without changing UserInfo max_load.
+        let mut dw_mods = EffectStatModifiers::default();
+        dw_mods.apply_stat("weightPenaltyBonus", 3000.0);
+        let base_load = real_world().max_load_for_con(43);
+        let (grade_under, _, _, _, _) = l2_c4_rules_core::canonical_weight_penalty_effects_with_bonus(
+            base_load * 0.5 + 2999.0,
+            base_load,
+            dw_mods.weight_penalty_bonus,
+        );
+        let (grade_at, _, _, _, _) = l2_c4_rules_core::canonical_weight_penalty_effects_with_bonus(
+            base_load * 0.5 + 3000.0,
+            base_load,
+            dw_mods.weight_penalty_bonus,
+        );
+        assert_eq!(grade_under, 0);
+        assert_eq!(grade_at, 1);
+        assert_eq!(dw_mods.max_load_add, 0.0);
+        let wd = real_world();
+        let base_load = wd.max_load_for_con(43);
+        let arrow_w = total_item_load(
+            wd,
+            &character(
+                vec![crate::persistence::ItemRecord {
+                    id: 1,
+                    self_id: 17,
+                    name: "Wooden Arrow".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    equipped: false,
+                    class1: 0,
+                    class2: 0,
+                }],
+                vec![],
+            ),
+        )
+        .max(1.0);
+        let ch_at = |target_load: f64| -> CharacterRecord {
+            character(
+                vec![crate::persistence::ItemRecord {
+                    id: 1,
+                    self_id: 17,
+                    name: "Wooden Arrow".to_string(),
+                    amount: (target_load / arrow_w).round() as i64,
+                    enchant: 0,
+                    slot: 0,
+                    equipped: false,
+                    class1: 0,
+                    class2: 0,
+                }],
+                vec![],
+            )
+        };
+        let mut no_buff = EffectStatModifiers::default();
+        let mut with_buff = dw_mods.clone();
+        let ch_under = ch_at(base_load * 0.5 + 2996.0);
+        assert_eq!(apply_weight_penalty(&mut no_buff, wd, &ch_under), 1);
+        assert_eq!(apply_weight_penalty(&mut with_buff, wd, &ch_under), 0);
+        assert_eq!(with_buff.max_load_add, 0.0);
+        let ch_over = ch_at(base_load * 0.5 + 3004.0);
+        assert_eq!(apply_weight_penalty(&mut with_buff, wd, &ch_over), 1);
         assert!(!weight_penalty_blocks_move(0));
     }
 

@@ -994,10 +994,16 @@ pub(super) fn build_actor_user_info_with_effects(
 ) -> Option<(Vec<u8>, PlayerActorView, f64, f64, f64)> {
     let session = state.sessions.get(&conn_id)?;
     let actor = session.actor.as_ref()?;
-    let expand_inv_level = session
-        .known_skills
-        .get(&EXPAND_INVENTORY_SKILL_ID)
-        .map_or(0, |&(lv, _)| lv);
+    let expand_inv_level = crate::warehouse_limits::effective_expand_inventory_level(
+        session
+            .known_skills
+            .get(&EXPAND_INVENTORY_SKILL_ID)
+            .map_or(0, |&(lv, _)| lv),
+        session
+            .known_skills
+            .get(&crate::warehouse_limits::EXTRA_INVENTORY_SKILL_ID)
+            .map_or(0, |&(lv, _)| lv),
+    );
     let mut mods = super::effects::compute_modifiers(&session.effects, now_ms);
     super::movement::apply_env_zone_mods(
         &mut mods,

@@ -2974,6 +2974,38 @@ impl WorldStore {
         Ok(())
     }
 
+    /// Updates a character's persisted cosmetic appearance fields (`face`,
+    /// `hair`, `hairColor`) used by `i_change_face`, `i_change_hair_style`, and
+    /// `i_change_hair_color`.
+    pub fn update_character_appearance(
+        &mut self,
+        character_id: i64,
+        face: Option<i32>,
+        hair: Option<i32>,
+        hair_color: Option<i32>,
+    ) -> io::Result<()> {
+        let ch = self.character_by_id(character_id).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "character not found")
+        })?;
+        let next_face = face.unwrap_or(ch.face);
+        let next_hair = hair.unwrap_or(ch.hair);
+        let next_hair_color = hair_color.unwrap_or(ch.hair_color);
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE characters SET face = ?1, hair = ?2, hairColor = ?3 WHERE id = ?4",
+                params![next_face, next_hair, next_hair_color, character_id],
+            )
+            .map_err(sql_err)?;
+        if updated == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "character not found",
+            ));
+        }
+        Ok(())
+    }
+
     /// Reads one `clan_crests` row by id (server-side crest id stored in `clans.crestId`).
     pub fn fetch_clan_crest(&self, crest_id: i32) -> Option<ClanCrestRecord> {
         self.conn
@@ -9147,6 +9179,124 @@ impl WorldStore {
         let freed = tx_consume_item_across_stacks(&tx, character_id, self_id, amount)?;
         tx.commit().map_err(sql_err)?;
         Ok(freed)
+    }
+
+    /// Atomically consumes one item (when `consume` is true) and grants SP
+    /// inside a single `IMMEDIATE` SQLite transaction so a failure rolls back
+    /// both mutations cleanly.
+    #[must_use = "check the returned mutation result; discarding it risks silent C4 economy dupes"]
+    pub fn consume_item_and_grant_sp(
+        &mut self,
+        character_id: i64,
+        item_id: i64,
+        consume: bool,
+        sp_power: f64,
+    ) -> io::Result<(i64, i64)> {
+        let world_data = self.world_data.clone();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
+        let current_sp: i64 = tx
+            .query_row(
+                "SELECT sp FROM characters WHERE id = ?1",
+                params![character_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    io::Error::new(io::ErrorKind::NotFound, "character not found")
+                }
+                other => sql_err(other),
+            })?;
+        if consume {
+            tx_consume_item(
+                &tx,
+                world_data.as_deref(),
+                character_id,
+                item_id,
+                1,
+                true,
+            )?;
+        }
+        let (gained, after) = l2_skills_core::lifecycle::apply_give_sp(current_sp, sp_power);
+        let updated = tx
+            .execute(
+                "UPDATE characters SET sp = ?1 WHERE id = ?2",
+                params![after, character_id],
+            )
+            .map_err(sql_err)?;
+        if updated == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "character not found",
+            ));
+        }
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&character_id);
+        Ok((gained, after))
+    }
+
+    /// Atomically consumes one cosmetic potion (when `consume` is true) and
+    /// updates `face`/`hair`/`hairColor` inside a single `IMMEDIATE` SQLite
+    /// transaction so a failure rolls back both mutations cleanly.
+    #[must_use = "check the returned mutation result; discarding it risks silent C4 economy dupes"]
+    pub fn consume_item_and_update_appearance(
+        &mut self,
+        character_id: i64,
+        item_id: i64,
+        consume: bool,
+        face: Option<i32>,
+        hair: Option<i32>,
+        hair_color: Option<i32>,
+    ) -> io::Result<()> {
+        let world_data = self.world_data.clone();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
+        let (cur_face, cur_hair, cur_hair_color): (i32, i32, i32) = tx
+            .query_row(
+                "SELECT face, hair, hairColor FROM characters WHERE id = ?1",
+                params![character_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    io::Error::new(io::ErrorKind::NotFound, "character not found")
+                }
+                other => sql_err(other),
+            })?;
+        if consume {
+            tx_consume_item(
+                &tx,
+                world_data.as_deref(),
+                character_id,
+                item_id,
+                1,
+                true,
+            )?;
+        }
+        let next_face = face.unwrap_or(cur_face);
+        let next_hair = hair.unwrap_or(cur_hair);
+        let next_hair_color = hair_color.unwrap_or(cur_hair_color);
+        let updated = tx
+            .execute(
+                "UPDATE characters SET face = ?1, hair = ?2, hairColor = ?3 WHERE id = ?4",
+                params![next_face, next_hair, next_hair_color, character_id],
+            )
+            .map_err(sql_err)?;
+        if updated == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "character not found",
+            ));
+        }
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&character_id);
+        Ok(())
     }
 
     #[must_use = "check the returned debit/mutation result; discarding it risks silent C4 economy dupes"]
@@ -26173,6 +26323,117 @@ mod native_persistence_tests {
         assert_eq!(ch_d.mp, 520.0);
         assert_eq!(ch_d.max_mp, 520.0);
         assert!(!ch_d.items.iter().any(|it| matches!(it.self_id, 2633 | 2734 | 2820)));
+
+        let _ = fs::remove_dir_all(db_path.parent().unwrap());
+    }
+
+    #[test]
+    fn consume_item_and_grant_sp_and_appearance_roll_back_atomically() {
+        let db_path = temp_db("atomic_sp_cosmetic");
+        let (mut store, _) = WorldStore::open(&db_path).unwrap();
+        store.ensure_account("headless_1", "").unwrap();
+        let ch = store
+            .create_character(NewCharacterSpec {
+                username: "headless_1".to_string(),
+                name: "AtomicChar".to_string(),
+                race: 0,
+                sex: 0,
+                class_id: 0,
+                hair: 1,
+                hair_color: 2,
+                face: 1,
+                level: 40,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 300.0,
+                max_mp: 300.0,
+                cp: 50.0,
+                max_cp: 50.0,
+                loc_x: 0,
+                loc_y: 0,
+                loc_z: 0,
+                starter_items: Vec::new(),
+                starter_skills: Vec::new(),
+                starter_shortcuts: Vec::new(),
+            })
+            .unwrap();
+        let cid = ch.id;
+        let sp_item = store
+            .add_item(
+                cid,
+                AddItemSpec {
+                    self_id: 5593,
+                    name: "SP Scroll".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|i| i.self_id == 5593)
+            .unwrap()
+            .id;
+        let face_item = store
+            .add_item(
+                cid,
+                AddItemSpec {
+                    self_id: 5235,
+                    name: "Face Lift".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|i| i.self_id == 5235)
+            .unwrap()
+            .id;
+        let sp_before = ch.sp;
+
+        // Abort UPDATE characters after tx_consume_item runs to prove real SQLite rollback.
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_sp_update BEFORE UPDATE OF sp ON characters
+                 BEGIN SELECT RAISE(ABORT, 'injected sp failure'); END;
+                 CREATE TRIGGER fail_face_update BEFORE UPDATE OF face ON characters
+                 BEGIN SELECT RAISE(ABORT, 'injected face failure'); END;",
+            )
+            .unwrap();
+
+        assert!(store.consume_item_and_grant_sp(cid, sp_item, true, 500.0).is_err());
+        let after_sp_fail = store.character_by_id(cid).unwrap();
+        assert_eq!(after_sp_fail.sp, sp_before);
+        assert!(after_sp_fail.items.iter().any(|i| i.id == sp_item && i.amount == 1));
+
+        assert!(store
+            .consume_item_and_update_appearance(cid, face_item, true, Some(0), None, None)
+            .is_err());
+        let after_face_fail = store.character_by_id(cid).unwrap();
+        assert_eq!(
+            (after_face_fail.face, after_face_fail.hair, after_face_fail.hair_color),
+            (1, 1, 2)
+        );
+        assert!(after_face_fail.items.iter().any(|i| i.id == face_item && i.amount == 1));
+
+        // Positive controls after dropping triggers: item and character update commit atomically.
+        store
+            .conn
+            .execute_batch("DROP TRIGGER fail_sp_update; DROP TRIGGER fail_face_update;")
+            .unwrap();
+        let (gained, after_sp) = store.consume_item_and_grant_sp(cid, sp_item, true, 500.0).unwrap();
+        assert_eq!((gained, after_sp), (500, sp_before + 500));
+        store
+            .consume_item_and_update_appearance(cid, face_item, true, Some(0), None, None)
+            .unwrap();
+        let final_ch = store.character_by_id(cid).unwrap();
+        assert_eq!(final_ch.sp, sp_before + 500);
+        assert_eq!((final_ch.face, final_ch.hair, final_ch.hair_color), (0, 1, 2));
+        assert!(final_ch.items.iter().all(|i| i.id != sp_item && i.id != face_item));
 
         let _ = fs::remove_dir_all(db_path.parent().unwrap());
     }
