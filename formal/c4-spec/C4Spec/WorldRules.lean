@@ -106,9 +106,9 @@ def waterContains (cuboid : Bool) (x y z : Int) (b : Aabb) : Bool :=
     (if cuboid then decide (x ≤ b.maxX ∧ y ≤ b.maxY)
       else decide (x < b.maxX ∧ y < b.maxY))
 
-/-- Giran Arena cuboid (Lisvus arenaZones.xml zone 11010). -/
+/-- Giran Arena cuboid (C4 `giran_pvp_battle` Z bounds `-3850..-3350`, XY from arenaZones.xml 11010). -/
 def giranArena : Aabb :=
-  { minX := 72496, maxX := 73472, minY := 142272, maxY := 143248, minZ := -3800, maxZ := -3600 }
+  { minX := 72496, maxX := 73472, minY := 142272, maxY := 143248, minZ := -3850, maxZ := -3350 }
 
 /-- Giran Arena restart point (`GiranArena.RESTART`). -/
 def giranArenaRestart : Int × Int × Int := (73890, 142656, -3778)

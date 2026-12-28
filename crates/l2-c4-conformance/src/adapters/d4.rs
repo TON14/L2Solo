@@ -3504,6 +3504,8 @@ fn spawn_catalogue_audit() -> Result<&'static Value, String> {
 struct WaterZonesDoc {
     source: String,
     revision: String,
+    c4_elevation_adjusted: bool,
+    elevation_revision_note: Option<String>,
     zones: Vec<l2_world_data::zones::WaterZone>,
     n_poly_count: u64,
     cuboid_count: u64,
@@ -3547,6 +3549,11 @@ fn water_zones_doc() -> Result<&'static WaterZonesDoc, String> {
         let revision = s(&doc, "revision")
             .ok_or_else(|| "c4_water_zones.json missing revision".to_string())?
             .to_string();
+        let c4_elevation_adjusted = doc
+            .get("c4ElevationAdjusted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let elevation_revision_note = s(&doc, "elevationRevisionNote").map(str::to_string);
         let raw_zones = doc
             .get("zones")
             .and_then(Value::as_array)
@@ -3564,6 +3571,8 @@ fn water_zones_doc() -> Result<&'static WaterZonesDoc, String> {
         Ok(WaterZonesDoc {
             source,
             revision,
+            c4_elevation_adjusted,
+            elevation_revision_note,
             zones,
             n_poly_count,
             cuboid_count,
@@ -3696,16 +3705,18 @@ fn zone_water_underwater(vector: &Value) -> Outcome {
             Ok(d) => d,
             Err(err) => return Outcome::Unsupported(format!("zone.water_underwater: {err}")),
         };
-        return finish_actual(
-            expected,
-            &json!({
-                "zones": doc.zones.len(),
-                "nPoly": doc.n_poly_count,
-                "cuboid": doc.cuboid_count,
-                "source": doc.source,
-                "revision": doc.revision,
-            }),
-        );
+        let mut actual = json!({
+            "zones": doc.zones.len(),
+            "nPoly": doc.n_poly_count,
+            "cuboid": doc.cuboid_count,
+            "source": doc.source,
+            "revision": doc.revision,
+            "c4ElevationAdjusted": doc.c4_elevation_adjusted,
+        });
+        if let Some(note) = &doc.elevation_revision_note {
+            actual["elevationRevisionNote"] = json!(note);
+        }
+        return finish_actual(expected, &actual);
     }
     if let Some(zone_val) = inputs.get("zone") {
         let sample = match parse_water_zone(zone_val) {

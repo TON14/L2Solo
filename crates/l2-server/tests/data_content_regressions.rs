@@ -1316,3 +1316,57 @@ fn c4_itemdata_bulk_sync_regressions() {
         );
     }
 }
+
+#[test]
+fn c4_water_zone_surfaces_and_shaft_bounds_match_c4() {
+    use l2_world_data::zones::{point_in_water_zones, WaterZoneShape};
+    let world = load_world();
+    assert_eq!(world.water_zones.len(), 189);
+    let npoly_count = world
+        .water_zones
+        .iter()
+        .filter(|z| z.shape == WaterZoneShape::NPoly)
+        .count();
+    let cuboid_count = world
+        .water_zones
+        .iter()
+        .filter(|z| z.shape == WaterZoneShape::Cuboid)
+        .count();
+    assert_eq!((npoly_count, cuboid_count), (161, 28));
+
+    // Open ocean surface (zone 15000): C4 surface is -3780 (was shifted -30u to -3810).
+    let z15000 = world.water_zones.iter().find(|z| z.id == 15000).expect("zone 15000");
+    assert_eq!((z15000.min_z, z15000.max_z), (-4780, -3780));
+    assert!(point_in_water_zones(&world.water_zones, -110_000, 110_000, -4780));
+    assert!(!point_in_water_zones(&world.water_zones, -110_000, 110_000, -4781));
+    assert!(point_in_water_zones(&world.water_zones, -110_000, 110_000, -3780));
+    assert!(!point_in_water_zones(&world.water_zones, -110_000, 110_000, -3779));
+
+    // Catacomb entrance water shaft (zone 15024): submerged pool at -3088, dry rim at -3008.
+    let z15024 = world.water_zones.iter().find(|z| z.id == 15024).expect("zone 15024");
+    assert_eq!((z15024.min_z, z15024.max_z), (-5408, -3088));
+    assert!(point_in_water_zones(&world.water_zones, -55_600, 79_100, -5408));
+    assert!(!point_in_water_zones(&world.water_zones, -55_600, 79_100, -5409));
+    assert!(point_in_water_zones(&world.water_zones, -55_600, 79_100, -3088));
+    assert!(!point_in_water_zones(&world.water_zones, -55_600, 79_100, -3087));
+    assert!(!point_in_water_zones(&world.water_zones, -55_600, 79_100, -3008));
+
+    // Catacomb entrance water shaft (zone 15079): submerged pool at -3728, dry rim at -3648.
+    let z15079 = world.water_zones.iter().find(|z| z.id == 15079).expect("zone 15079");
+    assert_eq!((z15079.min_z, z15079.max_z), (-6048, -3728));
+    assert!(point_in_water_zones(&world.water_zones, 39_600, 143_900, -6048));
+    assert!(!point_in_water_zones(&world.water_zones, 39_600, 143_900, -6049));
+    assert!(point_in_water_zones(&world.water_zones, 39_600, 143_900, -3728));
+    assert!(!point_in_water_zones(&world.water_zones, 39_600, 143_900, -3727));
+    assert!(!point_in_water_zones(&world.water_zones, 39_600, 143_900, -3648));
+
+    // Deep shaft floor (zone 15040): covers geodata floor -5664 (old -5660 clipped 4u short).
+    let z15040 = world.water_zones.iter().find(|z| z.id == 15040).expect("zone 15040");
+    assert_eq!((z15040.min_z, z15040.max_z), (-5754, -3434));
+    assert!(point_in_water_zones(&world.water_zones, -41_500, 206_300, -5754));
+    assert!(!point_in_water_zones(&world.water_zones, -41_500, 206_300, -5755));
+    assert!(point_in_water_zones(&world.water_zones, -41_500, 206_300, -5664));
+    assert!(point_in_water_zones(&world.water_zones, -41_500, 206_300, -3434));
+    assert!(!point_in_water_zones(&world.water_zones, -41_500, 206_300, -3433));
+    assert!(!point_in_water_zones(&world.water_zones, -41_500, 206_300, -3400));
+}
