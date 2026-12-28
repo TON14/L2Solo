@@ -8892,6 +8892,7 @@ mod tests {
         )
         .unwrap();
         let ranges = load_npc_aggro_ranges(&dir.0).expect("load_npc_aggro_ranges");
+        assert_eq!(ranges.len(), 2, "only valid non-negative entries within f32::MAX must load");
         assert_eq!(ranges.get(&100).copied(), Some(0.0));
         assert_eq!(ranges.get(&101).copied(), Some(350.0));
         assert!(!ranges.contains_key(&102), "negative range must be rejected");

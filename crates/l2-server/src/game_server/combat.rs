@@ -1896,6 +1896,8 @@ fn enter_npc_combat_impl(
         .hot_world
         .get_entity(npc_id)
         .is_some_and(|snap| (snap.flags & FLAG_SIEGE_GUARD) != 0);
+    let can_guard_attack =
+        npc_siege_guard && super::siege::siege_guard_can_attack_target(state, npc_id, attacker_id);
     let passive_siege_structure = super::siege::is_passive_siege_structure(state, npc_id);
     let already_in_combat = {
         let Some(npc) = state.npc_world.npcs.get_mut(&npc_id) else {
@@ -1906,9 +1908,7 @@ fn enter_npc_combat_impl(
             state: attacker_state,
             is_self: attacker_id == npc_id,
             siege_guard: npc_siege_guard,
-            // Temporary: FLAG_SIEGE_GUARD is never set yet; wire siege-guard hostility
-            // predicate here when siege guards enter the hot world.
-            can_guard_attack: npc_siege_guard,
+            can_guard_attack,
             passive_grand_boss: npc.template.self_id == PASSIVE_GRAND_BOSS_SELF_ID,
             non_guard_siege_type: passive_siege_structure,
         });
@@ -3687,7 +3687,7 @@ fn session_is_silent_moving(session: &ConnSession, now_ms: u64) -> bool {
 /// and geodata LOS are evaluated by `HotWorldEngine::sweep_aggro_with_los_coords`;
 /// the hot-world Silent Move flag is kept in sync with the player's active
 /// effects before each sweep.
-fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut Vec<OutboundCmd>) {
+pub(super) fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut Vec<OutboundCmd>) {
     let silent_updates: Vec<(u32, bool)> = state
         .sessions
         .values()
@@ -3762,6 +3762,11 @@ fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut Vec<Outbou
             state.hot_world.get_entity(actor_id),
             state.hot_world.get_entity(npc_id),
         ) {
+            if (nsnap.flags & FLAG_SIEGE_GUARD) != 0
+                && !super::siege::siege_guard_can_attack_target(state, npc_id, actor_id)
+            {
+                continue;
+            }
             let festival_mob = (nsnap.flags & FLAG_FESTIVAL_MOB) != 0;
             let festival_swarm = (nsnap.flags & FLAG_FESTIVAL_SWARM) != 0;
             if festival_mob || festival_swarm {
@@ -5698,7 +5703,8 @@ fn pick_engageable_hate_target(
             state: t_state,
             is_self: cand == npc_id,
             siege_guard: npc_siege_guard,
-            can_guard_attack: npc_siege_guard,
+            can_guard_attack: npc_siege_guard
+                && super::siege::siege_guard_can_attack_target(state, npc_id, cand),
             passive_grand_boss,
             non_guard_siege_type: super::siege::is_passive_siege_structure(state, npc_id),
         });
@@ -5976,9 +5982,8 @@ fn tick_single_npc_combat(
         state: target_state,
         is_self: target_id == npc_id,
         siege_guard: npc_siege_guard,
-        // Temporary: FLAG_SIEGE_GUARD is never set yet; wire siege-guard hostility
-        // predicate here when siege guards enter the hot world.
-        can_guard_attack: npc_siege_guard,
+        can_guard_attack: npc_siege_guard
+            && super::siege::siege_guard_can_attack_target(state, npc_id, target_id),
         passive_grand_boss: tmpl.self_id == PASSIVE_GRAND_BOSS_SELF_ID,
         non_guard_siege_type: super::siege::is_passive_siege_structure(state, npc_id),
     });
