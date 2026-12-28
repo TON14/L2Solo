@@ -682,7 +682,8 @@ impl GameClient {
             .write_d(dst_z)
             .write_d(src_x)
             .write_d(src_y)
-            .write_d(src_z);
+            .write_d(src_z)
+            .write_d(1);
         self.send_packet(w.finish(false));
     }
 

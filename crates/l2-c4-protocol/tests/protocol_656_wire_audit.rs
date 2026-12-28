@@ -315,7 +315,7 @@ fn char_info_0x03_npc_info_0x16_and_pet_info_0xb1_exact_c4_656_layouts() {
     }
     pi[0] = 2;
     pi[2] = 12_077;
-    pi[38] = 40_000; // rideable overflow -> clamp to i16::MAX
+    pi[38] = 40_000; // rideable encoded as full i32 (no i16 clamp)
     let pbuf = encode_pet_info(&pi, 10.0, 20.0, "Wolf", "Master");
     let mut pr = PacketReader::new(&pbuf);
     assert_eq!(pr.opcode(), Some(0xb1));
@@ -353,9 +353,8 @@ fn char_info_0x03_npc_info_0x16_and_pet_info_0xb1_exact_c4_656_layouts() {
     assert_eq!(pr.read_d().unwrap(), pi[8]);
     assert_eq!(pr.read_d().unwrap(), pi[7]);
     assert_eq!(pr.read_d().unwrap(), 0);
-    assert_eq!(pr.read_h().unwrap(), i16::MAX, "PetInfo rideable clamped");
+    assert_eq!(pr.read_d().unwrap(), 40_000, "PetInfo rideable");
     assert_eq!(pr.read_c().unwrap(), 0);
-    assert_eq!(pr.read_h().unwrap(), 0);
     assert_eq!(pr.read_c().unwrap(), 0);
     assert_eq!(pr.read_d().unwrap(), 0);
     assert_eq!(pr.read_d().unwrap(), 0);
@@ -428,9 +427,11 @@ fn combat_status_skill_and_effect_packets_exact_c4_656_layouts() {
     let msu = encode_skill_started(10, 20, 1177, 2, 1500, 3000, 100, 200, 300);
     let mut mr = PacketReader::new(&msu);
     assert_eq!(mr.opcode(), Some(0x48));
-    for expected in [10, 20, 1177, 2, 1500, 3000, 100, 200, 300, 0] {
+    for expected in [10, 20, 1177, 2, 1500, 3000, 100, 200, 300] {
         assert_eq!(mr.read_d().unwrap(), expected);
     }
+    assert_eq!(mr.read_h().unwrap(), 0);
+    assert_eq!(mr.read_h().unwrap(), 0);
     assert_checksum_padding(&msu, &mr);
 
     let msl = encode_magic_skill_launched(10, 1177, 2, &[20, 21]);
@@ -1018,14 +1019,13 @@ fn ex_0xfe_packets_and_olympiad_module_parity() {
     );
     assert_checksum_padding(&ass, &r);
 
-    let fs = encode_ex_fishing_start(1, 2, 10, 20, 30, true);
+    let fs = encode_ex_fishing_start(1, 2, 10, 20, 30);
     let mut fsr = PacketReader::new(&fs);
     assert_eq!(fsr.opcode(), Some(0xfe));
     assert_eq!(fsr.read_h().unwrap(), 0x13);
     for expected in [1, 2, 10, 20, 30] {
         assert_eq!(fsr.read_d().unwrap(), expected);
     }
-    assert_eq!(fsr.read_c().unwrap(), 1);
     assert_checksum_padding(&fs, &fsr);
 
     let fe = encode_ex_fishing_end(1, false);
@@ -1037,7 +1037,7 @@ fn ex_0xfe_packets_and_olympiad_module_parity() {
     );
     assert_checksum_padding(&fe, &fer);
 
-    let fsc = encode_ex_fishing_start_combat(1, 60, 500, 1, 2, true);
+    let fsc = encode_ex_fishing_start_combat(1, 60, 500, 1, 2);
     let mut fscr = PacketReader::new(&fsc);
     assert_eq!(fscr.opcode(), Some(0xfe));
     assert_eq!(
@@ -1050,12 +1050,12 @@ fn ex_0xfe_packets_and_olympiad_module_parity() {
         (0x15, 1, 60, 500)
     );
     assert_eq!(
-        (fscr.read_c().unwrap(), fscr.read_c().unwrap(), fscr.read_c().unwrap()),
-        (1, 2, 1)
+        (fscr.read_c().unwrap(), fscr.read_c().unwrap()),
+        (1, 2)
     );
     assert_checksum_padding(&fsc, &fscr);
 
-    let fhr = encode_ex_fishing_hp_regen(1, 55, 420, 1, 1, 2, 0, 1);
+    let fhr = encode_ex_fishing_hp_regen(1, 55, 420, 1, 1, 2, 0);
     let mut fhrr = PacketReader::new(&fhr);
     assert_eq!(fhrr.opcode(), Some(0xfe));
     assert_eq!(
@@ -1073,9 +1073,8 @@ fn ex_0xfe_packets_and_olympiad_module_parity() {
             fhrr.read_c().unwrap(),
             fhrr.read_c().unwrap(),
             fhrr.read_d().unwrap(),
-            fhrr.read_c().unwrap()
         ),
-        (1, 1, 2, 0, 1)
+        (1, 1, 2, 0)
     );
     assert_checksum_padding(&fhr, &fhrr);
 

@@ -1046,9 +1046,10 @@ impl LiveClient {
     }
 
     fn send_use_item(&mut self, obj_id: i32) {
-        let mut raw = Vec::with_capacity(5);
+        let mut raw = Vec::with_capacity(9);
         raw.push(0x14);
         raw.extend_from_slice(&obj_id.to_le_bytes());
+        raw.extend_from_slice(&0i32.to_le_bytes());
         self.send(&raw);
     }
 

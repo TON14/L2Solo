@@ -582,7 +582,7 @@ fn handle_cast_fishing(
     super::items::refresh_actor_equipment_and_stats(
         world_data, store, state, conn_id, true, false, true, outbound,
     );
-    let start_pkt = encode_ex_fishing_start(player_id as i32, 0, x, y, z, false);
+    let start_pkt = encode_ex_fishing_start(player_id as i32, 0, x, y, z);
     broadcast_to_player_and_viewers(state, conn_id, &start_pkt, outbound);
     send_fishing_msg(
         state,
@@ -710,7 +710,6 @@ fn handle_fight_action(
                 1,
                 anim,
                 0,
-                0,
             );
             broadcast_to_player_and_viewers(state, conn_id, &regen_pkt, outbound);
             let shot_note = if shot_used { " (shot bonus!)" } else { "" };
@@ -730,7 +729,6 @@ fn handle_fight_action(
                 behavior_wire,
                 2,
                 anim,
-                0,
                 0,
             );
             broadcast_to_player_and_viewers(state, conn_id, &regen_pkt, outbound);
@@ -771,7 +769,6 @@ fn handle_fight_action(
                         behavior_wire,
                         1,
                         anim,
-                        0,
                         0,
                     );
                     broadcast_to_player_and_viewers(state, conn_id, &regen_pkt, outbound);
@@ -956,7 +953,6 @@ pub(super) fn tick_fishing(
                     fish_hp,
                     mode,
                     u8::from(!is_beginner_lure),
-                    false,
                 );
                 broadcast_to_player_and_viewers(state, conn_id, &combat_pkt, outbound);
                 send_fishing_msg(
@@ -976,7 +972,6 @@ pub(super) fn tick_fishing(
                     time_left_sec as i32,
                     fish_hp,
                     mode,
-                    0,
                     0,
                     0,
                     0,

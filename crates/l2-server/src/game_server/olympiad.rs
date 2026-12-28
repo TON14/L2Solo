@@ -981,7 +981,7 @@ pub(super) fn handle_bypass_olympiad(
         };
         if let Some(spec) = state.sim.olympiad.spectators.remove(&char_id) {
             queue_send(&mut state.sessions, conn_id, &encode_ex_olympiad_match_end(), outbound);
-            if spec.observation_mode || action == "observe-end" {
+            if spec.observation_mode {
                 let ret_pkt = encode_observation_return(spec.return_pos.0, spec.return_pos.1, spec.return_pos.2);
                 queue_send(&mut state.sessions, conn_id, &ret_pkt, outbound);
             }

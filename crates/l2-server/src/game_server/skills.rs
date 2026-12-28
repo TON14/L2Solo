@@ -7093,7 +7093,7 @@ pub(super) fn on_dlg_answer(
             s.pending_resurrect = None;
             return None;
         }
-        if cur.requester_id != requester_id {
+        if requester_id != 0 && cur.requester_id != requester_id {
             return None;
         }
         let target_id = s.actor.as_ref()?.char_id as u32;

@@ -1043,6 +1043,14 @@ impl GameRuntime {
         let dx = f64::from(bsnap.x) - f64::from(csnap.x);
         let dy = f64::from(bsnap.y) - f64::from(csnap.y);
         let dz = f64::from(bsnap.z) - f64::from(csnap.z);
+        let preview_fee = state.sessions.get(&crafter_conn_id).and_then(|cs| {
+            cs.manufacture_shop
+                .as_ref()?
+                .entries
+                .iter()
+                .find(|e| e.recipe_id == recipe_id)
+                .map(|e| e.price)
+        });
         let listed = (bsnap.flags & FLAG_ALIVE) != 0
             && (csnap.flags & FLAG_ALIVE) != 0
             && (dx * dx + dy * dy + dz * dz) <= (MANUFACTURE_CRAFT_RANGE * MANUFACTURE_CRAFT_RANGE)
@@ -1052,11 +1060,8 @@ impl GameRuntime {
                         .actor
                         .as_ref()
                         .is_some_and(|a| a.private_store_type == PRIVATE_STORE_MANUFACTURE)
-                    && cs
-                        .manufacture_shop
-                        .as_ref()
-                        .is_some_and(|m| m.entries.iter().any(|e| e.recipe_id == recipe_id))
-            });
+            })
+            && preview_fee.is_some();
         if !listed || self.world_data.recipe_by_id(recipe_id).is_none() {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -1068,6 +1073,7 @@ impl GameRuntime {
             js_num_to_wire_i32(f64::from(csnap.mp.max(0.0))),
             js_num_to_wire_i32(f64::from(csnap.max_mp.max(0.0))),
             -1,
+            i32::try_from(preview_fee.unwrap_or(0).max(0)).unwrap_or(i32::MAX),
         );
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
     }
@@ -1200,6 +1206,7 @@ impl GameRuntime {
                 js_num_to_wire_i32(crafter_mp.max(0.0)),
                 js_num_to_wire_i32(crafter_max_mp.max(0.0)),
                 0,
+                i32::try_from(fee.max(0)).unwrap_or(i32::MAX),
             );
             queue_send(&mut state.sessions, conn_id, &info, outbound);
             let fail = encode_action_failed();
@@ -1377,6 +1384,7 @@ impl GameRuntime {
             js_num_to_wire_i32(crafter_next_mp.max(0.0)),
             js_num_to_wire_i32(crafter_max_mp.max(0.0)),
             i32::from(success),
+            i32::try_from(fee.max(0)).unwrap_or(i32::MAX),
         );
         queue_send(&mut state.sessions, conn_id, &done_pkt, outbound);
     }
@@ -2177,7 +2185,7 @@ mod tests {
 
         // 1. Register recipe via UseItem (0x14) and wait for ItemsList refresh.
         let mut use_w = PacketWriter::new(0x14);
-        use_w.write_d(rec_item.0);
+        use_w.write_d(rec_item.0).write_d(0);
         c2.send_packet(use_w.finish(false));
         let _ = c2.recv_until_opcode(0x1b);
 
@@ -2429,6 +2437,7 @@ mod tests {
         assert_eq!(ir.read_d().unwrap(), 106);
         assert_eq!(ir.read_d().unwrap(), 106);
         assert_eq!(ir.read_d().unwrap(), -1);
+        assert_eq!(ir.read_d().unwrap(), 250);
 
         // Self-preview guard on 0xb5 must emit ActionFailed (0x25).
         out.clear();
@@ -2456,6 +2465,7 @@ mod tests {
         assert_eq!(dr.read_d().unwrap(), 76);
         assert_eq!(dr.read_d().unwrap(), 106);
         assert_eq!(dr.read_d().unwrap(), 1);
+        assert_eq!(dr.read_d().unwrap(), 250);
         {
             let st = store.lock().unwrap();
             let b = st.character_by_id(buyer_id).unwrap();
@@ -2494,6 +2504,7 @@ mod tests {
         assert_eq!(fir.read_d().unwrap(), 76);
         assert_eq!(fir.read_d().unwrap(), 106);
         assert_eq!(fir.read_d().unwrap(), 0);
+        assert_eq!(fir.read_d().unwrap(), 900);
         assert!(fail_frames.iter().any(|(_, op, _)| *op == 0x25));
         {
             let st = store.lock().unwrap();

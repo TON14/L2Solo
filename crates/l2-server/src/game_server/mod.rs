@@ -1005,6 +1005,17 @@ impl GameRuntime {
             } => {
                 self.on_move_to_location(state, conn_id, dst_x, dst_y, dst_z, outbound);
             }
+            GameRequest::Say { text } => {
+                self.on_speak(state, conn_id, 0, text, None, outbound);
+            }
+            GameRequest::MoveBackwardToLocation {
+                dst_x,
+                dst_y,
+                dst_z,
+                ..
+            } => {
+                self.on_move_to_location(state, conn_id, dst_x, dst_y, dst_z, outbound);
+            }
             GameRequest::StopMove {
                 loc_x,
                 loc_y,
@@ -1092,7 +1103,7 @@ impl GameRuntime {
             } => {
                 self.on_drop_item(state, conn_id, id, count, loc_x, loc_y, loc_z, outbound);
             }
-            GameRequest::UseItem { id } => {
+            GameRequest::UseItem { id, .. } => {
                 self.on_use_item(state, conn_id, id, outbound);
             }
             GameRequest::EnchantItem { object_id } => {
@@ -1235,7 +1246,7 @@ impl GameRuntime {
             GameRequest::RemoveShortcut { slot } => {
                 self.on_remove_shortcut(state, conn_id, slot, outbound);
             }
-            GameRequest::SkillsList => {
+            GameRequest::SkillsList | GameRequest::MagicList => {
                 self.on_skills_list(state, conn_id, outbound);
             }
             GameRequest::RequestAcquireSkillInfo {
@@ -1323,7 +1334,7 @@ impl GameRuntime {
             GameRequest::AnswerFriendInvite { response } => {
                 self.on_answer_friend_invite(state, conn_id, response, outbound);
             }
-            GameRequest::FriendList => {
+            GameRequest::FriendList | GameRequest::ReplyL2FriendList => {
                 self.on_friend_list(state, conn_id, outbound);
             }
             GameRequest::FriendDel { name } => {
@@ -1350,7 +1361,11 @@ impl GameRuntime {
             GameRequest::PetDepositItem { object_id, amount } => {
                 self.on_pet_deposit_item(state, conn_id, object_id, amount, outbound);
             }
-            GameRequest::PetWithdrawItem { object_id, amount } => {
+            GameRequest::PetWithdrawItem {
+                object_id,
+                amount,
+                ..
+            } => {
                 self.on_pet_withdraw_item(state, conn_id, object_id, amount, outbound);
             }
             GameRequest::PrivateStoreManageBuy => {
@@ -1435,9 +1450,8 @@ impl GameRuntime {
             GameRequest::DlgAnswer {
                 message_id,
                 answer,
-                requester_id,
             } => {
-                self.on_dlg_answer(state, conn_id, message_id, answer, requester_id, outbound);
+                self.on_dlg_answer(state, conn_id, message_id, answer, 0, outbound);
             }
             GameRequest::RequestPledgePower { parsed } => {
                 self.on_request_pledge_power(state, conn_id, parsed, outbound);
@@ -1476,6 +1490,112 @@ impl GameRuntime {
                     outbound,
                 );
             }
+            GameRequest::ObserverEnd | GameRequest::ExOlympiadObserverEnd => {
+                olympiad::handle_bypass_olympiad(
+                    self,
+                    state,
+                    conn_id,
+                    &["olympiad", "observe-end"],
+                    outbound,
+                );
+            }
+            // Decoded C4 656 interactive requests whose server subsystem is not yet wired:
+            // respond with ActionFailed while in-world so clients never hang waiting.
+            // Note: EquipItem (0x10) must not route to on_use_item (which consumes items/unequips),
+            // and RequestLinkHtml (0x20) must not route to 0x21 bypass execution.
+            GameRequest::EquipItem { .. }
+            | GameRequest::RequestLinkHtml { .. }
+            | GameRequest::GetItem { .. }
+            | GameRequest::CreatePledge { .. }
+            | GameRequest::DismissPledge
+            | GameRequest::RestoreCharacter { .. }
+            | GameRequest::RequestRide { .. }
+            | GameRequest::PetGetItem { .. }
+            | GameRequest::TargetUserFromMenu { .. }
+            | GameRequest::ManagePartyRoom { .. }
+            | GameRequest::JoinPartyRoom { .. }
+            | GameRequest::RequestJoinCastleSiege { .. }
+            | GameRequest::RequestConfirmCastleSiegeWaitingList { .. }
+            | GameRequest::RequestSetCastleSiegeTime { .. }
+            | GameRequest::RequestRecipeBookItemDelete { .. }
+            | GameRequest::RequestBuySeed(_)
+            | GameRequest::BuyPreview(_)
+            | GameRequest::RequestPetitionVote(_)
+            | GameRequest::L2FriendSay { .. }
+            | GameRequest::ExOustFromPartyRoom { .. }
+            | GameRequest::ExDismissPartyRoom
+            | GameRequest::ExWithdrawPartyRoom { .. }
+            | GameRequest::ExRequestManorList
+            | GameRequest::ExProcureCropList { .. }
+            | GameRequest::ExSetSeed { .. }
+            | GameRequest::ExSetCrop { .. }
+            | GameRequest::ExWriteHeroWords { .. }
+            | GameRequest::ExAskJoinMpcc { .. }
+            | GameRequest::ExAcceptJoinMpcc { .. }
+            | GameRequest::ExOustFromMpcc { .. }
+            | GameRequest::ExRequestPledgeEmblem { .. }
+            | GameRequest::ExSetPledgeEmblem(_)
+            | GameRequest::ExOlympiadMatchList => {
+                if state
+                    .sessions
+                    .get(&conn_id)
+                    .is_some_and(|s| s.phase == ConnPhase::InWorld)
+                {
+                    queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                }
+            }
+            // Decoded C4 656 notification / legacy / UI-toggle / GM-only requests with no
+            // active response required on base C4 656.
+            GameRequest::ChangeMoveType { .. }
+            | GameRequest::WriteHtml(_)
+            | GameRequest::MagicSkillList { .. }
+            | GameRequest::ShortCutUse
+            | GameRequest::SetPartyMemberListOpen
+            | GameRequest::SetPartyMemberListClose
+            | GameRequest::ShowPledgeMemberListClose
+            | GameRequest::ShowPledgeInfo
+            | GameRequest::MoveWithDelta { .. }
+            | GameRequest::RequestSiegeInfo
+            | GameRequest::SekCostume
+            | GameRequest::ReplyStartPledgeWar
+            | GameRequest::ReplyStopPledgeWar
+            | GameRequest::SurrenderPledgeWar
+            | GameRequest::ReplySurrenderPledgeWar
+            | GameRequest::TestPledgeCrest
+            | GameRequest::TransferPledgePower
+            | GameRequest::SysCmd2
+            | GameRequest::DestroyQuest
+            | GameRequest::PledgeExtendedInfo { .. }
+            | GameRequest::SurrenderPersonally
+            | GameRequest::RequestGmCommand { .. }
+            | GameRequest::ListPartyWaiting { .. }
+            | GameRequest::PrivateStoreManageCancel
+            | GameRequest::PrivateStoreListReq
+            | GameRequest::ReviveReply
+            | GameRequest::TutorialLinkHtml { .. }
+            | GameRequest::TutorialPassCmdToServer { .. }
+            | GameRequest::TutorialQuestionMarkPressed { .. }
+            | GameRequest::TutorialClientEvent { .. }
+            | GameRequest::DropItemFromPet
+            | GameRequest::PrivateStoreBuyManageCancel
+            | GameRequest::PrivateStoreBuyListReq
+            | GameRequest::TimeCheck
+            | GameRequest::StartAllianceWar
+            | GameRequest::ReplyStartAllianceWar
+            | GameRequest::StopAllianceWar
+            | GameRequest::ReplyStopAllianceWar
+            | GameRequest::SurrenderAllianceWar
+            | GameRequest::RequestCastleSiegeInfo { .. }
+            | GameRequest::RequestCastleSiegeAttackerList { .. }
+            | GameRequest::RequestCastleSiegeDefenderList { .. }
+            | GameRequest::RequestNetPing { .. }
+            | GameRequest::RequestRemainTime
+            | GameRequest::SnoopQuit { .. }
+            | GameRequest::RequestSellProcureDeprecated
+            | GameRequest::RequestPledgeWarInfo
+            | GameRequest::ReplyGameGuardInfo { .. }
+            | GameRequest::MsnChatLog { .. }
+            | GameRequest::Reload => {}
             GameRequest::ExtendedOther { sub_opcode: _ } => {
                 self.on_extended_other();
             }
@@ -2823,7 +2943,8 @@ mod tests {
             .write_d(dst_z)
             .write_d(src_x)
             .write_d(src_y)
-            .write_d(src_z);
+            .write_d(src_z)
+            .write_d(1);
         client.send_packet(w.finish(false));
     }
 

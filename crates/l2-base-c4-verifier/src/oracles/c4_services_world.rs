@@ -5791,7 +5791,7 @@ fn check_d9_friend_list(
             wait_sysmsg(a, s, expect_msg, &format!("invalid friend_invite({bad})"))?;
         }
 
-        // Invite and decline: AskJoinFriend(0x7d) carries (name, 0) + SystemMessage(168); decline emits 526.
+        // Invite and decline: AskJoinFriend(0x7d, cS) carries requestor name + SystemMessage(168); decline emits 526.
         let sb = b.next_seq();
         let sa = a.next_seq();
         a.friend_invite("HeadlessFrTwo").map_err(fail_msg)?;
@@ -5799,9 +5799,9 @@ fn check_d9_friend_list(
             .wait_packet(sb, timeout, |p| p.opcode == Some(0x7d))
             .map_err(|e| fail_ev("target missing AskJoinFriend(0x7d)", e))?;
         if decode_friend_recv_request(&inv.body).map_err(|e| fail_msg(format!("{e}")))?
-            != ("HeadlessFrOne".to_string(), 0)
+            != "HeadlessFrOne"
         {
-            return Err(fail_msg("AskJoinFriend(0x7d) payload mismatch (expected name + trailing 0)"));
+            return Err(fail_msg("AskJoinFriend(0x7d) payload mismatch (expected requestor name)"));
         }
         wait_sysmsg(b, sb, 168, "friend request received")?;
         b.answer_friend_invite(0).map_err(fail_msg)?;

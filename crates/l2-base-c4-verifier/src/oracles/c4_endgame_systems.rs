@@ -425,10 +425,10 @@ fn check_4_14_fishing_wire_packets(
         .map_err(|e| fail_ev("live Fishing (1312) did not emit ExFishingStart (0xfe:0x13)", e))?;
     let start_dec = decode_ex_fishing_start(&start_pkt.body)
         .map_err(|e| fail_ev("invalid ExFishingStart (0xfe:0x13) payload", format!("{e}")))?;
-    if start_dec.object_id != c1_obj_id || start_dec.is_night_lure {
+    if start_dec.object_id != c1_obj_id {
         return Err(fail_ev(
             "ExFishingStart fields invalid for C4",
-            format!("{start_dec:?} want_obj={c1_obj_id}, want_is_night_lure=false"),
+            format!("{start_dec:?} want_obj={c1_obj_id}"),
         ));
     }
 
@@ -448,7 +448,6 @@ fn check_4_14_fishing_wire_packets(
         || combat_dec.time_sec <= 0
         || combat_dec.mode > 1
         || combat_dec.lure_type != want_lure_type
-        || combat_dec.is_deceptive
     {
         return Err(fail_ev(
             "ExFishingStartCombat fields invalid for C4",
@@ -482,7 +481,6 @@ fn check_4_14_fishing_wire_packets(
                 })?;
                 if rg.object_id != c1_obj_id
                     || rg.hp_mode > 1
-                    || rg.hp_bar_color != 0
                     || rg.penalty != 0
                 {
                     return Err(fail_ev(
@@ -537,7 +535,6 @@ fn check_4_14_fishing_wire_packets(
                     })?;
                     if rg.object_id != c1_obj_id
                         || rg.hp_mode > 1
-                        || rg.hp_bar_color != 0
                         || rg.penalty != 0
                     {
                         return Err(fail_ev(
@@ -1422,8 +1419,8 @@ fn check_private_manufacture_store(
             .map_err(|e| fail_ev("0xb5 missing RecipeShopItemInfo (0xda)", e))?;
         let info_dec =
             decode_recipe_shop_item_info(&info_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
-        if info_dec.status != -1 || info_dec.max_mp <= 0 {
-            return Err(fail_ev("0xb5 unexpected status/max_mp", format!("{info_dec:?}")));
+        if info_dec.status != -1 || info_dec.max_mp <= 0 || info_dec.cost != 250 {
+            return Err(fail_ev("0xb5 unexpected status/max_mp/cost", format!("{info_dec:?}")));
         }
         let seq_prev = buyer.next_seq();
         buyer.recipe_shop_manage_prev(crafter_obj).map_err(fail_msg)?;
@@ -1457,9 +1454,9 @@ fn check_private_manufacture_store(
         let nm_fail = buyer
             .wait_packet(seq_nomat, Duration::from_millis(500), |p| p.opcode == Some(0x25))
             .is_ok();
-        if nm_dec.status != 0 || !nm_fail {
+        if nm_dec.status != 0 || nm_dec.cost != 250 || !nm_fail {
             return Err(fail_ev(
-                "insufficient-ingredients 0xb6 must emit 0xda(status=0) + 0x25",
+                "insufficient-ingredients 0xb6 must emit 0xda(status=0, cost=250) + 0x25",
                 format!("dec={nm_dec:?}, saw_25={nm_fail}"),
             ));
         }
@@ -1504,9 +1501,9 @@ fn check_private_manufacture_store(
         let na_fail = buyer
             .wait_packet(seq_noadena, Duration::from_millis(500), |p| p.opcode == Some(0x25))
             .is_ok();
-        if na_dec.status != 0 || !na_fail {
+        if na_dec.status != 0 || na_dec.cost != 50_000 || !na_fail {
             return Err(fail_ev(
-                "insufficient-adena 0xb6 must emit 0xda(status=0) + 0x25",
+                "insufficient-adena 0xb6 must emit 0xda(status=0, cost=50000) + 0x25",
                 format!("dec={na_dec:?}, saw_25={na_fail}"),
             ));
         }
@@ -1559,6 +1556,9 @@ fn check_private_manufacture_store(
             .map_err(|e| fail_ev("pre-craft 0xb5 missing 0xda", e))?;
         let pre_info =
             decode_recipe_shop_item_info(&pre_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if pre_info.cost != 250 {
+            return Err(fail_ev("pre-craft 0xb5 unexpected cost", format!("{pre_info:?}")));
+        }
 
         let seq_craft_b = buyer.next_seq();
         let seq_craft_c = crafter.next_seq();
@@ -1584,9 +1584,9 @@ fn check_private_manufacture_store(
             decode_items_list(&crafter_inv_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
 
         let mp_drop = pre_info.mp - ok_dec.mp;
-        if ok_dec.status != 1 || !(25..=35).contains(&mp_drop) {
+        if ok_dec.status != 1 || ok_dec.cost != 250 || !(25..=35).contains(&mp_drop) {
             return Err(fail_ev(
-                "positive 0xb6 status/MP mismatch",
+                "positive 0xb6 status/cost/MP mismatch",
                 format!("pre={pre_info:?}, post={ok_dec:?}, mp_drop={mp_drop}"),
             ));
         }
@@ -1866,11 +1866,8 @@ fn check_fishing_full_catch_loop(
                             .is_ok_and(|st| st.object_id == obj_id)
                 })
                 .map_err(|e| fail_ev("missing ExFishingStart (0xfe:0x13)", e))?;
-            let start_dec =
+            let _start_dec =
                 decode_ex_fishing_start(&start_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
-            if start_dec.is_night_lure {
-                return Err(fail_ev("ExFishingStart is_night_lure must be false in C4", format!("{start_dec:?}")));
-            }
             let combat_pkt = c
                 .wait_packet(s_cast, Duration::from_secs(22), |p| {
                     ex_sub_opcode(&p.body) == Some(0x15)
@@ -1885,7 +1882,6 @@ fn check_fishing_full_catch_loop(
                 || combat_dec.time_sec <= 0
                 || combat_dec.mode > 1
                 || combat_dec.lure_type != want_lure_type
-                || combat_dec.is_deceptive
             {
                 return Err(fail_ev(
                     "invalid ExFishingStartCombat (0xfe:0x15)",
@@ -2021,7 +2017,7 @@ fn check_fishing_full_catch_loop(
                         if rg.object_id != obj_id {
                             continue;
                         }
-                        if rg.hp_mode > 1 || rg.hp_bar_color != 0 || rg.penalty != 0 {
+                        if rg.hp_mode > 1 || rg.penalty != 0 {
                             return Err(fail_ev(
                                 "invalid ExFishingHpRegen (0xfe:0x16) field",
                                 format!("{rg:?}"),
@@ -14006,14 +14002,16 @@ fn request_ally_info(c: &mut C4WireClient) -> Result<(), String> {
     c.send_packet(PacketWriter::new(0x8e))
 }
 
-fn decode_ask_join_ally_pkt(buf: &[u8]) -> Option<(i32, String)> {
+fn decode_ask_join_ally_pkt(buf: &[u8]) -> Option<(i32, String, String, String)> {
     if buf.first() != Some(&0xa8) {
         return None;
     }
     let mut r = PacketReader::new(buf);
     let requestor_id = r.read_d().ok()?;
+    let requestor_clan_name = r.read_s().ok()?;
+    let ally_name = r.read_s().ok()?;
     let requestor_name = r.read_s().ok()?;
-    Some((requestor_id, requestor_name))
+    Some((requestor_id, requestor_clan_name, ally_name, requestor_name))
 }
 
 fn decode_ally_crest_pkt(buf: &[u8]) -> Option<(i32, Vec<u8>)> {
@@ -14928,7 +14926,14 @@ fn check_d7_alliance_full_lifecycle(
         let ask_pkt = c2
             .wait_packet(seq_ask_dec, timeout, |p| p.opcode == Some(0xa8))
             .map_err(|e| fail_ev("wait AskJoinAlly 0xa8 (decline)", e))?;
-        if decode_ask_join_ally_pkt(&ask_pkt.body) != Some((c1_id, CHAR_1.to_string())) {
+        if decode_ask_join_ally_pkt(&ask_pkt.body)
+            != Some((
+                c1_id,
+                clan_a_name.to_string(),
+                ally_name.to_string(),
+                CHAR_1.to_string(),
+            ))
+        {
             return Err(fail_ev(
                 "AskJoinAlly 0xa8 payload mismatch",
                 format!("{:?}", decode_ask_join_ally_pkt(&ask_pkt.body)),

@@ -603,10 +603,10 @@ pub fn encode_acquire_skill_info(
     w.finish(true)
 }
 
-/// C4 Protocol 656 `AskJoinFriend` (0x7d): requestor name (S) + trailing 0 (D).
+/// C4 Protocol 656 `AskJoinFriend` (`0x7d`, `cS`): requestor name.
 pub fn encode_friend_recv_request(requestor_name: &str) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0x7d, 20 + requestor_name.len() * 2);
-    w.write_s(requestor_name).write_d(0);
+    let mut w = PacketWriter::with_capacity(0x7d, 16 + requestor_name.len() * 2);
+    w.write_s(requestor_name);
     w.finish(true)
 }
 
@@ -791,11 +791,14 @@ mod tests {
 
     #[test]
     fn friend_packets_match_c4_protocol_656() {
-        let req = encode_friend_recv_request("Alice");
+        let req = encode_friend_recv_request("Bob");
         let mut rr = PacketReader::new(&req);
         assert_eq!(rr.opcode(), Some(0x7d));
-        assert_eq!(rr.read_s().unwrap(), "Alice");
-        assert_eq!(rr.read_d().unwrap(), 0);
+        assert_eq!(rr.read_s().unwrap(), "Bob");
+        // 1 (op) + 8 ("Bob\0" UTF-16LE) = 9 bytes; padded with 4-byte checksum slot to 16 (cSd would be 24).
+        assert_eq!(req.len(), 16);
+        assert_eq!(rr.remaining(), 7);
+        assert!(rr.read_b(7).unwrap().iter().all(|&b| b == 0));
 
         let empty = encode_friend_list(&[]);
         let mut er = PacketReader::new(&empty);
