@@ -608,15 +608,15 @@ mod q335 {
     ];
 
     // All 42 hunting requests issued by Guild Member Tor (license 1: 3727..=3747, license 2: 3748..=3768).
-    struct TorRequest {
-        scroll: i32,
-        target: i32,
+    pub(super) struct TorRequest {
+        pub(super) scroll: i32,
+        pub(super) target: i32,
         qty: i64,
         adena: i64,
         license: i32,
     }
 
-    const REQUESTS: &[TorRequest] = &[
+    pub(super) const REQUESTS: &[TorRequest] = &[
         TorRequest { scroll: 3727, target: 3769, qty: 40, adena: 2090, license: 1 },
         TorRequest { scroll: 3728, target: 3770, qty: 50, adena: 6340, license: 1 },
         TorRequest { scroll: 3729, target: 3771, qty: 50, adena: 9480, license: 1 },
@@ -733,12 +733,17 @@ mod q335 {
         items.iter().filter(|&&(id, need)| ctx.count(id) >= need).count()
     }
 
+    fn has_live_crystal(ctx: &MidQuestContext) -> bool {
+        (BLOOD_CRYSTAL_1..=BLOOD_CRYSTAL_10).any(|id| ctx.has(id))
+    }
+
     fn try_crystal_upgrade(
         ctx: &MidQuestContext,
         rng: &mut impl FnMut() -> f64,
         out: &mut MidQuestOutcome,
     ) {
-        if !ctx.has(CYBELLIN_REQUEST) {
+        let dagger_equipped = ctx.count(CYBELLIN_DAGGER) > ctx.unequipped_count(CYBELLIN_DAGGER);
+        if !ctx.has(CYBELLIN_REQUEST) || !dagger_equipped {
             return;
         }
         let Some(current) = (BLOOD_CRYSTAL_1..BLOOD_CRYSTAL_10).find(|&id| ctx.has(id)) else {
@@ -890,21 +895,23 @@ mod q335 {
                 ))
             }
             CYBELLIN if ctx.is_started() && (ctx.has(LICENSE_1) || ctx.has(LICENSE_2)) => {
-                if !ctx.has(CYBELLIN_REQUEST) {
+                if !ctx.has(CYBELLIN_REQUEST) && !has_live_crystal(ctx) {
                     return MidQuestOutcome::html_only(page(
                         "Cybellin",
                         "Test my Blood Crystal on Leto or Harit Lizardmen. It can grow up to stage 10.",
                         &link(ID, "cyb_start", "Accept Cybellin's request"),
                     ));
                 }
-                if ctx.has(BLOOD_CRYSTAL_BROKEN) {
+                if ctx.has(BLOOD_CRYSTAL_BROKEN) && !has_live_crystal(ctx) {
                     return MidQuestOutcome::html_only(page(
                         "Cybellin",
                         "The crystal shattered. Take another if you wish to try again.",
                         &link(ID, "cyb_start", "Take a new Blood Crystal"),
                     ));
                 }
-                if BLOOD_CRYSTAL_REWARDS.iter().any(|&(id, _)| ctx.has(id)) {
+                if ctx.has(CYBELLIN_REQUEST)
+                    && BLOOD_CRYSTAL_REWARDS.iter().any(|&(id, _)| ctx.has(id))
+                {
                     return MidQuestOutcome::html_only(page(
                         "Cybellin",
                         "You carry a charged Blood Crystal. Turn it in or hunt more lizardmen.",
@@ -913,7 +920,7 @@ mod q335 {
                 }
                 MidQuestOutcome::html_only(page(
                     "Cybellin",
-                    "Strike Leto or Harit Lizardmen to charge the Blood Crystal.",
+                    "Equip Cybellin's Dagger and strike Leto or Harit Lizardmen to charge the Blood Crystal.",
                     "",
                 ))
             }
@@ -970,16 +977,10 @@ mod q335 {
                 ))
             }
             "quit" if ctx.active_npc_talk_id == GREY && ctx.is_started() => {
+                // Delegate to Abandon so an equipped Cybellin's Dagger (3471) does not fail item removal.
                 let mut out = MidQuestOutcome::none();
-                out.apply_step(step(
-                    take_all(ctx, ITEMS),
-                    Vec::new(),
-                    0,
-                    0,
-                    QuestStatus::Created,
-                    BTreeMap::new(),
-                ))
-                .sound(SOUND_FINISH);
+                out.abandon(ITEMS);
+                out.sound(SOUND_FINISH);
                 out.with_html(page("Guild Member Grey", "Your guild membership is closed.", ""))
             }
             "tor_turn_in" if ctx.active_npc_talk_id == TOR && ctx.is_started() => {
@@ -1010,7 +1011,9 @@ mod q335 {
                     return MidQuestOutcome::none();
                 };
                 let mut takes = take_all(ctx, &[req.scroll, req.target]);
-                push_take_all(&mut takes, ctx, LAUREL_PIN);
+                if ctx.has(LAUREL_PIN) {
+                    takes.push((LAUREL_PIN, 1));
+                }
                 let mut out = MidQuestOutcome::none();
                 out.apply_step(step(
                     takes,
@@ -1025,7 +1028,9 @@ mod q335 {
             "cyb_start"
                 if ctx.active_npc_talk_id == CYBELLIN
                     && ctx.is_started()
-                    && (ctx.has(LICENSE_1) || ctx.has(LICENSE_2)) =>
+                    && (ctx.has(LICENSE_1) || ctx.has(LICENSE_2))
+                    && !has_live_crystal(ctx)
+                    && (!ctx.has(CYBELLIN_REQUEST) || ctx.has(BLOOD_CRYSTAL_BROKEN)) =>
             {
                 let takes = take_all(ctx, &[BLOOD_CRYSTAL_BROKEN]);
                 let mut gives = vec![(BLOOD_CRYSTAL_1, 1)];
@@ -1046,17 +1051,24 @@ mod q335 {
                 ));
                 out.with_html(page(
                     "Cybellin",
-                    "Hunt Leto or Harit Lizardmen and bring back the charged Blood Crystal.",
+                    "Equip Cybellin's Dagger, hunt Leto or Harit Lizardmen, and bring back the charged Blood Crystal.",
                     "",
                 ))
             }
-            "cyb_reward" if ctx.active_npc_talk_id == CYBELLIN && ctx.is_started() => {
-                let Some(&(crystal_id, adena)) =
-                    BLOOD_CRYSTAL_REWARDS.iter().find(|&&(id, _)| ctx.has(id))
+            "cyb_reward"
+                if ctx.active_npc_talk_id == CYBELLIN
+                    && ctx.is_started()
+                    && ctx.has(CYBELLIN_REQUEST) =>
+            {
+                let Some(&(crystal_id, adena)) = BLOOD_CRYSTAL_REWARDS
+                    .iter()
+                    .rev()
+                    .find(|&&(id, _)| ctx.has(id))
                 else {
                     return MidQuestOutcome::none();
                 };
-                let takes = take_all(ctx, &[crystal_id, CYBELLIN_REQUEST]);
+                let mut takes = vec![(crystal_id, 1)];
+                push_take_all(&mut takes, ctx, CYBELLIN_REQUEST);
                 let mut out = MidQuestOutcome::none();
                 out.apply_step(step(
                     takes,
@@ -1237,13 +1249,13 @@ mod q335 {
                 try_crystal_upgrade(ctx, rng, &mut out);
             }
             582 => {
-                maybe_spawn(ctx, 3743, 3785, 5157, 10, rng, &mut out);
+                maybe_spawn(ctx, 3739, 3781, 5157, 10, rng, &mut out);
                 try_crystal_upgrade(ctx, rng, &mut out);
             }
             586 => {
                 maybe_drop(ctx, 3728, 3770, 50, 1, 89, rng, &mut out);
                 maybe_drop(ctx, TEST_2, 3717, 20, 1, 50, rng, &mut out);
-                maybe_spawn(ctx, 3760, 3802, 5158, 10, rng, &mut out);
+                maybe_spawn(ctx, 3743, 3785, 5158, 10, rng, &mut out);
             }
             588 => {
                 maybe_drop(ctx, 3728, 3770, 50, 1, 100, rng, &mut out);
@@ -1329,8 +1341,8 @@ mod q335 {
                 maybe_drop(ctx, 3752, 3794, 20, 3, 100, rng, &mut out);
             }
             5156 => maybe_drop(ctx, 3742, 3784, 1, 1, 100, rng, &mut out),
-            5157 => maybe_drop(ctx, 3743, 3785, 1, 1, 100, rng, &mut out),
-            5158 => maybe_drop(ctx, 3760, 3802, 1, 1, 100, rng, &mut out),
+            5157 => maybe_drop(ctx, 3739, 3781, 1, 1, 100, rng, &mut out),
+            5158 => maybe_drop(ctx, 3743, 3785, 1, 1, 100, rng, &mut out),
             5159 => maybe_drop(ctx, 3760, 3802, 1, 1, 100, rng, &mut out),
             5160 => maybe_drop(ctx, 3746, 3788, 1, 1, 100, rng, &mut out),
             5161 => maybe_drop(ctx, 3761, 3803, 1, 1, 100, rng, &mut out),
@@ -2042,7 +2054,7 @@ mod q343 {
     );
 
     const CEMA_TRADES: &[(&str, &str, i64, i32, i64)] = &[
-        ("trade_734", "10 Orbs -> Greater Haste Potion", 10, 734, 1),
+        ("trade_734", "10 Orbs -> Haste Potion", 10, 734, 1),
         ("trade_737", "15 Orbs -> Scroll of Resurrection", 15, 737, 1),
         ("trade_735", "20 Orbs -> Greater Swift Attack Potion", 20, 735, 1),
         ("trade_2508", "20 Orbs -> 10 Cursed Bones", 20, 2508, 10),
@@ -2284,7 +2296,7 @@ mod q343 {
             }
             "masha_start" if npc == MASHA && ctx.is_started() => {
                 let played = ctx.get_int("masha_plays");
-                if played >= 25 || ctx.count(NEBULITE_ORB) < 10 {
+                if ctx.get_int("masha_rps") != 0 || played >= 25 || ctx.count(NEBULITE_ORB) < 10 {
                     return MidQuestOutcome::none();
                 }
                 let npc_pick = 1 + rng_int(3, rng()); // 1=rock, 2=scissors, 3=paper
@@ -3134,7 +3146,7 @@ mod q351 {
         ("rom_11", "6 Bills -> 1 Crafted Leather + 210 Adena", 6, &[(1894, 1), (ADENA_ITEM_ID, 210)]),
         ("rom_12", "7 Bills -> 1 Synthetic Cokes + 280 Adena", 7, &[(1888, 1), (ADENA_ITEM_ID, 280)]),
         ("rom_13", "9 Bills -> 1 Varnish of Purity + 630 Adena", 9, &[(1887, 1), (ADENA_ITEM_ID, 630)]),
-        ("rom_15", "5 Bills -> 1 Reinforcing Agent", 5, &[(5220, 1)]),
+        ("rom_15", "5 Bills -> 1 Metal Hardener", 5, &[(5220, 1)]),
     ];
 
     pub const META: MidQuestMeta = standard_meta(
@@ -3933,7 +3945,7 @@ mod q355 {
                 } else if roll < 62 {
                     (vec![(STATUE_B, 1)], "A solid B-grade carving.")
                 } else if roll < 77 {
-                    (vec![(STATUE_C, 1)], "A fair C-grade piece.")
+                    (vec![(STATUE_C, 1)], "Alas, it is a forgery.")
                 } else {
                     (Vec::new(), "Alas, it is a forgery and crumbled.")
                 };
@@ -4545,14 +4557,97 @@ mod tests {
         let sp = on_kill(335, &hunt, 553, &mut fixed_rng(0.0));
         assert!(sp.actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtActor { npc_id: 5143, .. })));
 
-        // Cybellin blood crystal upgrade & shatter
+        // Every one of the 42 Tor requests must be reachable via direct drop or spawn -> boss drop.
+        let m335 = meta(335).unwrap();
+        for req in q335::REQUESTS {
+            let mut rctx = started_ctx(60, 0, 7745, 3);
+            rctx.item_counts.insert(req.scroll, 1);
+            let mut direct_drop = false;
+            let mut spawned = Vec::new();
+            for &mob in m335.kill_npcs {
+                let out = on_kill(335, &rctx, mob, &mut fixed_rng(0.0));
+                for act in out.actions {
+                    match act {
+                        MidQuestAction::GiveQuestDrop { item_id, .. } if item_id == req.target => {
+                            direct_drop = true;
+                        }
+                        MidQuestAction::SpawnAtActor { npc_id, .. } => spawned.push(npc_id),
+                        _ => {}
+                    }
+                }
+            }
+            let spawn_drop = spawned.iter().any(|&boss| {
+                on_kill(335, &rctx, boss, &mut fixed_rng(0.0)).actions.iter().any(|a| {
+                    matches!(a, MidQuestAction::GiveQuestDrop { item_id, .. } if *item_id == req.target)
+                })
+            });
+            assert!(
+                direct_drop || spawn_drop,
+                "Q335 Tor request {} (target {}) has no reachable drop or spawn in on_kill",
+                req.scroll,
+                req.target
+            );
+        }
+
+        // tor_cancel deducts only 1 Laurel Leaf Pin (3694), not the entire stack.
+        let mut cancel_ctx = started_ctx(45, 0, 7745, 2);
+        cancel_ctx.item_counts.insert(3692, 1);
+        cancel_ctx.item_counts.insert(3727, 1);
+        cancel_ctx.item_counts.insert(3694, 5);
+        assert!(step_of(&on_event(335, &cancel_ctx, "tor_cancel", &mut fixed_rng(0.0))).takes.contains(&(3694, 1)));
+
+        // quit delegates to Abandon so an equipped Cybellin's Dagger (3471) does not fail SQLite deletion.
+        let mut quit_ctx = started_ctx(45, 0, 7744, 2);
+        quit_ctx.item_counts.insert(3471, 1);
+        quit_ctx.item_counts.insert(3692, 1);
+        let q_out = on_event(335, &quit_ctx, "quit", &mut fixed_rng(0.0));
+        assert!(q_out.actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if quest_items == m335.quest_items)));
+
+        // Cybellin blood crystal requires equipped Cybellin's Dagger (3471).
         let mut cyb = started_ctx(45, 0, 7746, 2);
+        cyb.item_counts.insert(3692, 1);
         cyb.item_counts.insert(3697, 1);
         cyb.item_counts.insert(3698, 1);
+        assert!(on_kill(335, &cyb, 578, &mut fixed_rng(0.0)).actions.is_empty());
+        cyb.item_counts.insert(3471, 1);
+        cyb.unequipped_item_counts.insert(3471, 1);
+        assert!(on_kill(335, &cyb, 578, &mut fixed_rng(0.0)).actions.is_empty());
+        cyb.unequipped_item_counts.clear();
         let up = on_kill(335, &cyb, 578, &mut fixed_rng(0.0));
         assert!(up.actions.contains(&MidQuestAction::GiveItem { item_id: 3699, amount: 1 }));
         let brk = on_kill(335, &cyb, 578, &mut fixed_rng(0.9));
         assert!(brk.actions.contains(&MidQuestAction::GiveItem { item_id: 3708, amount: 1 }));
+
+        // cyb_start rejects duplicate minting while holding a live crystal or active request without broken crystal.
+        assert!(on_event(335, &cyb, "cyb_start", &mut fixed_rng(0.0)).actions.is_empty());
+        cyb.item_counts.remove(&3698);
+        assert!(on_event(335, &cyb, "cyb_start", &mut fixed_rng(0.0)).actions.is_empty());
+        assert!(on_talk(335, &cyb, 7746, &mut fixed_rng(0.0)).html.as_deref().is_some_and(|h| extract_event_links(335, h).is_empty()));
+
+        // cyb_reward requires CYBELLIN_REQUEST, picks highest-purity crystal, and takes qty 1 only.
+        let mut cyb_rw = started_ctx(45, 0, 7746, 2);
+        cyb_rw.item_counts.insert(3699, 2);
+        cyb_rw.item_counts.insert(3707, 2);
+        assert!(on_event(335, &cyb_rw, "cyb_reward", &mut fixed_rng(0.0)).actions.is_empty());
+        cyb_rw.item_counts.insert(3697, 1);
+        let rw_out = on_event(335, &cyb_rw, "cyb_reward", &mut fixed_rng(0.0));
+        let rw_step = step_of(&rw_out);
+        assert_eq!(rw_step.gives, vec![(57, 870_400)]);
+        assert!(rw_step.takes.contains(&(3707, 1)));
+        assert!(!rw_step.takes.iter().any(|&(id, _)| id == 3699));
+
+        // Verify post-start / secondary NPC emitted links resolve via event_npcs.
+        let mut tor_board = started_ctx(60, 0, 7745, 3);
+        tor_board.item_counts.insert(3693, 1);
+        for ev in extract_event_links(335, on_talk(335, &tor_board, 7745, &mut fixed_rng(0.0)).html.as_deref().unwrap_or("")) {
+            assert_event_valid_for_npc(335, 7745, &ev);
+        }
+        for ev in extract_event_links(335, on_talk(335, &cyb_rw, 7746, &mut fixed_rng(0.0)).html.as_deref().unwrap_or("")) {
+            assert_event_valid_for_npc(335, 7746, &ev);
+        }
+        for ev in extract_event_links(335, on_talk(335, &quit_ctx, 7744, &mut fixed_rng(0.0)).html.as_deref().unwrap_or("")) {
+            assert_event_valid_for_npc(335, 7744, &ev);
+        }
     }
 
     #[test]
@@ -4595,17 +4690,57 @@ mod tests {
 
     #[test]
     fn q343_q344_q345_q351_core_flows() {
-        // Q343 Cema + Icarus + Trumpin
+        // Q343 Cema + Icarus + Masha active-round guard + Trumpin
         let mut c343 = started_ctx(40, 12, 7834, 1);
         c343.item_counts.insert(4364, 200);
         assert_eq!(step_of(&on_event(343, &c343, "trade_4365", &mut fixed_rng(0.0))).gives, vec![(4365, 1)]);
         c343.active_npc_talk_id = 7835;
         c343.item_counts.insert(4365, 1);
         assert_eq!(step_of(&on_event(343, &c343, "icarus_drink", &mut fixed_rng(0.0))).gives, vec![(955, 1)]);
+        c343.active_npc_talk_id = 7934;
+        c343.variables.insert("masha_rps".to_owned(), "2".to_owned());
+        assert!(on_event(343, &c343, "masha_start", &mut fixed_rng(0.0)).actions.is_empty());
         c343.active_npc_talk_id = 7935;
         c343.variables.insert("trumpin_active".to_owned(), "1".to_owned());
         c343.variables.insert("trumpin_streak".to_owned(), "4".to_owned());
         assert_eq!(step_of(&on_event(343, &c343, "trumpin_heads", &mut fixed_rng(0.0))).gives, vec![(4364, 310)]);
+
+        // Secondary NPC emitted links across Q336, Q343, Q345, Q351, Q355 must match event_npcs.
+        let mut sec_336 = started_ctx(60, 0, 7232, 3);
+        sec_336.item_counts.insert(3813, 1);
+        for &npc in &[7232, 7078, 7092, 7847, 7165, 7200, 7688, 7183, 7673, 7696] {
+            sec_336.active_npc_talk_id = npc;
+            for ev in extract_event_links(336, on_talk(336, &sec_336, npc, &mut fixed_rng(0.0)).html.as_deref().unwrap_or("")) {
+                assert_event_valid_for_npc(336, npc, &ev);
+            }
+        }
+        let mut b336 = started_ctx(60, 0, 7702, 1);
+        b336.item_counts.insert(3811, 1);
+        for ev in extract_event_links(336, on_talk(336, &b336, 7702, &mut fixed_rng(0.0)).html.as_deref().unwrap_or("")) {
+            assert_event_valid_for_npc(336, 7702, &ev);
+        }
+        for (qid, npc, cond, items) in [
+            (343, 7834, 1, vec![(4364, 400)]),
+            (343, 7835, 1, vec![(4365, 1)]),
+            (343, 7934, 1, vec![(4364, 10)]),
+            (343, 7935, 1, vec![(4364, 10)]),
+            (344, 7754, 3, vec![]),
+            (344, 7754, 5, vec![]),
+            (345, 7912, 2, vec![]),
+            (345, 7971, 1, vec![(4280, 3)]),
+            (345, 7973, 3, vec![(4281, 1), (4274, 1), (4275, 1), (4276, 1), (4277, 1), (4278, 1)]),
+            (351, 7969, 1, vec![(4297, 5), (4298, 2)]),
+            (351, 7897, 2, vec![(4407, 10)]),
+            (355, 7929, 1, vec![(4350, 1)]),
+        ] {
+            let mut sctx = started_ctx(60, 12, npc, cond);
+            for (iid, qty) in items {
+                sctx.item_counts.insert(iid, qty);
+            }
+            for ev in extract_event_links(qid, on_talk(qid, &sctx, npc, &mut fixed_rng(0.0)).html.as_deref().unwrap_or("")) {
+                assert_event_valid_for_npc(qid, npc, &ev);
+            }
+        }
 
         // Q344 Gilmore relic path
         let mut c344 = started_ctx(48, 0, 7754, 1);
