@@ -3720,6 +3720,7 @@ fn hot_physical_skills_use_loaded_soulshot() {
     let bc_pkts = request_skill(&mut backstab_control, 30);
     let _ = land_skill(&mut backstab_control, skill_started_time_for(&bc_pkts, 30));
     let bc_dmg = bc_hp - backstab_control.entity_hp(backstab_control.mob_id);
+    assert!(bc_dmg > 0.0, "Backstab control must land positive damage from behind");
 
     let mut blow_bs = build_world(
         "shot_mortal_then_backstab",

@@ -2725,6 +2725,7 @@ fn consume_pet_food_item(
     let Ok(res) = tx_res else {
         return false;
     };
+    let mut emit_not_hungry_msg = false;
     let new_load = compute_pet_load(world_data, &res.pet.inventory);
     if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
         s.pet_inventory = res.pet.inventory;
@@ -2733,10 +2734,12 @@ fn consume_pet_food_item(
         if s.pet_fed > 0 {
             s.starving_since_ms = None;
             s.starving_warning_sent = false;
-            if s.pet_max_fed > 0
+            if s.hungry_warning_active
+                && s.pet_max_fed > 0
                 && i64::from(s.pet_fed).saturating_mul(10) > i64::from(s.pet_max_fed)
             {
                 s.hungry_warning_active = false;
+                emit_not_hungry_msg = true;
             }
         }
     }
@@ -2748,6 +2751,10 @@ fn consume_pet_food_item(
         }],
     );
     queue_send(&mut state.sessions, owner_conn, &msg, outbound);
+    if emit_not_hungry_msg {
+        let recovered = encode_console_text(SYSMSG_PET_NOT_HUNGRY, &[]);
+        queue_send(&mut state.sessions, owner_conn, &recovered, outbound);
+    }
     send_pet_item_list(world_data, state, owner_conn, npc_id, outbound);
     true
 }
@@ -10791,14 +10798,43 @@ mod tests {
             "<1% (>0) fed must NOT arm starvation deletion timer"
         );
 
-        // Recover above 10%: emits SysMsg 596 and clears hungry warning.
+        // Recover above 10% via real consume_pet_food_item: emits SysMsg 596 and clears hungry warning.
         out.clear();
-        if let Some(ps) = state.npc_world.summons.get_mut(&pet_id) {
-            ps.pet_fed = (ps.pet_max_fed / 2).max(20);
-            ps.next_feed_tick_ms = now_ms + 10_000;
+        let gain = pet_food_gain(2515);
+        assert!(gain > 0, "Wolf Food (2515) must provide positive feed gain");
+        let needed = {
+            let ps = state.npc_world.summons.get_mut(&pet_id).unwrap();
+            let threshold = ps.pet_max_fed / 10 + 1;
+            let count = ((threshold - ps.pet_fed).max(1) + gain - 1) / gain;
+            ps.pet_inventory.push(PetInventoryItemRecord {
+                id: 5001,
+                self_id: 2515,
+                name: "Food for Wolves".into(),
+                amount: i64::from(count),
+                enchant: 0,
+                equipped: false,
+            });
+            count
+        };
+        persist_pet_state(&store, &state, pet_id);
+        for _ in 0..needed {
+            assert!(
+                consume_pet_food_item(
+                    &world_data,
+                    &store,
+                    &mut state,
+                    1,
+                    i64::from(player_id),
+                    pet_id,
+                    control_item_id,
+                    5001,
+                    2515,
+                    &mut out,
+                ),
+                "consume_pet_food_item must succeed"
+            );
         }
-        tick_summons(&world_data, &store, &mut state, now_ms + 10_000, &mut out);
-        assert!(sysmsgs(&out).contains(&596), "must emit 596 above 10% fed: {:?}", sysmsgs(&out));
+        assert!(sysmsgs(&out).contains(&596), "consume_pet_food_item must emit 596 above 10% fed: {:?}", sysmsgs(&out));
         assert!(!state.npc_world.summons[&pet_id].hungry_warning_active);
         assert!(state.npc_world.summons[&pet_id].starving_since_ms.is_none());
 
