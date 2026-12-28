@@ -165,6 +165,11 @@ fn parse_bingo_board(raw: Option<&str>) -> Option<[u8; 9]> {
     Some(board)
 }
 
+fn parse_pick_digit(event: &str) -> Option<u8> {
+    let bytes = event.strip_prefix("pick_")?.as_bytes();
+    (bytes.len() == 1 && (b'1'..=b'9').contains(&bytes[0])).then(|| bytes[0] - b'0')
+}
+
 // =========================================================================
 // Q359: For Sleepless Deadmen (Lv60+, repeatable)
 // https://l2hub.info/c4/quests/359
@@ -922,8 +927,12 @@ fn q367_on_event(
             .sound(SOUND_FINISH);
             out.with_html(page(
                 who,
-                "Thank you! Here is your dye. Speak with me again if you wish to charge another lamp.",
-                &link(367, "quit", "Quit quest."),
+                "Thank you! Here is your dye. Request a new Titan Lamp anytime to charge another.",
+                &format!(
+                    "{}<br>{}",
+                    link(367, "reissue", "Request a new Titan Lamp."),
+                    link(367, "quit", "Quit quest.")
+                ),
             ))
         }
         "replace_broken"
@@ -2099,7 +2108,7 @@ fn q384_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     ))
 }
 
-fn q384_clear_bingo(ctx: &MidQuestContext) -> BTreeMap<String, String> {
+fn clear_bingo(ctx: &MidQuestContext) -> BTreeMap<String, String> {
     let mut vars = with_cond(ctx, 1);
     vars.remove("bingo_active");
     vars.remove("bingo_stake");
@@ -2157,16 +2166,10 @@ fn q384_on_event(
             ))
         }
         _ => {
-            let Some(d_str) = event.strip_prefix("pick_") else {
+            let Some(digit) = parse_pick_digit(event) else {
                 return MidQuestOutcome::none();
             };
-            let Ok(digit) = d_str.parse::<u8>() else {
-                return MidQuestOutcome::none();
-            };
-            if !ctx.is_started()
-                || ctx.get("bingo_active") != Some("1")
-                || !(1..=9).contains(&digit)
-            {
+            if !ctx.is_started() || ctx.get("bingo_active") != Some("1") {
                 return MidQuestOutcome::none();
             }
             let Some(board) = parse_bingo_board(ctx.get("bingo_board")) else {
@@ -2233,7 +2236,7 @@ fn q384_on_event(
                 Vec::new(),
                 gives.clone(),
                 QuestStatus::Started,
-                q384_clear_bingo(ctx),
+                clear_bingo(ctx),
             ))
             .sound(if gives.is_empty() {
                 SOUND_MIDDLE
@@ -2409,16 +2412,10 @@ fn q386_on_event(
             ))
         }
         _ => {
-            let Some(d_str) = event.strip_prefix("pick_") else {
+            let Some(digit) = parse_pick_digit(event) else {
                 return MidQuestOutcome::none();
             };
-            let Ok(digit) = d_str.parse::<u8>() else {
-                return MidQuestOutcome::none();
-            };
-            if !ctx.is_started()
-                || ctx.get("bingo_active") != Some("1")
-                || !(1..=9).contains(&digit)
-            {
+            if !ctx.is_started() || ctx.get("bingo_active") != Some("1") {
                 return MidQuestOutcome::none();
             }
             let Some(board) = parse_bingo_board(ctx.get("bingo_board")) else {
@@ -2477,7 +2474,7 @@ fn q386_on_event(
                 Vec::new(),
                 gives,
                 QuestStatus::Started,
-                q384_clear_bingo(ctx),
+                clear_bingo(ctx),
             ))
             .sound(if qty > 0 { SOUND_FINISH } else { SOUND_MIDDLE });
             out.with_html(page(who, &msg, ""))
@@ -2521,7 +2518,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             360 => ("Plunder Their Supplies", Q360_NPCS, Q360_NPCS, Q360_KILL_NPCS, Q360_QUEST_ITEMS, true, true, false),
             365 => ("Devil's Legacy", Q365_NPCS, Q365_START_NPCS, Q365_KILL_NPCS, Q365_QUEST_ITEMS, true, true, true),
             366 => ("Silver Haired Shaman", Q366_NPCS, Q366_NPCS, Q366_KILL_NPCS, Q366_QUEST_ITEMS, true, true, false),
-            367 => ("Electrifying Recharge!", Q367_NPCS, Q367_NPCS, Q367_MOBS, Q367_QUEST_ITEMS, true, false, false),
+            367 => ("Electrifying Recharge!", Q367_NPCS, Q367_NPCS, &[][..], Q367_QUEST_ITEMS, false, false, false),
             368 => ("Trespassing into the Sacred Area", Q368_NPCS, Q368_NPCS, Q368_KILL_NPCS, Q368_QUEST_ITEMS, true, true, false),
             371 => ("Shriek of Ghosts", Q371_NPCS, Q371_START_NPCS, Q371_KILL_NPCS, Q371_QUEST_ITEMS, true, true, true),
             374 => ("Whisper of Dreams, Part 1", Q374_NPCS, Q374_START_NPCS, Q374_KILL_NPCS, Q374_QUEST_ITEMS, true, true, true),
@@ -2584,9 +2581,9 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         (383, "open_chest") => MidEventNpcs::One(Q383_CHEST),
         (384, "start" | "quit") => MidEventNpcs::One(Q384_CLIFF),
         (384, "play_10" | "play_100") => MidEventNpcs::Many(Q384_NPCS),
-        (384, ev) if ev.starts_with("pick_") => MidEventNpcs::Many(Q384_NPCS),
+        (384, ev) if parse_pick_digit(ev).is_some() => MidEventNpcs::Many(Q384_NPCS),
         (386, "start" | "quit" | "play_100") => MidEventNpcs::One(Q386_ROMP),
-        (386, ev) if ev.starts_with("pick_") => MidEventNpcs::One(Q386_ROMP),
+        (386, ev) if parse_pick_digit(ev).is_some() => MidEventNpcs::One(Q386_ROMP),
         _ => MidEventNpcs::None,
     }
 }
@@ -2678,7 +2675,6 @@ pub fn on_kill(
         360 => q360_on_kill(ctx, npc_id, rng),
         365 => q365_on_kill(ctx, npc_id, rng),
         366 => q366_on_kill(ctx, npc_id, rng),
-        367 => q367_charge_step(ctx, npc_id, rng),
         368 => q368_on_kill(ctx, npc_id, rng),
         371 => q371_on_kill(ctx, npc_id, rng),
         374 => q374_on_kill(ctx, npc_id, rng),
@@ -2896,6 +2892,8 @@ mod tests {
         let ok = MidQuestContext { level: 37, ..Default::default() };
         assert_eq!(step_of(&on_event(367, &ok, "start", &mut fixed_rng(0.0))).gives, vec![(Q367_LAMP_1, 1)]);
         assert_eq!(attack_npcs(367), &[Q367_CATHEROK]);
+        assert!(meta(367).unwrap().kill_npcs.is_empty());
+        assert!(!meta(367).unwrap().has_on_kill);
 
         // Duplicate-stack guard: highest lamp tier chosen and only 1 taken.
         let mut ctx = started(1);
@@ -2908,17 +2906,23 @@ mod tests {
         assert_eq!(charged.variables.get("cond").map(String::as_str), Some("2"));
         // Zero damage ignored on attack.
         assert!(on_attack(367, &ctx, Q367_CATHEROK, 0, &mut fixed_rng(0.25)).actions.is_empty());
-        // Roll 0.05 -> rng_int(100)=5 -> breaks lamp -> 5880.
-        let broke = step_of(&on_kill(367, &ctx, Q367_CATHEROK, &mut fixed_rng(0.05)));
+        // Roll 0.05 -> rng_int(100)=5 -> breaks lamp -> 5880 on attack.
+        let broke = step_of(&on_attack(367, &ctx, Q367_CATHEROK, 10, &mut fixed_rng(0.05)));
         assert_eq!(broke.gives, vec![(Q367_LAMP_BROKEN, 1)]);
+        // on_kill must NOT double-roll on lethal blows (combat.rs runs on_npc_attacked before death).
+        assert!(on_kill(367, &ctx, Q367_CATHEROK, &mut fixed_rng(0.25)).actions.is_empty());
+        assert!(on_kill(367, &ctx, Q367_CATHEROK, &mut fixed_rng(0.05)).actions.is_empty());
         // Roll 0.50 -> no change.
         assert!(on_attack(367, &ctx, Q367_CATHEROK, 10, &mut fixed_rng(0.50)).actions.is_empty());
 
         // Anti-mint: cannot reissue while holding a lamp.
         assert!(on_event(367, &ctx, "reissue", &mut fixed_rng(0.0)).actions.is_empty());
-        // Reward consumes 1x 5879 and picks from 13 dyes (incl. 4445).
+        // Reward consumes 1x 5879, picks from 13 dyes (incl. 4445), and offers reissue + quit links.
         ctx.item_counts.insert(Q367_LAMP_5, 1);
-        let r_lo = step_of(&on_event(367, &ctx, "reward", &mut fixed_rng(0.0)));
+        let rew_out = on_event(367, &ctx, "reward", &mut fixed_rng(0.0));
+        assert!(rew_out.html.as_deref().unwrap().contains("quest 367 reissue"));
+        assert!(rew_out.html.as_deref().unwrap().contains("quest 367 quit"));
+        let r_lo = step_of(&rew_out);
         let r_hi = step_of(&on_event(367, &ctx, "reward", &mut fixed_rng(0.9999)));
         assert_eq!(r_lo.gives, vec![(4553, 1)]);
         assert_eq!(r_hi.gives, vec![(4445, 1)]);
@@ -3082,7 +3086,14 @@ mod tests {
         // Q384 start + active-round overwrite guard + 3-line & 0-line payout.
         let mut q384 = started(1);
         q384.item_counts.insert(Q384_MEDAL, 200);
-        assert!(on_event(384, &q384, "play_10", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(_))));
+        let p384_10 = step_of(&on_event(384, &q384, "play_10", &mut fixed_rng(0.0)));
+        assert_eq!(p384_10.takes, vec![(Q384_MEDAL, 10)]);
+        assert_eq!(p384_10.variables.get("bingo_picked").map(String::as_str), Some(""));
+        assert_eq!(p384_10.variables.get("bingo_stake").map(String::as_str), Some("10"));
+        let p384_100 = step_of(&on_event(384, &q384, "play_100", &mut fixed_rng(0.0)));
+        assert_eq!(p384_100.takes, vec![(Q384_MEDAL, 100)]);
+        assert_eq!(p384_100.variables.get("bingo_picked").map(String::as_str), Some(""));
+        assert_eq!(p384_100.variables.get("bingo_stake").map(String::as_str), Some("100"));
         q384.variables.insert("bingo_active".to_owned(), "1".to_owned());
         q384.variables.insert("bingo_stake".to_owned(), "100".to_owned());
         q384.variables.insert("bingo_board".to_owned(), "1,2,3,4,5,6,7,8,9".to_owned());
@@ -3090,8 +3101,12 @@ mod tests {
         // Cannot overwrite active round with play_10 or play_100.
         assert!(on_event(384, &q384, "play_10", &mut fixed_rng(0.0)).actions.is_empty());
         assert!(on_event(384, &q384, "play_100", &mut fixed_rng(0.0)).actions.is_empty());
-        // Cannot duplicate pick.
-        assert!(on_event(384, &q384, "pick_1", &mut fixed_rng(0.0)).actions.is_empty());
+        // Reject malformed pick_ events (leading +, leading 0, out of range) and duplicates.
+        for bad in ["pick_1", "pick_+7", "pick_07", "pick_0", "pick_10"] {
+            assert!(on_event(384, &q384, bad, &mut fixed_rng(0.0)).actions.is_empty(), "Q384 must reject {bad}");
+        }
+        assert_eq!(event_npcs(384, "pick_+7"), MidEventNpcs::None);
+        assert_eq!(event_npcs(384, "pick_07"), MidEventNpcs::None);
         let win3 = step_of(&on_event(384, &q384, "pick_7", &mut fixed_rng(0.0)));
         assert_eq!(win3.gives, vec![(883, 1)]);
         assert!(!win3.variables.contains_key("bingo_active"));
@@ -3100,13 +3115,21 @@ mod tests {
         let win0 = step_of(&on_event(384, &q384, "pick_8", &mut fixed_rng(0.6)));
         assert_eq!(win0.gives, vec![(2437, 1), (2463, 1)]);
 
-        // Q386 active-round overwrite guard + 3-line (4 parts) & 0-line (10 parts) & 2-line (0 parts).
+        // Q386 start + active-round overwrite guard + 3-line (4 parts) & 0-line (10 parts) & 2-line (0 parts).
         let mut q386 = started(1);
         q386.item_counts.insert(Q386_ORE, 200);
+        let p386_100 = step_of(&on_event(386, &q386, "play_100", &mut fixed_rng(0.0)));
+        assert_eq!(p386_100.takes, vec![(Q386_ORE, 100)]);
+        assert_eq!(p386_100.variables.get("bingo_picked").map(String::as_str), Some(""));
         q386.variables.insert("bingo_active".to_owned(), "1".to_owned());
         q386.variables.insert("bingo_board".to_owned(), "1,2,3,4,5,6,7,8,9".to_owned());
         q386.variables.insert("bingo_picked".to_owned(), "1,2,3,4,5".to_owned());
         assert!(on_event(386, &q386, "play_100", &mut fixed_rng(0.0)).actions.is_empty());
+        for bad in ["pick_+7", "pick_07", "pick_0", "pick_10"] {
+            assert!(on_event(386, &q386, bad, &mut fixed_rng(0.0)).actions.is_empty(), "Q386 must reject {bad}");
+        }
+        assert_eq!(event_npcs(386, "pick_+7"), MidEventNpcs::None);
+        assert_eq!(event_npcs(386, "pick_07"), MidEventNpcs::None);
         let r3 = step_of(&on_event(386, &q386, "pick_7", &mut fixed_rng(0.0)));
         assert_eq!(r3.gives, vec![(5529, 4)]);
         let r2 = step_of(&on_event(386, &q386, "pick_6", &mut fixed_rng(0.0)));

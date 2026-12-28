@@ -796,7 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn all_106_mid_quests_have_unique_ids_and_valid_meta() {
+    fn all_mid_quests_have_unique_ids_and_valid_meta() {
         let ids = all_ids();
         assert_eq!(ids.len(), 119);
         let mut sorted = ids.clone();
