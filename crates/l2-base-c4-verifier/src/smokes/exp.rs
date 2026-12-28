@@ -597,6 +597,14 @@ mod tests {
         .unwrap();
         assert!(verify_gremlin_catalog_and_exp_table(&base).is_ok());
 
+        // Verify level^2 scaling and rounding (2^2 * 7.2 = 28.8 -> 29, not floor 28).
+        fs::write(
+            npcs_dir.join("c4_mobius_monsters.json"),
+            r#"[{"selfId": 5198, "template": {"level": 2}, "rewards": {"exp": 7.2, "sp": 2}}]"#,
+        )
+        .unwrap();
+        assert!(verify_gremlin_catalog_and_exp_table(&base).is_ok());
+
         // Negative control: wrong reward fails loudly.
         fs::write(
             npcs_dir.join("c4_mobius_monsters.json"),

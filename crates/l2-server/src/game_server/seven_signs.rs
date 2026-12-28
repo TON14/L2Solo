@@ -455,7 +455,7 @@ impl SevenSignsState {
                 self.owners,
                 self.previous_owners.unwrap_or(self.owners),
             ),
-            _ => (0, self.owners, self.owners),
+            _ => (0, [0; 4], self.owners),
         };
         let mut seal_owners = [0u8; 3];
         let mut messages = [0u16; 3];
@@ -6145,7 +6145,7 @@ mod tests {
                 let sid = r.read_c().unwrap();
                 let owner = r.read_c().unwrap();
                 let msg = r.read_h().unwrap() as u16;
-                let _ = r.read_h().unwrap();
+                assert_eq!(r.read_h().unwrap(), 0);
                 *entry = (sid, owner, msg);
             }
             (page, period, winner, seals)
@@ -6194,7 +6194,9 @@ mod tests {
         assert_eq!(winner2, SIDE_DUSK);
         assert_eq!(seals2[1], (2, 0, 1292));
 
-        // Negative control during SSQ_PREPARE: winner is gated to 0 and all messages are 1294.
+        // Negative control during SSQ_PREPARE: winner and outcome owners are gated to 0
+        // (even when prior-cycle owners are non-zero) and all messages are 1294.
+        st.owners = [0, SIDE_DUSK, SIDE_DAWN, SIDE_DUSK];
         st.period = SSQ_PREPARE;
         let (_, p_prep, w_prep, s_prep) = parse_page4(&st.status_packet(0, 4, 0));
         assert_eq!((p_prep, w_prep), (SSQ_PREPARE, 0));
