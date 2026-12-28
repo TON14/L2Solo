@@ -4497,6 +4497,33 @@ mod tests {
         );
         assert!(!hidden.visible);
 
+        // Tutorial quests absent from NA C4 questname-e.dat stay in runtime/DB state
+        // but must not leak into QuestList (0x80); normal quests (258, 507) remain visible.
+        let reg = QuestRegistry::global();
+        let mut tutorial_records = Vec::new();
+        for qid in [201, 202, 203, 204, 205, 206, 207, 208, 255] {
+            let h = reg.get(qid).unwrap_or_else(|| panic!("tutorial quest {qid} registered"));
+            assert!(!h.client_journal(), "tutorial quest {qid} must be hidden from QuestList (0x80)");
+            let mut vars = BTreeMap::new();
+            vars.insert("cond".to_string(), "1".to_string());
+            tutorial_records.push(CharacterQuestRecord {
+                quest_id: qid,
+                state: "started".to_string(),
+                variables: vars,
+            });
+        }
+        assert!(active_quest_entries(&tutorial_records).is_empty());
+        assert_eq!(tutorial_records.len(), 9);
+        assert!(reg.get(507).expect("Q507 registered").client_journal());
+        let mut q507_vars = BTreeMap::new();
+        q507_vars.insert("cond".to_string(), "1".to_string());
+        tutorial_records.push(CharacterQuestRecord {
+            quest_id: 507,
+            state: "started".to_string(),
+            variables: q507_vars,
+        });
+        assert_eq!(active_quest_entries(&tutorial_records), vec![507, 1]);
+
         // Abort gate handler contract: missing / non-started / CAS fail / custom / fallback.
         let empty = std::collections::BTreeMap::new();
         let empty_vars = std::collections::BTreeMap::new();
