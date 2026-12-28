@@ -280,6 +280,7 @@ struct BoatLegDef {
 #[derive(Clone, Copy, Debug)]
 struct BoatDef {
     object_id: i32,
+    initial_x_offset: i32,
     stations: &'static [StationDef],
     leg_ab: BoatLegDef,
     leg_ba: BoatLegDef,
@@ -288,6 +289,7 @@ struct BoatDef {
 const BOAT_DEFS: &[BoatDef] = &[
     BoatDef {
         object_id: BOAT_TI_GLUDIN_ID,
+        initial_x_offset: 0,
         stations: STATIONS_TI_GLUDIN,
         leg_ab: BoatLegDef {
             name: "Talking Island -> Gludin Harbor",
@@ -308,6 +310,8 @@ const BOAT_DEFS: &[BoatDef] = &[
     },
     BoatDef {
         object_id: BOAT_TI_GIRAN_ID,
+        // Offset east from 600_001's berth at TI Harbor (-96_622 -> -95_600) so the two ships do not overlap on spawn.
+        initial_x_offset: 1_022,
         stations: STATIONS_GIRAN_TI,
         leg_ab: BoatLegDef {
             name: "Talking Island -> Giran Harbor",
@@ -320,7 +324,7 @@ const BOAT_DEFS: &[BoatDef] = &[
         leg_ba: BoatLegDef {
             name: "Giran Harbor -> Talking Island",
             ticket_id: Some(TICKET_GIRAN_TO_TI),
-            kick_pos: Waypoint { x: 48_200, y: 190_200, z: -3_520 },
+            kick_pos: Waypoint { x: 46_763, y: 187_041, z: -3_451 },
             dock_heading: 49_152,
             dock_station_idx: 0,
             dest_station_idx: 19,
@@ -328,6 +332,7 @@ const BOAT_DEFS: &[BoatDef] = &[
     },
     BoatDef {
         object_id: BOAT_INNADRIL_TOUR_ID,
+        initial_x_offset: 0,
         stations: STATIONS_INNADRIL_TOUR,
         leg_ab: BoatLegDef {
             name: "Innadril Harbor Tour Loop",
@@ -348,6 +353,7 @@ const BOAT_DEFS: &[BoatDef] = &[
     },
     BoatDef {
         object_id: BOAT_GLUDIN_RUNE_ID,
+        initial_x_offset: 0,
         stations: STATIONS_GLUDIN_RUNE,
         leg_ab: BoatLegDef {
             name: "Gludin Harbor -> Rune Harbor",
@@ -423,7 +429,7 @@ impl BoatState {
             def,
             direction: BoatDirection::Ab,
             phase: BoatPhase::Docked,
-            x: f64::from(start.x),
+            x: f64::from(start.x.saturating_add(def.initial_x_offset)),
             y: f64::from(start.y),
             z: f64::from(start.z),
             heading: def.leg_ab.dock_heading,
@@ -1959,10 +1965,11 @@ mod tests {
                 f64::from(rune_kick.y)
             ) <= BOARDING_RADIUS
         );
-        // Route 2 starts docked at Talking Island Harbor (station 19) to match Harbor Firon offers.
+        // Route 2 starts docked at Talking Island Harbor offset east of 600_001 (-95_600) to avoid overlap.
         let giran_ti = &mgr.boats[&BOAT_TI_GIRAN_ID];
-        assert_eq!(giran_ti.int_pos(), (-96_622, 261_660, -3_610));
+        assert_eq!(giran_ti.int_pos(), (-95_600, 261_660, -3_610));
         assert_eq!(giran_ti.def.leg_ba.dock_station_idx, 0);
+        assert_eq!(giran_ti.def.leg_ba.kick_pos, Waypoint { x: 46_763, y: 187_041, z: -3_451 });
         let giran_dock = giran_ti.def.stations[0];
         assert_eq!((giran_dock.x, giran_dock.y, giran_dock.z), (48_950, 190_613, -3_610));
     }

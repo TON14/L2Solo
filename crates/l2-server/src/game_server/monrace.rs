@@ -2,16 +2,19 @@
 //!
 //! Models the canonical 8-lane Monster Derby Track with its 24 runner templates,
 //! deterministic 5-phase race cycle (`Betting -> Closed -> Running -> Finished -> Cooldown`),
-//! `MonRaceInfo (0xdd)` packet encoding, and overflow-safe pari-mutuel odds/payout math.
+//! and `MonRaceInfo (0xdd)` packet encoding.
 //!
-//! Broadcasts `0xdd` only to online players inside the Monster Derby Track arena
-//! radius around `(12_661, 183_400, -3_560)` (music `S_Race`, start sound
-//! `ItemSound2.race_start`); zero allocations or packet encodes run when no
-//! players are nearby.
+//! **Live today:** `tick_monrace` advances `state.sim.monrace` per world instance
+//! (no global state or mutex) and broadcasts `MonRaceInfo (0xdd)` only to online
+//! players within `3_500` units of `(12_661, 183_400)`, with zero heap allocations
+//! when nobody is nearby.
+//!
+//! **Pure library helpers (not yet wired to NPC `7995` or client audio):**
+//! pari-mutuel odds/payout math, `place_bet`, and `settle_ticket` are provided
+//! for a follow-up Race Manager dialog/settlement slice. Music (`S_Race`) and
+//! start sound (`ItemSound2.race_start`) playback packets are not emitted yet.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use l2_c4_protocol::s2c_world_responses::{encode_mon_race_info, MonRaceEntry};
 
@@ -39,7 +42,12 @@ const CLOSED_DURATION_MS: u64 = 60_000;
 const RUNNING_DURATION_MS: u64 = 20_000;
 const FINISHED_DURATION_MS: u64 = 60_000;
 const COOLDOWN_DURATION_MS: u64 = 40_000;
-const TRACK_DISTANCE: f64 = 2_000.0;
+const CYCLE_MS: u64 = BETTING_DURATION_MS
+    + CLOSED_DURATION_MS
+    + RUNNING_DURATION_MS
+    + FINISHED_DURATION_MS
+    + COOLDOWN_DURATION_MS;
+const SEGMENT_DISTANCE: f64 = 100.0;
 const DEFAULT_SEED: u64 = 0x5A3C_9E17_4B2D_81F5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,18 +218,10 @@ fn splitmix64(state: &mut u64) -> u64 {
 }
 
 fn compute_finish_time_sec(speeds: &[u8; SPEED_STEPS]) -> f64 {
-    let mut remaining = TRACK_DISTANCE;
-    let mut elapsed = 0.0f64;
-    for &raw_spd in speeds {
-        let spd = f64::from(raw_spd.max(1));
-        if remaining <= spd {
-            return elapsed + remaining / spd;
-        }
-        remaining -= spd;
-        elapsed += 1.0;
-    }
-    let last_spd = f64::from(speeds[SPEED_STEPS - 1].max(1));
-    elapsed + remaining / last_spd
+    speeds
+        .iter()
+        .map(|&raw_spd| SEGMENT_DISTANCE / f64::from(raw_spd.max(1)))
+        .sum()
 }
 
 fn build_lineup(seed: u64, race_number: u64) -> ([ActiveLineupEntry; LANE_COUNT], u8, u8) {
@@ -235,12 +235,33 @@ fn build_lineup(seed: u64, race_number: u64) -> ([ActiveLineupEntry; LANE_COUNT]
     let mut entries = std::array::from_fn(|lane_idx| {
         let runner_idx = deck[lane_idx];
         let runner = &RUNNERS[runner_idx];
-        let span = u64::from(runner.max_speed.saturating_sub(runner.min_speed)).saturating_add(1);
+        let mut min_spd = i32::from(runner.min_speed);
+        let mut max_spd = i32::from(runner.max_speed);
+        if runner.initial_cond == 1 {
+            min_spd = min_spd.saturating_sub(10).max(1);
+        } else if runner.initial_cond == 3 {
+            max_spd = max_spd.saturating_add(10);
+        }
+        let (lo, hi) = if max_spd < min_spd {
+            (max_spd, min_spd)
+        } else {
+            (min_spd, max_spd)
+        };
+        let span = u64::try_from(hi.saturating_sub(lo)).unwrap_or(0).saturating_add(1);
+        let mut burst = [false; SPEED_STEPS];
         let speeds = std::array::from_fn(|step| {
-            let roll = splitmix64(&mut rng) % span;
-            let base = u64::from(runner.min_speed).saturating_add(roll);
-            let guts_bonus = u64::from(runner.guts[step]) / 2;
-            u8::try_from(base.saturating_add(guts_bonus).clamp(1, u64::from(u8::MAX))).unwrap_or(u8::MAX)
+            let guts_roll = (splitmix64(&mut rng) % 100) + 1;
+            if guts_roll <= u64::from(runner.guts[step]) {
+                burst[step] = true;
+            }
+            let in_burst = burst[step] || (step > 0 && burst[step - 1]);
+            let raw_spd = if in_burst {
+                max_spd.saturating_add(20)
+            } else {
+                let roll = i32::try_from(splitmix64(&mut rng) % span).unwrap_or(0);
+                lo.saturating_add(roll)
+            };
+            u8::try_from(raw_spd.clamp(1, i32::from(u8::MAX))).unwrap_or(u8::MAX)
         });
         let finish_time_sec = compute_finish_time_sec(&speeds);
         ActiveLineupEntry {
@@ -303,7 +324,7 @@ pub(super) fn calculate_pari_mutuel_payout(
     u64::try_from(payout).map_err(|_| RaceError::Overflow)
 }
 
-/// Returns display odds in hundredths (`250` = `2.50x`).
+/// Returns display odds in hundredths (`250` = `2.50x`), floored at `100` (`1.00x`).
 /// Falls back to the runner's historical win rate when its lane has no bets yet.
 pub(super) fn calculate_odds_hundredths(
     total_pool: u64,
@@ -328,6 +349,12 @@ pub(super) fn is_near_monrace_track(x: f64, y: f64) -> bool {
     dx.hypot(dy) <= MONRACE_BROADCAST_RADIUS
 }
 
+impl Default for MonRaceManager {
+    fn default() -> Self {
+        Self::new(DEFAULT_SEED, 0)
+    }
+}
+
 impl MonRaceManager {
     pub(super) fn new(seed: u64, start_ms: u64) -> Self {
         let race_number = 1;
@@ -350,37 +377,61 @@ impl MonRaceManager {
         }
     }
 
-    fn reset_for_next_race(&mut self) {
-        self.race_number = self.race_number.saturating_add(1);
-        let (lineup, winner_lane, runner_up_lane) = build_lineup(self.seed, self.race_number);
-        self.lineup = lineup;
-        self.winner_lane = winner_lane;
-        self.runner_up_lane = runner_up_lane;
-        self.single_lane_bets = [0; LANE_COUNT];
-        self.double_pair_bets.clear();
-        self.single_pool = 0;
-        self.double_pool = 0;
-        self.single_paid = 0;
-        self.double_paid = 0;
-    }
-
-    /// Advances the state machine through all elapsed phase boundaries up to `now_ms`.
-    /// Returns `true` if at least one phase transition occurred.
+    /// Advances the state machine to `now_ms` in `O(1)` time across arbitrary
+    /// idle gaps, calling `build_lineup()` at most once even across years of
+    /// skipped cycles. Returns `true` if at least one phase transition occurred.
     pub(super) fn advance_to(&mut self, now_ms: u64) -> bool {
-        let mut changed = false;
-        while now_ms >= self.phase_ends_ms {
-            let next_phase = self.phase.next();
-            if next_phase == RacePhase::Betting {
-                self.reset_for_next_race();
+        if now_ms < self.phase_ends_ms {
+            return false;
+        }
+        let mut wrapped = false;
+        // Finish the remaining phases of the current race (at most 5 steps, no lineup rebuild).
+        for _ in 0..5 {
+            if now_ms < self.phase_ends_ms {
+                break;
             }
+            let next_phase = self.phase.next();
+            let boundary_ms = self.phase_ends_ms;
             self.phase = next_phase;
-            self.phase_ends_ms = self.phase_ends_ms.saturating_add(next_phase.duration_ms());
-            changed = true;
+            self.phase_ends_ms = boundary_ms.saturating_add(next_phase.duration_ms());
+            if next_phase == RacePhase::Betting {
+                self.race_number = self.race_number.saturating_add(1);
+                wrapped = true;
+                // Jump over all remaining full 720s cycles in O(1).
+                let full_cycles = now_ms.saturating_sub(boundary_ms) / CYCLE_MS;
+                if full_cycles > 0 {
+                    self.race_number = self.race_number.saturating_add(full_cycles);
+                    let cycle_start = boundary_ms.saturating_add(full_cycles.saturating_mul(CYCLE_MS));
+                    self.phase_ends_ms = cycle_start.saturating_add(RacePhase::Betting.duration_ms());
+                }
+                // Step remaining sub-cycle offset (at most 4 phases).
+                for _ in 0..4 {
+                    if now_ms < self.phase_ends_ms || self.phase_ends_ms == u64::MAX {
+                        break;
+                    }
+                    let p = self.phase.next();
+                    self.phase = p;
+                    self.phase_ends_ms = self.phase_ends_ms.saturating_add(p.duration_ms());
+                }
+                break;
+            }
             if self.phase_ends_ms == u64::MAX {
                 break;
             }
         }
-        changed
+        if wrapped {
+            let (lineup, winner_lane, runner_up_lane) = build_lineup(self.seed, self.race_number);
+            self.lineup = lineup;
+            self.winner_lane = winner_lane;
+            self.runner_up_lane = runner_up_lane;
+            self.single_lane_bets = [0; LANE_COUNT];
+            self.double_pair_bets.clear();
+            self.single_pool = 0;
+            self.double_pool = 0;
+            self.single_paid = 0;
+            self.double_paid = 0;
+        }
+        true
     }
 
     pub(super) fn build_mon_race_entries(&self) -> [MonRaceEntry; LANE_COUNT] {
@@ -531,16 +582,9 @@ impl MonRaceManager {
     }
 }
 
-static HAS_MONRACE_VIEWERS: AtomicBool = AtomicBool::new(false);
-
-fn global_monrace(now_ms: u64) -> &'static Mutex<MonRaceManager> {
-    static INSTANCE: OnceLock<Mutex<MonRaceManager>> = OnceLock::new();
-    INSTANCE.get_or_init(|| Mutex::new(MonRaceManager::new(DEFAULT_SEED, now_ms)))
-}
-
-/// Ticks the Monster Derby Track and emits `MonRaceInfo (0xdd)` only to players
-/// near `(12_661, 183_400, -3_560)`. Returns immediately with zero allocations
-/// and no mutex acquisition when no online player is within broadcast range.
+/// Ticks the Monster Derby Track stored on `state.sim.monrace` and emits
+/// `MonRaceInfo (0xdd)` only to players near `(12_661, 183_400)`. Returns
+/// immediately with zero allocations when no online player is within range.
 pub(super) fn tick_monrace(state: &mut WorldState, now_ms: u64, outbound: &mut Vec<OutboundCmd>) {
     let mut nearby: Vec<u64> = Vec::new();
     for (&conn_id, session) in &state.sessions {
@@ -561,18 +605,12 @@ pub(super) fn tick_monrace(state: &mut WorldState, now_ms: u64, outbound: &mut V
         }
     }
     if nearby.is_empty() {
-        if HAS_MONRACE_VIEWERS.swap(false, Ordering::AcqRel) {
-            if let Ok(mut mgr) = global_monrace(now_ms).lock() {
-                mgr.viewers.clear();
-            }
-        }
+        state.sim.monrace.viewers.clear();
         return;
     }
 
     let (pkt, recipients): (Vec<u8>, Vec<u64>) = {
-        let Ok(mut mgr) = global_monrace(now_ms).lock() else {
-            return;
-        };
+        let mgr = &mut state.sim.monrace;
         let phase_changed = mgr.advance_to(now_ms);
         let mut next_viewers = HashSet::with_capacity(nearby.len());
         let mut targets = Vec::new();
@@ -584,7 +622,6 @@ pub(super) fn tick_monrace(state: &mut WorldState, now_ms: u64, outbound: &mut V
             }
         }
         mgr.viewers = next_viewers;
-        HAS_MONRACE_VIEWERS.store(true, Ordering::Release);
         if targets.is_empty() {
             return;
         }
@@ -761,6 +798,59 @@ mod tests {
         assert_eq!(
             calculate_pari_mutuel_payout(101, 200, 100, 70),
             Err(RaceError::BetExceedsPool)
+        );
+    }
+
+    #[test]
+    fn advance_to_skips_one_year_in_constant_time() {
+        let start = 1_000u64;
+        let one_year_ms = 31_536_000_000u64; // 43_800 exact 720s cycles
+        assert_eq!(one_year_ms % CYCLE_MS, 0);
+        let mut mgr = MonRaceManager::new(42, start);
+        assert!(mgr.advance_to(start + one_year_ms));
+        assert_eq!(mgr.race_number, 1 + one_year_ms / CYCLE_MS);
+        assert_eq!(mgr.phase, RacePhase::Betting);
+        assert_eq!(mgr.phase_ends_ms, start + one_year_ms + BETTING_DURATION_MS);
+
+        // Jumping mid-cycle lands on the exact sub-phase.
+        let mid_running = start + one_year_ms + CYCLE_MS + BETTING_DURATION_MS + CLOSED_DURATION_MS + 5_000;
+        assert!(mgr.advance_to(mid_running));
+        assert_eq!(mgr.race_number, 2 + one_year_ms / CYCLE_MS);
+        assert_eq!(mgr.phase, RacePhase::Running);
+        assert_eq!(
+            mgr.phase_ends_ms,
+            start + one_year_ms + CYCLE_MS + BETTING_DURATION_MS + CLOSED_DURATION_MS + RUNNING_DURATION_MS
+        );
+    }
+
+    #[test]
+    fn independent_managers_do_not_share_state() {
+        let mut a = MonRaceManager::new(11, 0);
+        let b = MonRaceManager::new(11, 0);
+        let lane = a.winner_lane;
+        let _ = a.place_bet(TicketKind::Single { lane }, 500).unwrap();
+        assert_eq!(a.single_pool, 500);
+        assert_eq!(b.single_pool, 0);
+        a.advance_to(CYCLE_MS);
+        assert_eq!(a.race_number, 2);
+        assert_eq!(b.race_number, 1);
+        assert_eq!(b.phase, RacePhase::Betting);
+    }
+
+    #[test]
+    fn winning_racers_cross_finish_distance_within_running_phase() {
+        let mut total_win_dist = 0u64;
+        let trials = 200u64;
+        for seed in 1..=trials {
+            let mgr = MonRaceManager::new(seed, 0);
+            let win_entry = &mgr.lineup[usize::from(mgr.winner_lane - 1)];
+            let dist: u64 = win_entry.speeds.iter().map(|&s| u64::from(s)).sum();
+            total_win_dist += dist;
+        }
+        let avg_win_dist = total_win_dist / trials;
+        assert!(
+            avg_win_dist >= 2_000,
+            "expected average winning 20s distance >= 2000u, got {avg_win_dist}"
         );
     }
 }
