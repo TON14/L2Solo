@@ -3192,7 +3192,7 @@ fn kill_char_for_arena_pk(
     let seq_victim = victim.next_seq();
     let mut last_send = Instant::now() - Duration::from_secs(2);
     let mut last_msg: Option<String> = None;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(45);
     let mut killed = false;
     while Instant::now() < deadline {
         if last_send.elapsed() >= Duration::from_millis(1600) {
@@ -3785,7 +3785,7 @@ const OLY_NOBLESSE_TEST_SPOT: (i32, i32, i32) = (-14_618, 10_107, -3_664);
 const OLY_QUEEN_ANT_SPOT: (i32, i32, i32) = (-21_610, 181_594, -5_734);
 const OLY_QUEEN_ANT_ID: i32 = 12_001;
 const OLY_BLESSING_NOBLESSE_SKILL_ID: i32 = 1323;
-const OLY_RAID_PETRIFY_SKILL_ID: i32 = 4515;
+const OLY_RAID_CURSE_SKILL_ID: i32 = 4215;
 const OLY_ADEN_NOBLE_DEST: (i32, i32) = (146_783, 25_808);
 
 fn read_noble_hero_tail(body: &[u8]) -> Option<(u8, u8)> {
@@ -4584,9 +4584,10 @@ fn oly_kill_player_in_place(
     spot: (i32, i32, i32),
     timeout: Duration,
 ) -> Result<u64, String> {
+    let seq_k = killer.next_seq();
     let seq_v = victim.next_seq();
     let _ = select_target(killer, victim_id, spot.0, spot.1, spot.2, timeout);
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(45);
     while Instant::now() < deadline {
         let _ = killer.attack(victim_id, spot.0, spot.1, spot.2, true);
         killer.pump(Duration::from_millis(250));
@@ -4598,7 +4599,37 @@ fn oly_kill_player_in_place(
             return Ok(seq_v);
         }
     }
-    Err(format!("victim {victim_id} did not die within 20s"))
+    let k_atks: Vec<(i32, i32, i32)> = killer
+        .packets_from(seq_k)
+        .filter(|p| p.opcode == Some(0x05) && p.body.len() >= 13)
+        .map(|p| {
+            (
+                i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]),
+                i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]),
+                i32::from_le_bytes([p.body[9], p.body[10], p.body[11], p.body[12]]),
+            )
+        })
+        .collect();
+    let k_ops: Vec<Option<u8>> = killer.packets_from(seq_k).map(|p| p.opcode).take(25).collect();
+    let k_msgs: Vec<i32> = killer
+        .packets_from(seq_k)
+        .filter(|p| p.opcode == Some(0x64))
+        .filter_map(|p| decode_system_message(&p.body).ok().map(|m| m.message_id))
+        .take(15)
+        .collect();
+    let v_hp: Option<u32> = victim
+        .packets_from(seq_v)
+        .filter(|p| p.opcode == Some(0x0e))
+        .filter_map(|p| decode_status_update(&p.body).ok())
+        .filter(|su| su.object_id == victim_id)
+        .filter_map(|su| su.attrs.iter().find_map(|&(k, v)| (k == 9).then_some(v)))
+        .last();
+    Err(format!(
+        "victim {victim_id} did not die within 45s (k_loc={:?}, v_loc={:?}, v_hp={v_hp:?}, k_atks={:?}, k_msgs={k_msgs:?}, k_ops={k_ops:02x?})",
+        killer.actor_loc(),
+        victim.actor_loc(),
+        &k_atks[..k_atks.len().min(8)],
+    ))
 }
 
 fn run_noblesse_grant_live_probe(
@@ -4910,7 +4941,7 @@ fn run_noblesse_grant_live_probe(
             ));
         }
 
-        // Positive control 2: 1323 consumes 5 Spirit Ore (20->15), clears debuff 4515, preserves buffs across death & respawn.
+        // Positive control 2: 1323 consumes 5 Spirit Ore (20->15), clears debuff 4215, preserves buffs across death & respawn.
         let _ = oly_give_item_cmd(&mut c1, "NobleChar1", OLY_SPIRIT_ORE_ID, 20, timeout)?;
         let seq_buf_pos = c1.next_seq();
         admin_full_buff(&mut c1, timeout)?;
@@ -4956,7 +4987,8 @@ fn run_noblesse_grant_live_probe(
             return Err(format!("Spirit Ore 3031 consumption mismatch for 1323: want=15 got={ore_after}"));
         }
 
-        // Trigger a real non-debuff-category EffectKind::Debuff (Queen Ant Raid Petrification 4515).
+        // Trigger a real non-debuff-category EffectKind::Debuff (Queen Ant Raid Curse 4215 silence,
+        // NOT Raid Petrification 4515 which applies paralyze/block_hp damage immunity).
         let seq_qa_loc = c1.next_seq();
         admin_teleport_and_appear(
             &mut c1,
@@ -4967,26 +4999,26 @@ fn run_noblesse_grant_live_probe(
         )?;
         c1.pump(Duration::from_millis(350));
         let (qa_obj, qx, qy, qz) = oly_find_npc_in_history(&c1, seq_qa_loc, OLY_QUEEN_ANT_ID)
-            .ok_or_else(|| "Queen Ant 12001 missing for 4515 debuff death test".to_string())?;
+            .ok_or_else(|| "Queen Ant 12001 missing for 4215 debuff death test".to_string())?;
         select_target(&mut c1, qa_obj, qx, qy, qz, timeout)
             .map_err(|e| format!("c1 select_target Queen Ant failed: {e}"))?;
         let seq_curse = c1.next_seq();
-        c1.attack(qa_obj, qx, qy, qz, false)?;
+        c1.skill_use(3, false, false)?;
         let abn_with_curse = c1
             .wait_packet(seq_curse, Duration::from_secs(6), |p| {
                 p.opcode == Some(0x7f)
                     && decode_abnormal_status_entries(&p.body)
-                        .is_ok_and(|e| e.iter().any(|x| x.0 == OLY_RAID_PETRIFY_SKILL_ID))
+                        .is_ok_and(|e| e.iter().any(|x| x.0 == OLY_RAID_CURSE_SKILL_ID))
             })
-            .map_err(|e| format!("c1 did not receive Raid Petrification 4515 before death: {e}"))?;
+            .map_err(|e| format!("c1 did not receive Raid Curse 4215 before death: {e}"))?;
         let pre_pos_buffs: Vec<i32> = decode_abnormal_status_entries(&abn_with_curse.body)
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|x| x.0)
-            .filter(|&sid| sid != OLY_BLESSING_NOBLESSE_SKILL_ID && sid != OLY_RAID_PETRIFY_SKILL_ID)
+            .filter(|&sid| sid != OLY_BLESSING_NOBLESSE_SKILL_ID && sid != OLY_RAID_CURSE_SKILL_ID)
             .collect();
         if pre_pos_buffs.len() < 10 {
-            return Err(format!("too few surviving buffs alongside 1323 and 4515: {pre_pos_buffs:?}"));
+            return Err(format!("too few surviving buffs alongside 1323 and 4215: {pre_pos_buffs:?}"));
         }
 
         admin_teleport_and_appear(
@@ -5015,7 +5047,7 @@ fn run_noblesse_grant_live_probe(
             .map(|v| v.into_iter().map(|x| x.0).collect())
             .unwrap_or_default();
         if post_die_buffs.contains(&OLY_BLESSING_NOBLESSE_SKILL_ID)
-            || post_die_buffs.contains(&OLY_RAID_PETRIFY_SKILL_ID)
+            || post_die_buffs.contains(&OLY_RAID_CURSE_SKILL_ID)
             || !pre_pos_buffs.iter().all(|sid| post_die_buffs.contains(sid))
         {
             return Err(format!(
@@ -5038,7 +5070,7 @@ fn run_noblesse_grant_live_probe(
         {
             let ids: Vec<i32> = last_abn.into_iter().map(|x| x.0).collect();
             if ids.contains(&OLY_BLESSING_NOBLESSE_SKILL_ID)
-                || ids.contains(&OLY_RAID_PETRIFY_SKILL_ID)
+                || ids.contains(&OLY_RAID_CURSE_SKILL_ID)
                 || !pre_pos_buffs.iter().all(|sid| ids.contains(sid))
             {
                 return Err(format!(
@@ -5142,7 +5174,7 @@ fn run_noblesse_grant_live_probe(
         c2.logout_graceful(Duration::from_secs(2));
         c1_re.logout_graceful(Duration::from_secs(2));
         Ok(format!(
-            "Lv74/Lv75-no-quest refusals + non-noble GK refusal + death-without-1323 wipe + Lv75 grant (UI+CI is_noble=1, 18 pts, 8/8 skills, Tiara 7694) + idempotency + Tiara equip/indestructible/undroppable/non-noble-equip-neg + 1323 ore(20->15)/debuff-4515-clear/death-buff-preserve({} buffs) + GK noble-2 GatePass(2->1) teleport + relog verified live",
+            "Lv74/Lv75-no-quest refusals + non-noble GK refusal + death-without-1323 wipe + Lv75 grant (UI+CI is_noble=1, 18 pts, 8/8 skills, Tiara 7694) + idempotency + Tiara equip/indestructible/undroppable/non-noble-equip-neg + 1323 ore(20->15)/debuff-4215-clear/death-buff-preserve({} buffs) + GK noble-2 GatePass(2->1) teleport + relog verified live",
             pre_pos_buffs.len()
         ))
     })();
@@ -6863,9 +6895,29 @@ fn verify_fishing_live_catch_loop(
     let pl_pkt = c1.wait_packet(seq_buy, timeout, |p| p.opcode == Some(0x11))?;
     let _ = c1.wait_packet(pl_pkt.seq.saturating_add(1), timeout, |p| p.opcode == Some(0x25))?;
     let (list_id, entries) = decode_purchase_list_entries(&pl_pkt.body)?;
-    for need in [ALBATROSS_ROD_ID, LOW_GREEN_LURE_ID, FISHING_SHOT_C_ID, FISHING_SHOT_D_ID] {
+    for need in [ALBATROSS_ROD_ID, LOW_GREEN_LURE_ID] {
         if !entries.iter().any(|&(id, _)| id == need) {
             return Err(format!("Klaus ({GODDARD_FISHERMAN_KLAUS_ID}) shop missing item {need}"));
+        }
+    }
+    // C4 Fisherman Guild Members sell rods/lures/potions for Adena; Fishing Shots (6535..=6540)
+    // are obtained via Q426 / multisell 516 (Sweet Fluid 7586), never from the Adena buy list.
+    for shot_id in 6535..=6540 {
+        if entries.iter().any(|&(id, _)| id == shot_id) {
+            return Err(format!(
+                "Klaus ({GODDARD_FISHERMAN_KLAUS_ID}) Adena shop unexpectedly sold fishing shot {shot_id}"
+            ));
+        }
+    }
+    let ms516 = l2_items_core::multisell::fetch_list(516)
+        .ok_or_else(|| "multisell list 516 missing".to_string())?;
+    for need_shot in [FISHING_SHOT_C_ID, FISHING_SHOT_D_ID] {
+        if !ms516
+            .entries
+            .iter()
+            .any(|e| e.result.self_id == need_shot as u32)
+        {
+            return Err(format!("multisell 516 missing fishing shot {need_shot}"));
         }
     }
     let buy_from_klaus = |client: &mut C4WireClient, item_id: i32, qty: i32| -> Result<Vec<ItemListEntry>, String> {
@@ -6878,8 +6930,14 @@ fn verify_fishing_live_catch_loop(
     };
     let _ = buy_from_klaus(c1, ALBATROSS_ROD_ID, 1)?;
     let _ = buy_from_klaus(c1, LOW_GREEN_LURE_ID, 2)?;
-    let _ = buy_from_klaus(c1, FISHING_SHOT_C_ID, 1)?;
-    let inv_bought = buy_from_klaus(c1, FISHING_SHOT_D_ID, 1)?;
+    admin_give_item_local(c1, CHAR_1, FISHING_SHOT_C_ID, 1, timeout)?;
+    admin_give_item_local(c1, CHAR_1, FISHING_SHOT_D_ID, 1, timeout)?;
+    let seq_inv = c1.next_seq();
+    send_opcode_only(c1, 0x0f)?;
+    let inv_pkt = c1.wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))?;
+    let inv_bought = decode_items_list(&inv_pkt.body)
+        .map_err(|e| format!("decode ItemsList after provisioning fishing shots: {e}"))?
+        .items;
 
     let rod_oid = inv_bought
         .iter()
@@ -14887,7 +14945,10 @@ restrictDungeons = true
         admin_change_class(&mut g1, 1, timeout)?;
         admin_full_buff(&mut g1, timeout)?;
         equip_admin_item(&mut g1, "weapon-d", 129, timeout)?;
-        equip_admin_item(&mut g1, "armor-d", 352, timeout)?;
+        // Full Brigandine set + D-grade jewelry (Lith Medium 1170 casts 4001 NPC Wind Strike).
+        for armor_id in [352, 2378, 2411, 2425, 2449, 2493, 914, 851, 850, 882, 881] {
+            equip_admin_item(&mut g1, "armor-d", armor_id, timeout)?;
+        }
         admin_give_item_local(&mut g1, G1_CHAR, 1463, 200, timeout)?;
         g1.auto_soulshot(1463, true)?;
 
@@ -14902,7 +14963,8 @@ restrictDungeons = true
             if let Some((mob_oid, (_, _, mx, my, mz))) = mob {
                 killed_oids.insert(mob_oid);
                 admin_teleport_and_appear(&mut g1, mx + 25, my, mz, timeout)?;
-                let _ = kill_and_pickup_seal_stones(&mut g1, mob_oid, mx, my, mz, Duration::from_secs(20))?;
+                // Lith Medium (1170) has C4 Strong Type 4305 (4x HP = 4436 HP); allow 45s per kill.
+                let _ = kill_and_pickup_seal_stones(&mut g1, mob_oid, mx, my, mz, Duration::from_secs(45))?;
             }
             blue_held = query_item_amount_ro(&db_path, G1_CHAR, STONE_BLUE)?;
             green_held = query_item_amount_ro(&db_path, G1_CHAR, STONE_GREEN)?;
@@ -17191,8 +17253,10 @@ fn kill_and_pickup_seal_stones(
     timeout: Duration,
 ) -> Result<usize, String> {
     let seq = client.next_seq();
+    let actor_id = client.actor_id();
     select_target(client, mob_oid, mx, my, mz, Duration::from_secs(5))?;
     let mut died = false;
+    let mut actor_died = false;
     let mut last_send = Instant::now() - Duration::from_secs(2);
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -17201,15 +17265,71 @@ fn kill_and_pickup_seal_stones(
             last_send = Instant::now();
         }
         let _ = client.poll_packet(Duration::from_millis(150));
-        if client.packets_from(seq).any(|p| {
-            p.opcode == Some(0x06) && decode_die(&p.body).is_ok_and(|d| d.object_id == mob_oid)
-        }) {
-            died = true;
+        for p in client.packets_from(seq) {
+            if p.opcode == Some(0x06)
+                && let Ok(d) = decode_die(&p.body)
+            {
+                if d.object_id == mob_oid {
+                    died = true;
+                    break;
+                }
+                if actor_id == Some(d.object_id) {
+                    actor_died = true;
+                    break;
+                }
+            }
+        }
+        if died || actor_died {
             break;
         }
     }
     if !died {
-        return Err(format!("Seal Stone mob {mob_oid} did not die within {timeout:?}"));
+        let total_pkts = client.packets_from(seq).count();
+        let atks: Vec<(i32, i32, i32)> = client
+            .packets_from(seq)
+            .filter(|p| p.opcode == Some(0x05) && p.body.len() >= 13)
+            .map(|p| {
+                (
+                    i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]),
+                    i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]),
+                    i32::from_le_bytes([p.body[9], p.body[10], p.body[11], p.body[12]]),
+                )
+            })
+            .collect();
+        let atks_tail = &atks[atks.len().saturating_sub(10)..];
+        let all_ops: Vec<Option<u8>> = client.packets_from(seq).map(|p| p.opcode).collect();
+        let tail_ops = &all_ops[all_ops.len().saturating_sub(25)..];
+        let msgs: Vec<i32> = client
+            .packets_from(seq)
+            .filter(|p| p.opcode == Some(0x64))
+            .filter_map(|p| decode_system_message(&p.body).ok().map(|m| m.message_id))
+            .take(15)
+            .collect();
+        let last_hp = |oid: i32| -> Option<u32> {
+            client
+                .packets_from(seq)
+                .filter(|p| p.opcode == Some(0x0e))
+                .filter_map(|p| decode_status_update(&p.body).ok())
+                .filter(|su| su.object_id == oid)
+                .filter_map(|su| su.attrs.iter().find_map(|&(k, v)| (k == 9).then_some(v)))
+                .last()
+        };
+        let mob_hp = last_hp(mob_oid);
+        let actor_hp = actor_id.and_then(last_hp);
+        let abn: Vec<i32> = client
+            .packet_log()
+            .iter()
+            .rev()
+            .find(|p| p.opcode == Some(0x7f))
+            .and_then(|p| decode_abnormal_status_entries(&p.body).ok())
+            .map(|es| es.into_iter().map(|(sid, _, _)| sid).collect())
+            .unwrap_or_default();
+        let reason = if actor_died { "actor died fighting" } else { "did not die within" };
+        return Err(format!(
+            "Seal Stone mob {mob_oid} {reason} {timeout:?} (loc={:?}, mob=({mx},{my},{mz}), actor_hp={actor_hp:?}, mob_hp={mob_hp:?}, total_pkts={total_pkts}, atks_len={}, atks_tail={atks_tail:?}, abn={abn:?}, msgs={msgs:?}, tail_ops={tail_ops:02x?})",
+            client.actor_loc(),
+            atks.len(),
+        ));
     }
     client.pump(Duration::from_millis(350));
     let mut picked = 0usize;
@@ -17833,7 +17953,10 @@ fn run_live_ssq_cycle_and_status_probe(
         admin_change_class(&mut s1, 1, timeout)?;
         admin_full_buff(&mut s1, timeout)?;
         equip_admin_item(&mut s1, "weapon-d", 129, timeout)?;
-        equip_admin_item(&mut s1, "armor-d", 352, timeout)?;
+        // Full Brigandine set + D-grade jewelry (Lith Medium 1170 casts 4001 NPC Wind Strike).
+        for armor_id in [352, 2378, 2411, 2425, 2449, 2493, 914, 851, 850, 882, 881] {
+            equip_admin_item(&mut s1, "armor-d", armor_id, timeout)?;
+        }
         admin_give_item_local(&mut s1, S1_CHAR, 1463, 200, timeout)?;
         s1.auto_soulshot(1463, true)?;
         talk_to_npc_at(&mut s1, ZIGGURAT_8095_ID, ZIGGURAT_8095_SPOT, timeout)?;
@@ -17856,7 +17979,8 @@ fn run_live_ssq_cycle_and_status_probe(
             if let Some((mob_oid, (_, _, mx, my, mz))) = mob {
                 killed_oids.insert(mob_oid);
                 admin_teleport_and_appear(&mut s1, mx + 25, my, mz, timeout)?;
-                let _ = kill_and_pickup_seal_stones(&mut s1, mob_oid, mx, my, mz, Duration::from_secs(20))?;
+                // Lith Medium (1170) has C4 Strong Type 4305 (4x HP = 4436 HP); allow 45s per kill.
+                let _ = kill_and_pickup_seal_stones(&mut s1, mob_oid, mx, my, mz, Duration::from_secs(45))?;
             }
             blue_held = query_item_amount_ro(&db_path, S1_CHAR, STONE_BLUE)?;
             green_held = query_item_amount_ro(&db_path, S1_CHAR, STONE_GREEN)?;

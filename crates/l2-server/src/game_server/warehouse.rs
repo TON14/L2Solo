@@ -778,7 +778,12 @@ impl GameRuntime {
             || pairs_flat.len() % 2 != 0
             || pairs_flat.len() / 2 > MAX_WAREHOUSE_LINES
         {
-            if !deposit_npc_ok {
+            if !deposit_npc_ok
+                && !matches!(
+                    active_wh.map(|w| w.scope),
+                    Some(WarehouseScope::Freight { .. })
+                )
+            {
                 if let Some(session) = state.sessions.get_mut(&conn_id) {
                     session.active_warehouse = None;
                 }
@@ -2704,13 +2709,49 @@ mod tests {
                 "0x9f must reject restricted item row {bad_oid}"
             );
         }
-        assert!(runtime
+        // Regular deposit opcode 0x31 during an active freight session must reject with
+        // ActionFailed (0x25) without clearing session.active_warehouse.
+        out.clear();
+        runtime.on_warehouse_deposit(
+            &mut state,
+            conn_id,
+            Some(vec![normal_id as i32, 1]),
+            &mut out,
+        );
+        assert!(
+            extract_packets(&out).iter().any(|p| p.first() == Some(&0x25)),
+            "0x31 during freight session must emit ActionFailed (0x25)"
+        );
+        assert_eq!(
+            state.sessions.get(&conn_id).and_then(|s| s.active_warehouse),
+            Some(ActiveWarehouse {
+                scope: WarehouseScope::Freight {
+                    target_char_id: recipient_id,
+                },
+                mode: WarehouseMode::Deposit,
+            }),
+            "0x31 rejection must preserve active freight deposit session"
+        );
+        out.clear();
+        runtime.on_request_package_send(
+            &mut state,
+            conn_id,
+            Some((recipient_id as i32, vec![normal_id as i32, 1])),
+            &mut out,
+        );
+        let after_0x31_pkts = extract_packets(&out);
+        assert!(
+            after_0x31_pkts.iter().any(|p| p.first() == Some(&0x1b)),
+            "follow-up 0x9f after rejected 0x31 must succeed and emit ItemsList (0x1b)"
+        );
+        let sent = runtime
             .store
             .lock()
             .unwrap()
             .fetch_freight_items(recipient_id, "headless_1")
-            .unwrap()
-            .is_empty());
+            .unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].self_id, 1);
     }
 
     fn spawn_talk_npc_at(
