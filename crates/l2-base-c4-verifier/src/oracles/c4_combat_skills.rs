@@ -3203,7 +3203,6 @@ fn check_new_1_1_reflect_skill(
                         reflected_magic = true;
                         break;
                     }
-                    let _resisted = has_sysmsg_from(&cast, seq_p, l2_hot_combat_core::effects::SYSMSG_RESISTED_SKILL);
                 }
                 None => {
                     next_ready[idx] = sent_at + Duration::from_millis(2_000);
@@ -3213,15 +3212,32 @@ fn check_new_1_1_reflect_skill(
         if !reflected_magic {
             gaps.push("riposte_stance_340_never_reflected_magic_debuff_onto_caster".to_string());
         }
+        // Restore duel MP and verify Riposte Stance (340) is still active before the Bleed (96) loop
+        // so worst-case retries cannot silently drop the toggle from MP drain.
+        let _ = admin_restore_mp(&mut duel, duel_id, timeout)?;
+        duel.pump(Duration::from_millis(120));
+        if !latest_abnormal_entries(&duel, 0).iter().any(|(id, _, _)| *id == 340) {
+            let seq_rs2 = duel.next_seq();
+            duel.skill_use(340, false, false)?;
+            let _ = wait_for_effect(&mut duel, seq_rs2, 340, timeout.max(Duration::from_secs(4)))?;
+        }
         // Positive physical: Lv77 Treasure Hunter (8) with Maingauche (224) casts Bleed (96, BaseLandRate=100%, is_magic=false, reuse=13s).
         // Physical skills emit 0x48 (not 0x76), so wait on 0x48 and pump past reuse_ms before each retry (up to 24 real casts).
         select_target(&mut rogue, duel_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         let mut reflected_phys = false;
         let mut phys_next_ready = Instant::now();
-        for _attempt in 0..24 {
+        for attempt in 0..24 {
             while Instant::now() < phys_next_ready {
                 let rem = phys_next_ready.saturating_duration_since(Instant::now());
                 rogue.pump(rem.min(Duration::from_millis(200)));
+                duel.pump(Duration::from_millis(10));
+            }
+            if attempt > 0 && attempt % 4 == 0 {
+                let _ = admin_restore_mp(&mut duel, duel_id, timeout)?;
+                if !latest_abnormal_entries(&duel, 0).iter().any(|(id, _, _)| *id == 340) {
+                    gaps.push(format!("riposte_stance_340_dropped_before_bleed_attempt_{attempt}"));
+                    break;
+                }
             }
             let seq_ph = rogue.next_seq();
             let sent_at = Instant::now();

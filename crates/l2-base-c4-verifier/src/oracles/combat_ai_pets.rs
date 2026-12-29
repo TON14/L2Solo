@@ -28,7 +28,7 @@ use l2_stat_core::regen_posture_multiplier;
 use l2_world_data::spawn::{decay_failure_policy, effective_corpse_time_ms};
 use serde_json::Value;
 
-use crate::oracles::parity_helpers::{admin_restore_mp, talk_to_npc_at};
+use crate::oracles::parity_helpers::{admin_restore_mp, admin_spawn_npc, talk_to_npc_at};
 use crate::oracles::{
     dir_has_geodata_file, open_db_readonly, oracle_base_ini_content, oracle_env_with_geodata,
     OracleConfig, OracleCtx, OracleModuleResult,
@@ -2910,12 +2910,20 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 equip_item_by_self_id(&mut helper, &db_path, CHAR_SKL_HELPER, BASE_NOBLE_ELVEN_BOW_ID, timeout)?;
 
                 let mage_res: Result<(), String> = (|| {
-                    // Use passive high-HP Stone Giant (378, Lv13, maxHp=429, no clan) for Wind Strike (1177)
-                    // normal cast + reuse probe so target death never forces respawn/teleport inside the 2s reuse window.
-                    teleport_and_appear(&mut mage, STONE_GIANT_SPOT.0, STONE_GIANT_SPOT.1, STONE_GIANT_SPOT.2, timeout)?;
-                    let t_mob = wait_for_mob(&mut mage, STONE_GIANT_ID, false, &killed_ids, 2000.0, timeout)?;
+                    // Spawn a passive high-HP Stone Giant (378, Lv13, maxHp=429, no clan) at mob-free
+                    // open field (80_000, 140_000, -3_500) so target death never forces respawn/teleport
+                    // inside the 2s reuse window and no hostile neighbors (e.g. Silent Horror 404) interfere.
+                    const WIND_STRIKE_OPEN_SPOT: (i32, i32, i32) = (80_000, 140_000, -3_500);
+                    teleport_and_appear(&mut mage, WIND_STRIKE_OPEN_SPOT.0, WIND_STRIKE_OPEN_SPOT.1, WIND_STRIKE_OPEN_SPOT.2, timeout)?;
+                    let t_mob = admin_spawn_npc(
+                        &mut mage,
+                        STONE_GIANT_ID,
+                        WIND_STRIKE_OPEN_SPOT.0,
+                        WIND_STRIKE_OPEN_SPOT.1,
+                        WIND_STRIKE_OPEN_SPOT.2,
+                        timeout,
+                    )?;
                     skl_touched_ids.push(t_mob.object_id);
-                    teleport_and_appear(&mut mage, t_mob.x, t_mob.y, t_mob.z, timeout)?;
                     select_target(&mut mage, t_mob.object_id, t_mob.x, t_mob.y, t_mob.z, timeout)?;
                     // Seated cast rejection
                     let seq_sit = mage.next_seq();
@@ -2976,10 +2984,16 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     let mut exclude = killed_ids.clone();
                     exclude.insert(t_mob.object_id);
                     if ws_mob_died {
-                        let t_mob2 = wait_for_mob(&mut mage, STONE_GIANT_ID, false, &exclude, 2000.0, timeout)?;
+                        let t_mob2 = admin_spawn_npc(
+                            &mut mage,
+                            STONE_GIANT_ID,
+                            WIND_STRIKE_OPEN_SPOT.0,
+                            WIND_STRIKE_OPEN_SPOT.1,
+                            WIND_STRIKE_OPEN_SPOT.2,
+                            timeout,
+                        )?;
                         skl_touched_ids.push(t_mob2.object_id);
                         exclude.insert(t_mob2.object_id);
-                        teleport_and_appear(&mut mage, t_mob2.x, t_mob2.y, t_mob2.z, timeout)?;
                         select_target(&mut mage, t_mob2.object_id, t_mob2.x, t_mob2.y, t_mob2.z, timeout)?;
                     }
                     let ws_post_cast = Duration::from_millis(ws_hit_ms.saturating_add(500));
@@ -3292,7 +3306,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 let stand_gain = i64::from(stand_hp_u32) - i64::from(stand_start_hp);
                 let seq_sit = killer.next_seq();
                 send_change_wait_type(&mut killer, 0)?;
-                let _sit_toggle = killer.wait_packet(seq_sit, Duration::from_secs(3), |p| {
+                let _sit_toggle = killer.wait_packet(seq_sit, timeout.max(Duration::from_secs(3)), |p| {
                     p.opcode == Some(0x2f)
                         && p.body.len() >= 9
                         && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == kid
@@ -3312,7 +3326,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 let sit_secs = t_sit_end.duration_since(t_sit_start).as_secs_f64().max(1.0);
                 let seq_stand = killer.next_seq();
                 send_change_wait_type(&mut killer, 1)?;
-                let _stand_toggle = killer.wait_packet(seq_stand, Duration::from_secs(3), |p| {
+                let _stand_toggle = killer.wait_packet(seq_stand, timeout.max(Duration::from_secs(3)), |p| {
                     p.opcode == Some(0x2f)
                         && p.body.len() >= 9
                         && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == kid
