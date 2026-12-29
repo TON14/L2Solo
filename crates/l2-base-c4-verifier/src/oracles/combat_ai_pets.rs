@@ -28,7 +28,7 @@ use l2_stat_core::regen_posture_multiplier;
 use l2_world_data::spawn::{decay_failure_policy, effective_corpse_time_ms};
 use serde_json::Value;
 
-use crate::oracles::parity_helpers::{admin_restore_mp, talk_to_npc_at};
+use crate::oracles::parity_helpers::{admin_restore_mp, admin_spawn_npc, talk_to_npc_at};
 use crate::oracles::{
     dir_has_geodata_file, open_db_readonly, oracle_base_ini_content, oracle_env_with_geodata,
     OracleConfig, OracleCtx, OracleModuleResult,
@@ -2910,9 +2910,20 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 equip_item_by_self_id(&mut helper, &db_path, CHAR_SKL_HELPER, BASE_NOBLE_ELVEN_BOW_ID, timeout)?;
 
                 let mage_res: Result<(), String> = (|| {
-                    let t_mob = wait_for_mob(&mut mage, GREMLIN_TEMPLATE_ID, true, &killed_ids, 2000.0, timeout)?;
+                    // Spawn a passive high-HP Stone Giant (378, Lv13, maxHp=429, no clan) at mob-free
+                    // open field (80_000, 140_000, -3_500) so target death never forces respawn/teleport
+                    // inside the 2s reuse window and no hostile neighbors (e.g. Silent Horror 404) interfere.
+                    const WIND_STRIKE_OPEN_SPOT: (i32, i32, i32) = (80_000, 140_000, -3_500);
+                    teleport_and_appear(&mut mage, WIND_STRIKE_OPEN_SPOT.0, WIND_STRIKE_OPEN_SPOT.1, WIND_STRIKE_OPEN_SPOT.2, timeout)?;
+                    let t_mob = admin_spawn_npc(
+                        &mut mage,
+                        STONE_GIANT_ID,
+                        WIND_STRIKE_OPEN_SPOT.0,
+                        WIND_STRIKE_OPEN_SPOT.1,
+                        WIND_STRIKE_OPEN_SPOT.2,
+                        timeout,
+                    )?;
                     skl_touched_ids.push(t_mob.object_id);
-                    teleport_and_appear(&mut mage, t_mob.x, t_mob.y, t_mob.z, timeout)?;
                     select_target(&mut mage, t_mob.object_id, t_mob.x, t_mob.y, t_mob.z, timeout)?;
                     // Seated cast rejection
                     let seq_sit = mage.next_seq();
@@ -2941,18 +2952,30 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     // Magic cast start -> verified completion (0x76, no 0x49) -> post-cast reuse rejection -> recovery recast
                     let seq_mc = mage.next_seq();
                     mage.skill_use(WIND_STRIKE_SKILL_ID, false, false)?;
-                    let ws_start_pkt = mage.wait_packet(seq_mc, timeout, |p| {
+                    let ws_start_pkt = mage.wait_packet(seq_mc, skill_wait, |p| {
                         decode_skill_started_header(&p.body) == Some((mage_id, WIND_STRIKE_SKILL_ID))
                     })?;
                     let ws_started_at = Instant::now();
                     let (_, _, ws_hit_ms, ws_reuse_ms) = decode_started_timing(&ws_start_pkt.body)
                         .ok_or_else(|| "failed decoding Wind Strike 0x48 hit/reuse timings".to_string())?;
-                    mage.wait_packet(ws_start_pkt.seq.saturating_add(1), Duration::from_secs(8), |p| {
+                    mage.wait_packet(ws_start_pkt.seq.saturating_add(1), skill_wait, |p| {
                         is_skill_launched(&p.body, mage_id, WIND_STRIKE_SKILL_ID)
+                            || is_skill_canceled(&p.body, mage_id)
+                            || decode_die_object_id(&p.body) == Some(mage_id)
                     })
-                    .map_err(|e| format!("Wind Strike (1177) normal cast did not emit MagicSkillLaunched (0x76): {e}"))?;
+                    .map_err(|e| {
+                        let ops: Vec<u8> = mage.packets_from(seq_mc).filter_map(|p| p.opcode).collect();
+                        format!("Wind Strike (1177) normal cast did not emit MagicSkillLaunched (0x76): {e} (ops={ops:02x?})")
+                    })?;
+                    if mage.packets_from(seq_mc).any(|p| decode_die_object_id(&p.body) == Some(mage_id)) {
+                        return Err("Wind Strike (1177) normal cast failed: mage died".to_string());
+                    }
                     if mage.packets_from(seq_mc).any(|p| is_skill_canceled(&p.body, mage_id)) {
                         return Err("Wind Strike (1177) normal cast unexpectedly emitted MagicSkillCanceled (0x49)".to_string());
+                    }
+                    if !mage.packets_from(seq_mc).any(|p| is_skill_launched(&p.body, mage_id, WIND_STRIKE_SKILL_ID)) {
+                        let ops: Vec<u8> = mage.packets_from(seq_mc).filter_map(|p| p.opcode).collect();
+                        return Err(format!("Wind Strike (1177) normal cast missing MagicSkillLaunched (0x76) (ops={ops:02x?})"));
                     }
                     // Ensure an alive target is selected before probing post-cast reuse while keeping inside reuse window.
                     let ws_mob_died = mage
@@ -2961,10 +2984,16 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     let mut exclude = killed_ids.clone();
                     exclude.insert(t_mob.object_id);
                     if ws_mob_died {
-                        let t_mob2 = wait_for_mob(&mut mage, GREMLIN_TEMPLATE_ID, true, &exclude, 2000.0, timeout)?;
+                        let t_mob2 = admin_spawn_npc(
+                            &mut mage,
+                            STONE_GIANT_ID,
+                            WIND_STRIKE_OPEN_SPOT.0,
+                            WIND_STRIKE_OPEN_SPOT.1,
+                            WIND_STRIKE_OPEN_SPOT.2,
+                            timeout,
+                        )?;
                         skl_touched_ids.push(t_mob2.object_id);
                         exclude.insert(t_mob2.object_id);
-                        teleport_and_appear(&mut mage, t_mob2.x, t_mob2.y, t_mob2.z, timeout)?;
                         select_target(&mut mage, t_mob2.object_id, t_mob2.x, t_mob2.y, t_mob2.z, timeout)?;
                     }
                     let ws_post_cast = Duration::from_millis(ws_hit_ms.saturating_add(500));
@@ -2991,7 +3020,9 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     }) {
                         return Err("magic Wind Strike (1177) post-cast reuse unexpectedly emitted or queued a second 0x48".to_string());
                     }
-                    // Positive recovery after reuse expired: fresh Wind Strike must start (0x48) and launch (0x76) without cancel.
+                    // Positive recovery after reuse expired: teleport back to Talking Island (>100k away
+                    // so the aggroed Stone Giant drops target) and cast on a fresh passive Gremlin.
+                    teleport_and_appear(&mut mage, mob2.x, mob2.y, mob2.z, timeout)?;
                     let rec_mob = wait_for_mob(&mut mage, GREMLIN_TEMPLATE_ID, true, &exclude, 2000.0, timeout)?;
                     skl_touched_ids.push(rec_mob.object_id);
                     exclude.insert(rec_mob.object_id);
@@ -3000,16 +3031,29 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     let seq_wrec = mage.next_seq();
                     mage.skill_use(WIND_STRIKE_SKILL_ID, false, false)?;
                     let wrec_start = mage
-                        .wait_packet(seq_wrec, Duration::from_secs(6), |p| {
+                        .wait_packet(seq_wrec, skill_wait, |p| {
                             decode_skill_started_header(&p.body) == Some((mage_id, WIND_STRIKE_SKILL_ID))
                         })
                         .map_err(|e| format!("Wind Strike (1177) recovery after reuse expired did not start (0x48): {e}"))?;
-                    mage.wait_packet(wrec_start.seq.saturating_add(1), Duration::from_secs(8), |p| {
+                    mage.wait_packet(wrec_start.seq.saturating_add(1), skill_wait, |p| {
                         is_skill_launched(&p.body, mage_id, WIND_STRIKE_SKILL_ID)
+                            || is_skill_canceled(&p.body, mage_id)
+                            || decode_die_object_id(&p.body) == Some(mage_id)
                     })
-                    .map_err(|e| format!("Wind Strike (1177) recovery cast did not launch (0x76): {e}"))?;
+                    .map_err(|e| {
+                        let ops: Vec<u8> = mage.packets_from(seq_wrec).filter_map(|p| p.opcode).collect();
+                        format!("Wind Strike (1177) recovery cast did not launch (0x76): {e} (ops={ops:02x?})")
+                    })?;
+                    if mage.packets_from(seq_wrec).any(|p| decode_die_object_id(&p.body) == Some(mage_id)) {
+                        return Err("Wind Strike (1177) recovery cast failed: mage died".to_string());
+                    }
                     if mage.packets_from(seq_wrec).any(|p| is_skill_canceled(&p.body, mage_id)) {
-                        return Err("Wind Strike (1177) recovery cast unexpectedly canceled (0x49)".to_string());
+                        let ops: Vec<u8> = mage.packets_from(seq_wrec).filter_map(|p| p.opcode).collect();
+                        return Err(format!("Wind Strike (1177) recovery cast unexpectedly canceled (0x49) (ops={ops:02x?})"));
+                    }
+                    if !mage.packets_from(seq_wrec).any(|p| is_skill_launched(&p.body, mage_id, WIND_STRIKE_SKILL_ID)) {
+                        let ops: Vec<u8> = mage.packets_from(seq_wrec).filter_map(|p| p.opcode).collect();
+                        return Err(format!("Wind Strike (1177) recovery cast missing MagicSkillLaunched (0x76) (ops={ops:02x?})"));
                     }
                     mage.pump(Duration::from_millis(ws_reuse_ms.saturating_add(600)));
                     // Mid-cast target loss: helper kills Gremlin while mage is casting Wind Strike (1177)
@@ -3021,13 +3065,13 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     select_target(&mut helper, victim.object_id, victim.x, victim.y, victim.z, timeout)?;
                     let seq_tl = mage.next_seq();
                     mage.skill_use(WIND_STRIKE_SKILL_ID, false, false)?;
-                    let _ = mage.wait_packet(seq_tl, Duration::from_secs(6), |p| {
+                    let _ = mage.wait_packet(seq_tl, skill_wait, |p| {
                         decode_skill_started_header(&p.body) == Some((mage_id, WIND_STRIKE_SKILL_ID))
                     })
                     .map_err(|e| format!("target-loss Wind Strike (1177) did not start: {e}"))?;
                     helper.attack(victim.object_id, victim.x, victim.y, victim.z, false)?;
                     let _cancel_pkt = mage
-                        .wait_packet(seq_tl, Duration::from_secs(8), |p| is_skill_canceled(&p.body, mage_id))
+                        .wait_packet(seq_tl, skill_wait, |p| is_skill_canceled(&p.body, mage_id))
                         .map_err(|e| {
                             let ops: Vec<u8> = mage.packets_from(seq_tl).filter_map(|p| p.opcode).collect();
                             format!("target loss mid-cast did not emit MagicSkillCanceled (0x49) for mage {mage_id}: {e} (ops={ops:02x?})")
@@ -3036,7 +3080,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                         .packets_from(seq_tl)
                         .any(|p| decode_die_object_id(&p.body) == Some(victim.object_id))
                         || mage
-                            .wait_packet(seq_tl, Duration::from_secs(2), |p| decode_die_object_id(&p.body) == Some(victim.object_id))
+                            .wait_packet(seq_tl, timeout.max(Duration::from_secs(4)), |p| decode_die_object_id(&p.body) == Some(victim.object_id))
                             .is_ok();
                     if !victim_died {
                         return Err(format!("target loss check missing Die (0x06) for victim {}", victim.object_id));
@@ -3228,43 +3272,69 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                         "killer HP invalid for regen check ({base_hp}/{max_hp}) after hostile mob hit"
                     ));
                 }
-                // Equal 12s windows over continuous HotWorldEngine::step_vitals integration; normalize by actual elapsed seconds.
-                let t_stand_start = Instant::now();
-                killer.pump(Duration::from_millis(12_000));
+                // Align both windows to discrete 0x0e HP regen tick boundaries (4 complete ~3s ticks each)
+                // so unaligned walls can never pit 5 standing ticks against 3 seated ticks.
+                let wait_next_hp_tick = |c: &mut C4WireClient, min_hp: u32, wait: Duration| -> Result<(u32, Instant), String> {
+                    let seq_t = c.next_seq();
+                    let pkt = c.wait_packet(seq_t, wait, |p| {
+                        p.opcode == Some(0x0e)
+                            && decode_status_update(&p.body).is_ok_and(|su| {
+                                su.object_id == kid
+                                    && su.attrs.iter().any(|&(k, v)| k == ATTR_CUR_HP && v > min_hp)
+                            })
+                    })?;
+                    let hp = decode_status_update(&pkt.body)
+                        .ok()
+                        .and_then(|su| su.attrs.into_iter().find_map(|(k, v)| (k == ATTR_CUR_HP).then_some(v)))
+                        .ok_or_else(|| "missing ATTR_CUR_HP in regen StatusUpdate (0x0e)".to_string())?;
+                    Ok((hp, Instant::now()))
+                };
+                let tick_wait = timeout.max(Duration::from_secs(8));
+                let (stand_start_hp, t_stand_start) = wait_next_hp_tick(&mut killer, base_hp, tick_wait)
+                    .map_err(|e| format!("missing standing regen start 0x0e tick: {e}"))?;
+                let mut stand_hp_u32 = stand_start_hp;
+                let mut t_stand_end = t_stand_start;
+                for tick in 1..=4 {
+                    let (next_hp, ts) = wait_next_hp_tick(&mut killer, stand_hp_u32, tick_wait)
+                        .map_err(|e| format!("missing standing regen 0x0e tick {tick}/4: {e}"))?;
+                    stand_hp_u32 = next_hp;
+                    t_stand_end = ts;
+                }
+                let stand_secs = t_stand_end.duration_since(t_stand_start).as_secs_f64().max(1.0);
+                let stand_hp = i32::try_from(stand_hp_u32)
+                    .map_err(|_| format!("standing HP overflowed i32: {stand_hp_u32}"))?;
+                let stand_gain = i64::from(stand_hp_u32) - i64::from(stand_start_hp);
                 let seq_sit = killer.next_seq();
                 send_change_wait_type(&mut killer, 0)?;
-                let sit_toggle = killer.wait_packet(seq_sit, Duration::from_secs(3), |p| {
+                let _sit_toggle = killer.wait_packet(seq_sit, timeout.max(Duration::from_secs(3)), |p| {
                     p.opcode == Some(0x2f)
                         && p.body.len() >= 9
                         && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == kid
                         && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == 0
                 })?;
-                let ui_stand_pkt = killer
-                    .wait_packet(sit_toggle.seq.saturating_add(1), Duration::from_secs(3), |p| p.opcode == Some(0x04))
-                    .map_err(|e| format!("no UserInfo (0x04) after sitting to read standing HP: {e}"))?;
-                let stand_secs = t_stand_start.elapsed().as_secs_f64().max(1.0);
-                let stand_hp = decode_user_info(&ui_stand_pkt.body)
-                    .map_err(|e| format!("decode stand UserInfo: {e:?}"))?
-                    .hp;
-                let stand_gain = i64::from(stand_hp) - i64::from(base_hp);
-                let t_sit_start = Instant::now();
-                killer.pump(Duration::from_millis(12_000));
+                // Exclude the partial tick straddling the stand->sit transition.
+                let (sit_start_hp, t_sit_start) = wait_next_hp_tick(&mut killer, stand_hp_u32, tick_wait)
+                    .map_err(|e| format!("missing seated regen start 0x0e tick: {e}"))?;
+                let mut sit_hp_u32 = sit_start_hp;
+                let mut t_sit_end = t_sit_start;
+                for tick in 1..=4 {
+                    let (next_hp, ts) = wait_next_hp_tick(&mut killer, sit_hp_u32, tick_wait)
+                        .map_err(|e| format!("missing seated regen 0x0e tick {tick}/4: {e}"))?;
+                    sit_hp_u32 = next_hp;
+                    t_sit_end = ts;
+                }
+                let sit_secs = t_sit_end.duration_since(t_sit_start).as_secs_f64().max(1.0);
                 let seq_stand = killer.next_seq();
                 send_change_wait_type(&mut killer, 1)?;
-                let stand_toggle = killer.wait_packet(seq_stand, Duration::from_secs(3), |p| {
+                let _stand_toggle = killer.wait_packet(seq_stand, timeout.max(Duration::from_secs(3)), |p| {
                     p.opcode == Some(0x2f)
                         && p.body.len() >= 9
                         && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == kid
                         && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == 1
                 })?;
-                let ui_sit_pkt = killer
-                    .wait_packet(stand_toggle.seq.saturating_add(1), Duration::from_secs(3), |p| p.opcode == Some(0x04))
-                    .map_err(|e| format!("no UserInfo (0x04) after standing to read seated HP: {e}"))?;
-                let sit_secs = t_sit_start.elapsed().as_secs_f64().max(1.0);
-                let sit_hp = decode_user_info(&ui_sit_pkt.body)
-                    .map_err(|e| format!("decode sit UserInfo: {e:?}"))?
-                    .hp;
-                let sit_gain = i64::from(sit_hp) - i64::from(stand_hp);
+                let sit_hp = i32::try_from(sit_hp_u32)
+                    .map_err(|_| format!("seated HP overflowed i32: {sit_hp_u32}"))?;
+                let sit_gain = i64::from(sit_hp_u32) - i64::from(sit_start_hp);
                 if sit_hp >= max_hp_i32 {
                     return Err(format!(
                         "seated regen window capped at maxHP ({sit_hp}/{max_hp_i32}); cannot compare uncapped rates"
@@ -3274,11 +3344,11 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 let sit_rate = (sit_gain as f64) / sit_secs;
                 if stand_gain <= 0 || sit_gain <= 0 || sit_rate <= stand_rate {
                     return Err(format!(
-                        "seated HP regen rate ({sit_rate:.2}/s, +{sit_gain} in {sit_secs:.1}s) did not exceed standing rate ({stand_rate:.2}/s, +{stand_gain} in {stand_secs:.1}s): hp {base_hp}->{stand_hp}->{sit_hp}/{max_hp}"
+                        "seated HP regen rate ({sit_rate:.2}/s, +{sit_gain} in {sit_secs:.1}s) did not exceed standing rate ({stand_rate:.2}/s, +{stand_gain} in {stand_secs:.1}s): hp {stand_start_hp}->{stand_hp}->{sit_start_hp}->{sit_hp}/{max_hp}"
                     ));
                 }
                 Ok(format!(
-                    "regen core_vecs={exec_n} (seated_mul={seated_mul}); hp {base_hp}->{stand_hp}(+{stand_gain}, {stand_rate:.2}/s)->{sit_hp}(+{sit_gain}, {sit_rate:.2}/s)/{max_hp}"
+                    "regen core_vecs={exec_n} (seated_mul={seated_mul}); hp {stand_start_hp}->{stand_hp}(+{stand_gain}, {stand_rate:.2}/s) / {sit_start_hp}->{sit_hp}(+{sit_gain}, {sit_rate:.2}/s)/{max_hp}"
                 ))
             })();
             match regen_res {

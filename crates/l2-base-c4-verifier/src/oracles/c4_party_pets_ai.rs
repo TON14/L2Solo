@@ -549,42 +549,64 @@ fn check_new_2_2_remainder_distribution(
             admin_teleport_and_appear(c1, mob.x + 20, mob.y, mob.z, timeout).map_err(fail_msg)?;
             admin_teleport_and_appear(c2, mob.x - 20, mob.y, mob.z, timeout).map_err(fail_msg)?;
             admin_teleport_and_appear(&mut c5, mob.x, mob.y + 20, mob.z, timeout).map_err(fail_msg)?;
-            if kill_mob_with_client(c1, mob.object_id, mob.x, mob.y, mob.z, 8, timeout).unwrap_or(false)
-            {
-                c1.pump(Duration::from_millis(250));
-                let cur1 = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
-                let cur2 = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
-                let cur5 = read_char_ro(db_path, CHAR_5).map_err(fail_msg)?;
-                let d_exp = [
-                    cur1.exp - prev1.exp,
-                    cur2.exp - prev2.exp,
-                    cur5.exp - prev5.exp,
-                ];
-                let d_sp = [
-                    cur1.sp - prev1.sp,
-                    cur2.sp - prev2.sp,
-                    cur5.sp - prev5.sp,
-                ];
-                kills_done += 1;
-                if d_exp != [expected_member_exp, expected_member_exp, expected_member_exp] {
+            let kill_secs = timeout.as_secs().max(20);
+            match kill_mob_with_client(c1, mob.object_id, mob.x, mob.y, mob.z, kill_secs, timeout) {
+                Ok(true) => {
+                    c1.pump(Duration::from_millis(250));
+                    let cur1 = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+                    let cur2 = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
+                    let cur5 = read_char_ro(db_path, CHAR_5).map_err(fail_msg)?;
+                    let d_exp = [
+                        cur1.exp - prev1.exp,
+                        cur2.exp - prev2.exp,
+                        cur5.exp - prev5.exp,
+                    ];
+                    let d_sp = [
+                        cur1.sp - prev1.sp,
+                        cur2.sp - prev2.sp,
+                        cur5.sp - prev5.sp,
+                    ];
+                    kills_done += 1;
+                    if d_exp != [expected_member_exp, expected_member_exp, expected_member_exp] {
+                        gaps.push(format!(
+                            "kill_{kills_done}_exp_mismatch(actual={d_exp:?},expected=[{expected_member_exp},{expected_member_exp},{expected_member_exp}])"
+                        ));
+                    }
+                    let kill_sp_sum: i64 = d_sp.iter().sum();
+                    if kill_sp_sum != expected_rem_sp || d_sp.iter().any(|&v| v < 0) {
+                        gaps.push(format!(
+                            "kill_{kills_done}_sp_conservation_failed(actual={d_sp:?},sum={kill_sp_sum},expected={expected_rem_sp})"
+                        ));
+                    }
+                    per_kill_sp.push(d_sp);
+                    distinct_vectors.insert(d_sp);
+                    for idx in 0..3 {
+                        total_d_sp[idx] += d_sp[idx];
+                    }
+                    prev1 = cur1;
+                    prev2 = cur2;
+                    prev5 = cur5;
+                }
+                Ok(false) => {
+                    let _ = stop_auto_attack(c1, (mob.x, mob.y, mob.z));
+                    c1.pump(Duration::from_millis(500));
+                    // Re-sync baselines so a delayed death cannot fold into the next kill's delta.
+                    prev1 = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+                    prev2 = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
+                    prev5 = read_char_ro(db_path, CHAR_5).map_err(fail_msg)?;
                     gaps.push(format!(
-                        "kill_{kills_done}_exp_mismatch(actual={d_exp:?},expected=[{expected_member_exp},{expected_member_exp},{expected_member_exp}])"
+                        "kill_attempt_{attempt}_mob_{}_timed_out_after_{kill_secs}s",
+                        mob.object_id
                     ));
                 }
-                let kill_sp_sum: i64 = d_sp.iter().sum();
-                if kill_sp_sum != expected_rem_sp || d_sp.iter().any(|&v| v < 0) {
-                    gaps.push(format!(
-                        "kill_{kills_done}_sp_conservation_failed(actual={d_sp:?},sum={kill_sp_sum},expected={expected_rem_sp})"
-                    ));
+                Err(e) => {
+                    let _ = stop_auto_attack(c1, (mob.x, mob.y, mob.z));
+                    c1.pump(Duration::from_millis(500));
+                    prev1 = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+                    prev2 = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
+                    prev5 = read_char_ro(db_path, CHAR_5).map_err(fail_msg)?;
+                    gaps.push(format!("kill_attempt_{attempt}_mob_{}_err: {e}", mob.object_id));
                 }
-                per_kill_sp.push(d_sp);
-                distinct_vectors.insert(d_sp);
-                for idx in 0..3 {
-                    total_d_sp[idx] += d_sp[idx];
-                }
-                prev1 = cur1;
-                prev2 = cur2;
-                prev5 = cur5;
             }
         }
         if kills_done < 10 {
@@ -6668,14 +6690,14 @@ fn check_new_4_1_mob_aggro_scaling(
         used_mobs.insert(mob_a.object_id);
         admin_teleport_and_appear(&mut ek1, mob_a.x + 30, mob_a.y, mob_a.z, timeout).map_err(fail_msg)?;
         admin_teleport_and_appear(&mut helper, mob_a.x - 30, mob_a.y, mob_a.z, timeout).map_err(fail_msg)?;
-        if !engage_mob_until_attacked(&mut helper, helper_id, mob_a.object_id, mob_a.x, mob_a.y, mob_a.z, timeout, Duration::from_secs(7)) {
+        if !engage_mob_until_attacked(&mut helper, helper_id, mob_a.object_id, mob_a.x, mob_a.y, mob_a.z, timeout, timeout.max(Duration::from_secs(10))) {
             gaps.push("setup_mob_a_did_not_target_helper".to_string());
         } else {
             let _ = select_target(&mut ek1, mob_a.object_id, mob_a.x, mob_a.y, mob_a.z, timeout);
             let sa = ek1.next_seq();
             let sb = helper.next_seq();
             let _ = ek1.skill_use(28, false, false); // Aggression
-            if !wait_mob_attack_target_two(&mut ek1, &mut helper, sa, sb, mob_a.object_id, ek1_id, Duration::from_millis(4500)) {
+            if !wait_mob_attack_target_two(&mut ek1, &mut helper, sa, sb, mob_a.object_id, ek1_id, timeout.max(Duration::from_secs(6))) {
                 gaps.push("aggression_28_did_not_switch_mob_to_ek1".to_string());
             } else {
                 // Scenario B (negative control): Charm (15) partial reduce subtracts ~132 from >=4465 hate;
@@ -6706,6 +6728,8 @@ fn check_new_4_1_mob_aggro_scaling(
                     gaps.push(format!("charm_15_partial_reduce_wrong(ek1={saw_ek1},helper={saw_helper},drop={saw_drop})"));
                 }
             }
+            // Park ek1 at mob-free Giran town square so mob_a cannot kill it during Scenarios C-E.
+            let _ = admin_teleport_and_appear(&mut ek1, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2, timeout).map_err(fail_msg)?;
         }
 
         // Scenario C (positive control): Charm (15) reduces low melee hate (<=132) to 0 -> switches back to helper.
@@ -6715,16 +6739,16 @@ fn check_new_4_1_mob_aggro_scaling(
         used_mobs.insert(mob_c.object_id);
         admin_teleport_and_appear(&mut ek2, mob_c.x + 30, mob_c.y, mob_c.z, timeout).map_err(fail_msg)?;
         admin_teleport_and_appear(&mut helper, mob_c.x - 30, mob_c.y, mob_c.z, timeout).map_err(fail_msg)?;
-        if !engage_mob_until_attacked(&mut helper, helper_id, mob_c.object_id, mob_c.x, mob_c.y, mob_c.z, timeout, Duration::from_secs(7)) {
+        if !engage_mob_until_attacked(&mut helper, helper_id, mob_c.object_id, mob_c.x, mob_c.y, mob_c.z, timeout, timeout.max(Duration::from_secs(10))) {
             gaps.push("setup_mob_c_did_not_target_helper".to_string());
-        } else if !engage_mob_until_attacked(&mut ek2, ek2_id, mob_c.object_id, mob_c.x, mob_c.y, mob_c.z, timeout, Duration::from_secs(7)) {
+        } else if !engage_mob_until_attacked(&mut ek2, ek2_id, mob_c.object_id, mob_c.x, mob_c.y, mob_c.z, timeout, timeout.max(Duration::from_secs(10))) {
             gaps.push("setup_mob_c_did_not_switch_to_ek2".to_string());
         } else {
             let _ = select_target(&mut ek2, mob_c.object_id, mob_c.x, mob_c.y, mob_c.z, timeout);
             let sa = ek2.next_seq();
             let sb = helper.next_seq();
             let _ = ek2.skill_use(15, false, false); // Charm clears ek2's low melee hate -> helper
-            if !wait_mob_attack_target_two(&mut ek2, &mut helper, sa, sb, mob_c.object_id, helper_id, Duration::from_millis(5500)) {
+            if !wait_mob_attack_target_two(&mut ek2, &mut helper, sa, sb, mob_c.object_id, helper_id, timeout.max(Duration::from_secs(8))) {
                 gaps.push("charm_15_low_hate_did_not_switch_mob_back_to_helper".to_string());
             }
         }
@@ -6737,7 +6761,7 @@ fn check_new_4_1_mob_aggro_scaling(
             .map_err(|e| fail_ev("wait mob_d failed", e))?;
         used_mobs.insert(mob_d.object_id);
         admin_teleport_and_appear(&mut ee, mob_d.x + 30, mob_d.y, mob_d.z, timeout).map_err(fail_msg)?;
-        if !engage_mob_until_attacked(&mut ee, ee_id, mob_d.object_id, mob_d.x, mob_d.y, mob_d.z, timeout, Duration::from_secs(12)) {
+        if !engage_mob_until_attacked(&mut ee, ee_id, mob_d.object_id, mob_d.x, mob_d.y, mob_d.z, timeout, timeout.max(Duration::from_secs(12))) {
             gaps.push("setup_mob_d_did_not_target_ee".to_string());
         } else {
             let mut d_cleared = false;
@@ -6746,7 +6770,19 @@ fn check_new_4_1_mob_aggro_scaling(
                 if attempt == 0 {
                     let sd = ee.next_seq();
                     let _ = ee.skill_use(1273, false, false);
-                    let stop_deadline = Instant::now() + Duration::from_millis(6500);
+                    let msu_wait = timeout.max(Duration::from_secs(6));
+                    let hit_ms = ee
+                        .wait_packet(sd, msu_wait, |p| {
+                            p.opcode == Some(0x48)
+                                && decode_magic_skill_use(&p.body)
+                                    .is_ok_and(|m| m.actor_id == ee_id && m.skill_id == 1273)
+                        })
+                        .ok()
+                        .and_then(|p| decode_magic_skill_use(&p.body).ok())
+                        .and_then(|m| u64::try_from(m.hit_time_ms.max(0)).ok())
+                        .unwrap_or(4_000);
+                    let stop_wait = timeout.max(Duration::from_millis(hit_ms.saturating_add(4_000)));
+                    let stop_deadline = Instant::now() + stop_wait;
                     let mut saw_stop = false;
                     while Instant::now() < stop_deadline {
                         let _ = ee.poll_packet(Duration::from_millis(150));
@@ -6784,12 +6820,23 @@ fn check_new_4_1_mob_aggro_scaling(
                         admin_set_level(&mut eer, 44, timeout)?;
                         admin_change_class(&mut eer, ELVEN_ELDER_CLASS_ID, timeout)?;
                         admin_teleport_and_appear(&mut eer, mob_d.x + 30, mob_d.y, mob_d.z, timeout)?;
-                        if !engage_mob_until_attacked(&mut eer, eer_id, mob_d.object_id, mob_d.x, mob_d.y, mob_d.z, timeout, Duration::from_secs(7)) {
+                        if !engage_mob_until_attacked(&mut eer, eer_id, mob_d.object_id, mob_d.x, mob_d.y, mob_d.z, timeout, timeout.max(Duration::from_secs(10))) {
                             return Err("setup_mob_d_retry_did_not_target_eer".to_string());
                         }
                         let sd = eer.next_seq();
                         let _ = eer.skill_use(1273, false, false);
-                        let stop_deadline = Instant::now() + Duration::from_millis(6500);
+                        let msu_wait = timeout.max(Duration::from_secs(6));
+                        let hit_ms = eer
+                            .wait_packet(sd, msu_wait, |p| {
+                                p.opcode == Some(0x48)
+                                    && decode_magic_skill_use(&p.body)
+                                        .is_ok_and(|m| m.actor_id == eer_id && m.skill_id == 1273)
+                            })
+                            .ok()
+                            .and_then(|p| decode_magic_skill_use(&p.body).ok())
+                            .and_then(|m| u64::try_from(m.hit_time_ms.max(0)).ok())
+                            .unwrap_or(4_000);
+                        let stop_deadline = Instant::now() + timeout.max(Duration::from_millis(hit_ms.saturating_add(4_000)));
                         while Instant::now() < stop_deadline {
                             let _ = eer.poll_packet(Duration::from_millis(150));
                             if eer.packets_from(sd).any(|p| decode_auto_attack_stop(&p.body) == Some(mob_d.object_id)) {
@@ -6831,9 +6878,9 @@ fn check_new_4_1_mob_aggro_scaling(
         used_mobs.insert(mob_e.object_id);
         admin_teleport_and_appear(&mut th, mob_e.x + 30, mob_e.y, mob_e.z, timeout).map_err(fail_msg)?;
         admin_teleport_and_appear(&mut helper, mob_e.x - 30, mob_e.y, mob_e.z, timeout).map_err(fail_msg)?;
-        if !engage_mob_until_attacked(&mut helper, helper_id, mob_e.object_id, mob_e.x, mob_e.y, mob_e.z, timeout, Duration::from_secs(7)) {
+        if !engage_mob_until_attacked(&mut helper, helper_id, mob_e.object_id, mob_e.x, mob_e.y, mob_e.z, timeout, timeout.max(Duration::from_secs(10))) {
             gaps.push("setup_mob_e_did_not_target_helper".to_string());
-        } else if !engage_mob_until_attacked(&mut th, th_id, mob_e.object_id, mob_e.x, mob_e.y, mob_e.z, timeout, Duration::from_secs(7)) {
+        } else if !engage_mob_until_attacked(&mut th, th_id, mob_e.object_id, mob_e.x, mob_e.y, mob_e.z, timeout, timeout.max(Duration::from_secs(10))) {
             gaps.push("setup_mob_e_did_not_switch_to_th".to_string());
         } else {
             let mut e_switched = false;
@@ -6844,7 +6891,7 @@ fn check_new_4_1_mob_aggro_scaling(
                     let sa = th.next_seq();
                     let sb = helper.next_seq();
                     let _ = th.skill_use(11, false, false); // Trick
-                    if wait_mob_attack_target_two(&mut th, &mut helper, sa, sb, mob_e.object_id, helper_id, Duration::from_millis(5000)) {
+                    if wait_mob_attack_target_two(&mut th, &mut helper, sa, sb, mob_e.object_id, helper_id, timeout.max(Duration::from_secs(7))) {
                         e_switched = true;
                         break;
                     }
@@ -6872,14 +6919,14 @@ fn check_new_4_1_mob_aggro_scaling(
                         admin_set_level(&mut thr, 49, timeout)?;
                         admin_change_class(&mut thr, TREASURE_HUNTER_CLASS_ID, timeout)?;
                         admin_teleport_and_appear(&mut thr, mob_e.x + 30, mob_e.y, mob_e.z, timeout)?;
-                        if !engage_mob_until_attacked(&mut thr, thr_id, mob_e.object_id, mob_e.x, mob_e.y, mob_e.z, timeout, Duration::from_secs(7)) {
+                        if !engage_mob_until_attacked(&mut thr, thr_id, mob_e.object_id, mob_e.x, mob_e.y, mob_e.z, timeout, timeout.max(Duration::from_secs(10))) {
                             return Err("setup_mob_e_retry_did_not_switch_to_thr".to_string());
                         }
                         let _ = select_target(&mut thr, mob_e.object_id, mob_e.x, mob_e.y, mob_e.z, timeout);
                         let s2a = thr.next_seq();
                         let s2b = helper.next_seq();
                         let _ = thr.skill_use(11, false, false);
-                        if wait_mob_attack_target_two(&mut thr, &mut helper, s2a, s2b, mob_e.object_id, helper_id, Duration::from_millis(5000)) {
+                        if wait_mob_attack_target_two(&mut thr, &mut helper, s2a, s2b, mob_e.object_id, helper_id, timeout.max(Duration::from_secs(7))) {
                             return Ok(Some(true));
                         }
                         let resisted = thr.packets_from(s2a).any(|p| {
@@ -6892,7 +6939,10 @@ fn check_new_4_1_mob_aggro_scaling(
                     match r {
                         Ok(Some(true)) => { e_switched = true; break; }
                         Ok(None) => continue,
-                        Ok(Some(false)) => continue,
+                        Ok(Some(false)) => {
+                            e_last_err = format!("trick_11_retry_attempt_{attempt}_returned_false");
+                            break;
+                        }
                         Err(e) => { e_last_err = e; break; }
                     }
                 }
@@ -6920,14 +6970,18 @@ fn check_new_4_1_mob_aggro_scaling(
             let hl_id = helper_low.actor_id().ok_or_else(|| "missing helper_low actor_id".to_string())?;
             let hh_id = helper_hi.actor_id().ok_or_else(|| "missing helper_hi actor_id".to_string())?;
             admin_full_buff(&mut ek1, timeout)?;
-            // helper_low: Lv40 Warrior(1)->Gladiator(2) w/ Sword of Revolution (129, no shots -> ~300/hit on pDef=99) + armor-c (356) + full buff.
+            if latest_actor_hp(&ek1, ek1_id, 0) == Some(0) {
+                return Err("ek1_dead_before_scenario_f".to_string());
+            }
+            // helper_low: Lv40 Warrior(1)->Gladiator(2) w/ Falchion (68, no shots, no full-buff crit spikes) + armor-c (356)
+            // so in-flight drain inside deal_damage_in_band never overshoots 1_020.
             admin_set_level(&mut helper_low, 20, timeout)?;
             admin_change_class(&mut helper_low, 1, timeout)?;
             admin_set_level(&mut helper_low, 40, timeout)?;
             admin_change_class(&mut helper_low, 2, timeout)?;
             admin_give_adena(&mut helper_low, "HeadlessChar18", 5_000_000, timeout)?;
-            let w1 = admin_shop_buy(&mut helper_low, "weapon-d", SWORD_OF_REVOLUTION_ID, 1, timeout)?;
-            let w1_oid = w1.iter().find(|i| i.item_id == SWORD_OF_REVOLUTION_ID).map(|i| i.object_id).ok_or_else(|| "missing w1".to_string())?;
+            let w1 = admin_shop_buy(&mut helper_low, "weapon-none", 68, 1, timeout)?;
+            let w1_oid = w1.iter().find(|i| i.item_id == 68).map(|i| i.object_id).ok_or_else(|| "missing Falchion (68)".to_string())?;
             let sq1 = helper_low.next_seq();
             helper_low.use_item(w1_oid)?;
             let _ = helper_low.wait_packet(sq1, timeout, |p| p.opcode == Some(0x1b));
@@ -6938,7 +6992,6 @@ fn check_new_4_1_mob_aggro_scaling(
                 helper_low.use_item(aoid)?;
                 let _ = helper_low.wait_packet(sa_arm, timeout, |p| p.opcode == Some(0x1b));
             }
-            admin_full_buff(&mut helper_low, timeout)?;
             // helper_hi: Lv75 Gladiator(2) w/ Shamshir (73) + Soulshots C (1464) + armor-b (2381) + full buff.
             admin_set_level(&mut helper_hi, 20, timeout)?;
             admin_change_class(&mut helper_hi, 1, timeout)?;
@@ -6977,7 +7030,7 @@ fn check_new_4_1_mob_aggro_scaling(
             let slo_a = ek1.next_seq();
             let slo_b = helper_low.next_seq();
             ek1.skill_use(28, false, false)?;
-            let agg_lv_lo = match wait_aggression_cast_0x48(&mut ek1, slo_a, ek1_id, Duration::from_secs(4)) {
+            let agg_lv_lo = match wait_aggression_cast_0x48(&mut ek1, slo_a, ek1_id, timeout.max(Duration::from_secs(6))) {
                 Some(lv) => lv,
                 None => {
                     let diag: Vec<String> = ek1.packets_from(slo_a).take(12).map(|pk| match pk.opcode {
@@ -6995,7 +7048,7 @@ fn check_new_4_1_mob_aggro_scaling(
             if (want_lo as f64) <= scaled_dmg_lo {
                 return Err(format!("lv32_ant_overseer_bad_band(dmg={dmg_lo},scaled_hate={scaled_dmg_lo:.1},expected_hate={want_lo},sk_lv={agg_lv_lo})"));
             }
-            if !wait_mob_attack_target_two(&mut ek1, &mut helper_low, slo_a, slo_b, mob_lo.object_id, ek1_id, Duration::from_millis(4500)) {
+            if !wait_mob_attack_target_two(&mut ek1, &mut helper_low, slo_a, slo_b, mob_lo.object_id, ek1_id, timeout.max(Duration::from_secs(6))) {
                 return Err(format!("lv32_ant_overseer_did_not_switch_to_ek1(dmg={dmg_lo},scaled_hate={scaled_dmg_lo:.1},expected_hate={want_lo},flat={pwr_lo})"));
             }
 
@@ -7017,7 +7070,7 @@ fn check_new_4_1_mob_aggro_scaling(
             let shi_a = ek1.next_seq();
             let shi_b = helper_hi.next_seq();
             ek1.skill_use(28, false, false)?;
-            let agg_lv_hi = match wait_aggression_cast_0x48(&mut ek1, shi_a, ek1_id, Duration::from_secs(4)) {
+            let agg_lv_hi = match wait_aggression_cast_0x48(&mut ek1, shi_a, ek1_id, timeout.max(Duration::from_secs(6))) {
                 Some(lv) => lv,
                 None => {
                     let diag: Vec<String> = ek1.packets_from(shi_a).take(12).map(|pk| match pk.opcode {
@@ -8449,10 +8502,10 @@ fn check_new_4_4_raid_strider_curse_4258(
             gaps.push("unmounted_player_erroneously_received_anti_strider_curse_4258".to_string());
         }
 
-        // 2. Step out of melee range so swing_end_ms clears cleanly, summon Strider (4422),
-        //    and mount via RequestActionUse(38), decoding Ride (0x86).
-        let safe_x = boss.x.saturating_add(1800);
-        let _ = admin_teleport_and_appear(&mut c7, safe_x, boss.y, boss.z, timeout).map_err(fail_msg)?;
+        // 2. Teleport to mob-free Giran town square so swing_end_ms clears cleanly without hostile mobs,
+        //    summon Strider (4422), and mount via RequestActionUse(38), decoding Ride (0x86).
+        let (safe_x, safe_y, safe_z) = PARTY_SPOT;
+        let _ = admin_teleport_and_appear(&mut c7, safe_x, safe_y, safe_z, timeout).map_err(fail_msg)?;
         c7.pump(Duration::from_millis(1900));
         let seq_sum = c7.next_seq();
         c7.use_item(bugle_oid).map_err(fail_msg)?;
@@ -8505,9 +8558,17 @@ fn check_new_4_4_raid_strider_curse_4258(
         }
 
         // 3. Restore vitals before returning to boss, then verify mounted attack triggers 4258:1 MagicSkillUse + AbnormalStatusUpdate + speed drop.
+        let c7_hp_pre_step3 = latest_actor_hp(&c7, c7_id, 0);
+        if c7_hp_pre_step3 == Some(0) {
+            gaps.push(format!("c7_died_before_step3_return_teleport(hp={c7_hp_pre_step3:?})"));
+        }
         admin_full_buff(&mut c7, timeout).map_err(fail_msg)?;
         let _ = admin_teleport_and_appear(&mut c7, boss.x.saturating_add(50), boss.y, boss.z, timeout).map_err(fail_msg)?;
         c7.pump(Duration::from_millis(300));
+        let c7_hp_step3 = latest_actor_hp(&c7, c7_id, 0);
+        if c7_hp_step3 == Some(0) {
+            gaps.push(format!("c7_died_before_step3_mounted_attack(hp={c7_hp_step3:?})"));
+        }
         select_target(&mut c7, boss.object_id, boss.x, boss.y, boss.z, timeout).map_err(fail_msg)?;
         let seq_atk = c7.next_seq();
         c7.attack(boss.object_id, boss.x, boss.y, boss.z, false).map_err(fail_msg)?;
@@ -8579,7 +8640,7 @@ fn check_new_4_4_raid_strider_curse_4258(
             c7.pump(Duration::from_millis(300));
             gaps.push("c7_died_during_mounted_attack_before_dismount".to_string());
         } else {
-            let _ = admin_teleport_and_appear(&mut c7, safe_x, boss.y, boss.z, timeout).map_err(fail_msg)?;
+            let _ = admin_teleport_and_appear(&mut c7, safe_x, safe_y, safe_z, timeout).map_err(fail_msg)?;
             c7.pump(Duration::from_millis(2000));
         }
         if !c7_died_before_dismount && latest_actor_hp(&c7, c7_id, 0) == Some(0) {
