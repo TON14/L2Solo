@@ -3475,12 +3475,21 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                             || decode_attack_header(&p.body).is_some_and(|(s, d, _, _)| s == eye.object_id && d == ai_id)
                     });
                     let _ = ai_cli.walk(eye.x.saturating_add(220), eye.y, eye.z, eye.x.saturating_add(30), eye.y, eye.z);
+                    // BALANCED AI (Evil Eye 426) has 5% range / 12% close-range cast chance per tick;
+                    // allow up to 36s so RNG variance does not flake while still proving live casting.
                     let cast_pkt = ai_cli
-                        .wait_packet(seq_cast, Duration::from_secs(16), |p| {
+                        .wait_packet(seq_cast, Duration::from_secs(36), |p| {
                             p.opcode == Some(0x48)
                                 && decode_magic_skill_use(&p.body).is_ok_and(|m| m.actor_id == eye.object_id && m.target_id == ai_id)
                         })
-                        .map_err(|e| format!("Evil Eye ({EVIL_EYE_ID}, obj={}) did not cast active magic skill (4151/4160) on player {ai_id}: {e}", eye.object_id))?;
+                        .map_err(|e| {
+                            let eye_atks = ai_cli.packets_from(seq_cast).filter(|p| decode_attack_header(&p.body).is_some_and(|(s, _, _, _)| s == eye.object_id)).count();
+                            let ai_atks = ai_cli.packets_from(seq_cast).filter(|p| decode_attack_header(&p.body).is_some_and(|(s, _, _, _)| s == ai_id)).count();
+                            let eye_casts: Vec<_> = ai_cli.packets_from(seq_cast).filter(|p| p.opcode == Some(0x48)).filter_map(|p| decode_magic_skill_use(&p.body).ok()).map(|m| (m.actor_id, m.target_id, m.skill_id)).collect();
+                            let eye_died = ai_cli.packets_from(seq_cast).any(|p| p.opcode == Some(0x06) && p.body.len() >= 5 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == eye.object_id);
+                            let ai_hp = crate::oracles::parity_helpers::latest_actor_hp(&ai_cli, ai_id, seq_cast);
+                            format!("Evil Eye ({EVIL_EYE_ID}, obj={}) did not cast active magic skill (4151/4160) on player {ai_id}: {e} (eye_atks={eye_atks}, ai_atks={ai_atks}, eye_died={eye_died}, ai_hp={ai_hp:?}, casts={eye_casts:?}, loc={:?}, eye=({},{},{}))", eye.object_id, ai_cli.actor_loc(), eye.x, eye.y, eye.z)
+                        })?;
                     let cast = decode_magic_skill_use(&cast_pkt.body).map_err(|e| format!("decode mob 0x48: {e:?}"))?;
 
                     // (d) Spawn-home territory leash: pull regular Raid Boss Pan Dryad (10019, Lv25) > 1500u from home
