@@ -9335,14 +9335,18 @@ mod tests {
         assert_eq!(cat.cruma_tower.len(), 6);
         assert_eq!(cat.ziggurats.len(), 28);
         assert_eq!(cat.grand_boss_lairs.len(), 2);
-        assert_eq!(cat.special_teleporters.len(), 87);
+        assert_eq!(cat.special_teleporters.len(), 88);
         let special_route_total: usize = cat
             .special_teleporters
             .values()
             .flat_map(|lists| lists.iter())
             .map(|list| list.routes.len())
             .sum();
-        assert_eq!(special_route_total, 690);
+        assert_eq!(special_route_total, 691);
+        assert_eq!(
+            cat.special_route(8210, "Position", 1).map(|(_, r)| r.price),
+            Some(0)
+        );
         assert_eq!(
             cat.special_route(7952, "Position", 1)
                 .and_then(|(_, r)| r.item_id),

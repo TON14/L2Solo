@@ -288,6 +288,24 @@ fn load_npc_template_ids(data_dir: &Path) -> Result<HashSet<i32>, String> {
             }
         }
     }
+    // Include runtime-synthesized Seven Signs herald/Mammon IDs from c4_seven_signs.json
+    // matching `data_loader.rs::name_for`.
+    let ssq_path = data_dir.join("World").join("c4_seven_signs.json");
+    if ssq_path.exists() {
+        let ssq = read_json_file(&ssq_path)?;
+        if let Some(locs) = ssq.get("locations").and_then(Value::as_object) {
+            for key in locs.keys() {
+                if let Ok(id) = key.parse::<i32>() {
+                    if matches!(
+                        id,
+                        8078..=8094 | 8111..=8113 | 8126..=8131 | 8137..=8141 | 8168..=8169 | 8692..=8695
+                    ) {
+                        ids.insert(id);
+                    }
+                }
+            }
+        }
+    }
     if ids.is_empty() {
         return Err(format!("No NPC templates loaded from {}", npcs_dir.display()));
     }
@@ -980,12 +998,16 @@ fn run_declarative_drop_vectors(qd_doc: &Value) -> Result<(usize, Vec<String>), 
             let mut rolls = vec![rng_val].into_iter();
             let mut cb = || rolls.next().unwrap_or(0.0);
             let (hit, granted) = if held >= cap {
-                // At cap, on_kill short-circuits to None; verify both short-circuit AND drop_roll_passes.
+                // At cap, on_kill short-circuits to None so the drop never hits; verify both
+                // short-circuit and the underlying drop_roll_passes predicate independently.
                 let outcome = decl_on_kill(&def, &ctx, DROP_NPC, &mut cb);
                 if !matches!(outcome, QuestOutcome::None) {
                     diffs.push(format!("{id}: expected None at cap, got {outcome:?}"));
                 }
-                (drop_roll_passes(rng_val, chance), 0i64)
+                if drop_roll_passes(rng_val, chance) != (rng_val < chance) {
+                    diffs.push(format!("{id}: drop_roll_passes mismatch for rng={rng_val} chance={chance}"));
+                }
+                (false, 0i64)
             } else {
                 match decl_on_kill(&def, &ctx, DROP_NPC, &mut cb) {
                     QuestOutcome::None => (false, 0i64),
@@ -1580,6 +1602,8 @@ struct SkillBindingCensus {
     template_less_skill_ids: usize,
     pet_only_npc_ids: Vec<i32>,
     binding_npc_ids: HashSet<i32>,
+    binding_skill_ids: HashSet<i32>,
+    skill_template_ids: HashSet<i32>,
 }
 
 fn read_json_file(path: &Path) -> Result<Value, String> {
@@ -1808,6 +1832,8 @@ fn compute_skill_binding_census(
         template_less_skill_ids,
         pet_only_npc_ids,
         binding_npc_ids,
+        binding_skill_ids,
+        skill_template_ids,
     })
 }
 
@@ -2159,6 +2185,82 @@ fn count_static_coords_within(
     Ok(count)
 }
 
+fn count_static_territory_bounds_within(
+    data_dir: &Path,
+    target_id: i32,
+    cx: i32,
+    cy: i32,
+    radius: f64,
+) -> Result<(usize, usize), String> {
+    let spawns_dir = data_dir.join("Npcs").join("Spawns");
+    let entries = fs::read_dir(&spawns_dir)
+        .map_err(|e| format!("Failed reading {}: {e}", spawns_dir.display()))?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|e| format!("Failed reading dir entry in {}: {e}", spawns_dir.display()))?
+            .path();
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if file_name.ends_with(".json") && !file_name.starts_with('.') {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut min_inside = 0usize;
+    let mut max_overlap = 0usize;
+    for path in paths {
+        let val = read_json_file(&path)?;
+        let Some(areas) = val.as_array() else {
+            continue;
+        };
+        for area in areas {
+            let Some(bounds) = area.get("bounds").and_then(Value::as_array) else {
+                continue;
+            };
+            if bounds.is_empty() {
+                continue;
+            }
+            let Some(spawns) = area.get("spawns").and_then(Value::as_array) else {
+                continue;
+            };
+            let mut any_in = false;
+            let mut all_in = true;
+            for pt in bounds {
+                let x = json_i32(pt, "locX")?;
+                let y = json_i32(pt, "locY")?;
+                let inside = dist_2d(x, y, cx, cy) <= radius;
+                any_in |= inside;
+                all_in &= inside;
+            }
+            if !any_in {
+                continue;
+            }
+            for sp in spawns {
+                if sp.get("selfId").and_then(Value::as_i64) != Some(i64::from(target_id)) {
+                    continue;
+                }
+                if sp.get("period").and_then(Value::as_str).unwrap_or("always") != "always" {
+                    continue;
+                }
+                let coords_len = sp.get("coords").and_then(Value::as_array).map_or(0, Vec::len);
+                if coords_len > 0 {
+                    continue;
+                }
+                let total = sp
+                    .get("total")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("{}: territory spawn {target_id} missing total", path.display()))?;
+                let total_u = u64_to_usize(total)?;
+                max_overlap += total_u;
+                if all_in {
+                    min_inside += total_u;
+                }
+            }
+        }
+    }
+    Ok((min_inside, max_overlap))
+}
+
 fn reopen_admin_panel(client: &mut C4WireClient, timeout: Duration) -> Result<(), String> {
     let seq = client.next_seq();
     client.say(".admin", 0, None)?;
@@ -2222,11 +2324,11 @@ fn probe_day_night_period_at_anchor(
         state
     };
     wait_for_day_night_state(client, expected_night, timeout)?;
-    // Anchor (50400, -55000, -2900) keeps always-spawned 8522 (1516u), night 1548 (519u),
-    // and day 1553 (639u) all inside the 2000u AoI radius.
+    // Anchor (51100, -54000, -3150) keeps always-spawned 8522 (1110u), night-only 1551
+    // (379..1983u), and day-only 1565 (1085..1349u) all inside the 2000u AoI radius.
     let mut last_err = String::new();
     for attempt in 0..2 {
-        let seq_dn = teleport_and_sync_aoi(client, 50_400, -55_000, -2_900, timeout)?;
+        let seq_dn = teleport_and_sync_aoi(client, 51_100, -54_000, -3_150, timeout)?;
         let observed = latest(client).unwrap_or(expected_night);
         if observed != expected_night {
             last_err = format!(
@@ -2235,20 +2337,20 @@ fn probe_day_night_period_at_anchor(
             wait_for_day_night_state(client, expected_night, timeout)?;
             continue;
         }
-        let (mut saw_8522, mut saw_1548, mut saw_1553) = (false, false, false);
+        let (mut saw_8522, mut saw_1551, mut saw_1565) = (false, false, false);
         for p in client.packets_from(seq_dn) {
             if p.opcode == Some(0x16) {
                 let npc = decode_npc_info_header(&p.body)
                     .map_err(|e| format!("malformed NpcInfo (0x16) at day/night anchor: {e:?}"))?;
                 match npc.template_id {
                     8522 => saw_8522 = true,
-                    1548 => saw_1548 = true,
-                    1553 => saw_1553 = true,
+                    1551 => saw_1551 = true,
+                    1565 => saw_1565 = true,
                     _ => {}
                 }
             }
         }
-        return Ok((saw_8522, saw_1548, saw_1553));
+        return Ok((saw_8522, saw_1551, saw_1565));
     }
     Err(last_err)
 }
@@ -2560,7 +2662,7 @@ fn audit_static_town_and_quest_vectors(
     };
 
     // 4. npc.quest_npc_availability (static closure verified here; live E2E runs after server boot)
-    let spawn_ids: HashSet<i32> = spawns.iter().map(|s| s.self_id).collect();
+    let _ = spawns;
     let qavail_static_res: Result<String, String> = (|| {
         let doc = read_json_file(&vectors_dir.join("npc-content-audit.json"))?;
         let vec = find_vector(&doc, "npc.quest_npc_availability", "disabled-reason-closure")?;
@@ -2572,6 +2674,10 @@ fn audit_static_town_and_quest_vectors(
         if !still.is_empty() {
             return Err(format!("expected.stillMissing must be empty, got {still:?}"));
         }
+        let all_spawn_ids = &spawn_census
+            .as_ref()
+            .map_err(|e| format!("failed loading full spawn census for quest_npc_availability: {e}"))?
+            .all_spawn_ids;
         let mut total_refs = 0usize;
         let mut missing_npcs = Vec::new();
         let mut missing_spawns = Vec::new();
@@ -2583,7 +2689,7 @@ fn audit_static_town_and_quest_vectors(
                 if !templates.contains(&id) {
                     missing_npcs.push(format!("q{qid}:{id}"));
                 }
-                if !spawn_ids.contains(&id) {
+                if !all_spawn_ids.contains(&id) {
                     missing_spawns.push(format!("q{qid}:{id}"));
                 }
             }
@@ -2593,10 +2699,6 @@ fn audit_static_town_and_quest_vectors(
         let exp_live_refs = expected_usize(live_vec, "expectedRefs")?;
         let exp_tpl_missing = expected_usize(live_vec, "templatesMissing")?;
         let exp_sp_missing = expected_usize(live_vec, "spawnsMissing")?;
-        let all_spawn_ids = &spawn_census
-            .as_ref()
-            .map_err(|e| format!("failed loading full spawn census for live-quest-npc-closure: {e}"))?
-            .all_spawn_ids;
         let live_msg = verify_live_quest_npc_closure(
             &templates,
             all_spawn_ids,
@@ -2775,29 +2877,71 @@ fn audit_static_town_and_quest_vectors(
                     }
                 }
 
-                // Skill catalogue composition (selected skill templates + specialPetSkillRows)
-                let exp_sel_ids = expected_usize(comp_vec, "preCutoverSelectedSkillIds")?;
-                let exp_sel_tpl = expected_usize(comp_vec, "preCutoverSelectedSkillTemplates")?;
-                let actual_sel_tpl = sk.unique_skills.saturating_sub(sk.template_less_skill_ids);
-                if sk.unique_skills < exp_sel_ids {
-                    diffs.push(format!("comp_skill_ids={}/{exp_sel_ids}", sk.unique_skills));
+                // Skill catalogue composition (distinctSkillIds & distinctSkillTemplates across Skills/, Grand Boss, and Quest NPCs)
+                let exp_sel_ids = expected_usize(comp_vec, "distinctSkillIds")?;
+                let exp_sel_tpl = expected_usize(comp_vec, "distinctSkillTemplates")?;
+                let mut catalog_skill_ids = sk.binding_skill_ids.clone();
+                let mut catalog_skill_tpls = sk.skill_template_ids.clone();
+                let gb_doc = read_json_file(&config.data_dir.join("RaidBoss").join("c4_grand_bosses.json"))?;
+                if let Some(rows) = gb_doc.get("skillRows").and_then(Value::as_array) {
+                    for r in rows {
+                        if let Some(id) = r.get("skillId").and_then(Value::as_i64).and_then(|v| i32::try_from(v).ok()) {
+                            catalog_skill_ids.insert(id);
+                        }
+                    }
                 }
-                if actual_sel_tpl < exp_sel_tpl {
-                    diffs.push(format!("comp_skill_templates={actual_sel_tpl}/{exp_sel_tpl}"));
+                if let Some(tpls) = gb_doc.get("skillTemplates").and_then(Value::as_array) {
+                    for t in tpls {
+                        if let Some(id) = t.get("selfId").and_then(Value::as_i64).and_then(|v| i32::try_from(v).ok()) {
+                            catalog_skill_tpls.insert(id);
+                        }
+                    }
                 }
-                let special_pets = comp_vec
+                let qn_doc = read_json_file(&config.data_dir.join("Pets").join("c4-quest-npcs.json"))?;
+                if let Some(rows) = qn_doc.get("skills").and_then(Value::as_array) {
+                    for r in rows {
+                        if let Some(id) = r.get("skillId").and_then(Value::as_i64).and_then(|v| i32::try_from(v).ok()) {
+                            catalog_skill_ids.insert(id);
+                        }
+                    }
+                }
+                if catalog_skill_ids.len() != exp_sel_ids {
+                    diffs.push(format!("comp_skill_ids={}/{exp_sel_ids}", catalog_skill_ids.len()));
+                }
+                if catalog_skill_tpls.len() != exp_sel_tpl {
+                    diffs.push(format!("comp_skill_templates={}/{exp_sel_tpl}", catalog_skill_tpls.len()));
+                }
+                let present_pets = comp_vec
                     .get("expected")
-                    .and_then(|e| e.get("specialPetSkillRows"))
+                    .and_then(|e| e.get("petSkillBindingsPresent"))
                     .and_then(Value::as_array)
-                    .ok_or_else(|| "missing expected.specialPetSkillRows array".to_string())?;
-                for v in special_pets {
+                    .ok_or_else(|| "missing expected.petSkillBindingsPresent array".to_string())?;
+                for v in present_pets {
                     let raw_id = v
                         .as_i64()
-                        .ok_or_else(|| format!("non-integer specialPetSkillRows entry: {v}"))?;
+                        .ok_or_else(|| format!("non-integer petSkillBindingsPresent entry: {v}"))?;
                     let id = i32::try_from(raw_id)
-                        .map_err(|_| format!("specialPetSkillRows id out of i32: {raw_id}"))?;
-                    if !sk.binding_npc_ids.contains(&id) && !pet_stat_ids.contains(&id) {
-                        diffs.push(format!("missing_special_pet_npc={id}"));
+                        .map_err(|_| format!("petSkillBindingsPresent id out of i32: {raw_id}"))?;
+                    if !sk.binding_npc_ids.contains(&id) {
+                        diffs.push(format!("missing_pet_skill_binding_npc={id}"));
+                    }
+                }
+                let absent_baby_pets = comp_vec
+                    .get("expected")
+                    .and_then(|e| e.get("babyPetBindingsAbsentFromSkillsJson"))
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "missing expected.babyPetBindingsAbsentFromSkillsJson array".to_string())?;
+                for v in absent_baby_pets {
+                    let raw_id = v
+                        .as_i64()
+                        .ok_or_else(|| format!("non-integer babyPetBindingsAbsentFromSkillsJson entry: {v}"))?;
+                    let id = i32::try_from(raw_id)
+                        .map_err(|_| format!("babyPetBindingsAbsentFromSkillsJson id out of i32: {raw_id}"))?;
+                    if sk.binding_npc_ids.contains(&id) {
+                        diffs.push(format!("unexpected_baby_pet_skill_binding={id}"));
+                    }
+                    if !pet_stat_ids.contains(&id) {
+                        diffs.push(format!("missing_baby_pet_stat_row={id}"));
                     }
                 }
                 Ok(diffs)
@@ -6196,6 +6340,12 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                             client.send_raw(&b)?;
                                             let _ = client.wait_packet(seq_b, timeout, |p| p.opcode == Some(0x1b))?;
                                         }
+                                        // Reopen .admin (talking to 7084 clears active_admin_panel) and grant 145x D-grade crystal (1458).
+                                        let dcry_pre = db_qty(1458)?;
+                                        reopen_admin_panel(&mut client, timeout)?;
+                                        let seq_dc = client.next_seq();
+                                        client.bypass(&format!("admin-give-item {CHAR_NAME} 1458 145"))?;
+                                        let _ = client.wait_packet(seq_dc, timeout, |p| p.opcode == Some(0x1b))?;
                                         // Return to Mendio (7504) and execute real 0xa7 forge.
                                         let seq_tp_m = teleport_and_sync_aoi(&mut client, svc.x, svc.y, svc.z, timeout)?;
                                         let m_npc = find_nearest_npc_strict(
@@ -6223,8 +6373,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                         if !inv.items.iter().any(|it| it.item_id == 2516 && it.amount >= 1) {
                                             return Err("7504_missing_2516_in_items_list".to_string());
                                         }
-                                        if db_qty(2516)? != dual_pre + 1 || db_qty(123)? != saber_pre {
-                                            return Err(format!("7504_db_mismatch:2516={}->{},123={}->{}", dual_pre, db_qty(2516)?, saber_pre, db_qty(123)?));
+                                        if db_qty(2516)? != dual_pre + 1 || db_qty(123)? != saber_pre || db_qty(1458)? != dcry_pre {
+                                            return Err(format!("7504_db_mismatch:2516={}->{},123={}->{},1458={}->{}", dual_pre, db_qty(2516)?, saber_pre, db_qty(123)?, dcry_pre, db_qty(1458)?));
                                         }
                                         Ok(())
                                     })();
@@ -6656,7 +6806,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             }
 
             // Group Leader Dre Vanul (117) + managed minions (118, min=1 max=3 per leader) at (45449, 245936, -6663).
-            let exp_static_117 = count_static_coords_within(&config.data_dir, 117, 45_449, 245_936, 2_000.0)?;
+            let (min_static_117, max_static_117) =
+                count_static_territory_bounds_within(&config.data_dir, 117, 45_449, 245_936, 2_000.0)?;
             let seq_gl = teleport_and_sync_aoi(&mut client, 45_449, 245_936, -6_663, timeout)?;
             let (mut ids_117, mut ids_118) = (HashSet::new(), HashSet::new());
             for p in client.packets_from(seq_gl) {
@@ -6671,12 +6822,17 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     }
                 }
             }
-            if ids_117.len() != exp_static_117 || ids_118.is_empty() || ids_118.len() > exp_static_117 * 3 {
+            if ids_117.len() < min_static_117
+                || ids_117.len() > max_static_117
+                || ids_117.is_empty()
+                || ids_118.is_empty()
+                || ids_118.len() > ids_117.len() * 3
+            {
                 return Err(format!(
-                    "GL 117/minion 118 count mismatch: 117={}/{exp_static_117} 118={} (expected 1..={})",
+                    "GL 117/minion 118 count mismatch: 117={} (expected {min_static_117}..={max_static_117}) 118={} (expected 1..={})",
                     ids_117.len(),
                     ids_118.len(),
-                    exp_static_117 * 3
+                    ids_117.len() * 3
                 ));
             }
 
@@ -6791,15 +6947,15 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 return Err(format!("Nanarin 7956 bad HTML reply obj={} vs {}", html.npc_object_id, nanarin.object_id));
             }
 
-            let (saw_8522, saw_1548, saw_1553) =
+            let (saw_8522, saw_1551, saw_1565) =
                 probe_day_night_period_at_anchor(&mut client, false, timeout)?;
-            if !saw_8522 || !saw_1553 || saw_1548 {
+            if !saw_8522 || !saw_1565 || saw_1551 {
                 return Err(format!(
-                    "DAY period mismatch: 8522={saw_8522} night_1548={saw_1548} day_1553={saw_1553}"
+                    "DAY period mismatch: 8522={saw_8522} night_1551={saw_1551} day_1565={saw_1565}"
                 ));
             }
             Ok(format!(
-                "live_files=4(spawns/rb/qc_7956/mobius) day(8522={saw_8522},1548={saw_1548},1553={saw_1553})"
+                "live_files=4(spawns/rb/qc_7956/mobius) day(8522={saw_8522},1551={saw_1551},1565={saw_1565})"
             ))
         })();
         deferred_spawn_full = Some((audits.spawn_catalogue_res, spawn_day_res));
@@ -7057,15 +7213,15 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 let (mut nclient, _) = login_and_read(night_port, ACCOUNT, true, 300, timeout)
                     .map_err(|e| format!("night login: {e}"))?;
                 reopen_admin_panel(&mut nclient, timeout)?;
-                let (saw_8522, saw_1548, saw_1553) =
+                let (saw_8522, saw_1551, saw_1565) =
                     probe_day_night_period_at_anchor(&mut nclient, true, timeout)?;
                 let _ = nclient.logout_and_close_ack(timeout);
-                if !saw_8522 || !saw_1548 || saw_1553 {
+                if !saw_8522 || !saw_1551 || saw_1565 {
                     return Err(format!(
-                        "NIGHT period mismatch: 8522={saw_8522} night_1548={saw_1548} day_1553={saw_1553}"
+                        "NIGHT period mismatch: 8522={saw_8522} night_1551={saw_1551} day_1565={saw_1565}"
                     ));
                 }
-                Ok(format!("night(8522={saw_8522},1548={saw_1548},1553={saw_1553})"))
+                Ok(format!("night(8522={saw_8522},1551={saw_1551},1565={saw_1565})"))
             })();
             let nstop = night_harness.stop_keep_db();
             night_harness.shutdown();
