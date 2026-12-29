@@ -1476,7 +1476,7 @@ fn check_4_8_death_drop_pk6_and_white_mob(
             Err("HeadlessPkA failed to kill HeadlessPkK within 25s".to_string())
         };
 
-        // Negative control: PK=5 with karma>0 MUST drop 0 items.
+        // Negative control: PK=5 with karma>0 (2400 -> 24% bag rate over 70 cloaks) MUST drop 0 items.
         let spawn_pk5 = kill_pkk_with_pka(&mut pkk, &mut pka)?;
         let after_pk5_items = count_non_adena_items_ro(&db_path, "HeadlessPkK")?;
         if spawn_pk5 != 0 || after_pk5_items != before_pk_items {
@@ -1484,24 +1484,63 @@ fn check_4_8_death_drop_pk6_and_white_mob(
                 "PK=5 negative control dropped items: spawn_0x0b={spawn_pk5}, items={before_pk_items}->{after_pk5_items}"
             ));
         }
+        pkk.logout_graceful(Duration::from_secs(2));
 
-        // 6th PK kill -> PK=6 positive control + max-5 cap.
-        restart_to_town(&mut pkk, pkk_id, timeout)?;
-        pk_kill_once(&mut pkk, &mut pkv).map_err(|e| format!("PK kill 6/6 failed: {e}"))?;
-        pkk.pump(Duration::from_millis(200));
-        let (_, pk6, karma6) = read_char_pvp_pk_karma_ro(&db_path, "HeadlessPkK")?;
-        if pk6 != 6 || karma6 <= 0 {
-            return Err(format!("expected pk=6 karma>0 before positive control, got pk={pk6} karma={karma6}"));
+        // Positive control + exact cap 5 on a fresh PK=6 killer (`HeadlessPkP`) who has NOT died first
+        // (dying at PK=5 washes karma=2400 down to 0, leaving only 840 karma = 5% rate after kill 6;
+        // a fresh 6-PK killer holds karma=3240 -> 30% bag rate over 70 cloaks -> P(<5 raw hits)<1e-6).
+        let (mut pkp, _) = login_or_create_char(game_port, "headless_pkp", "HeadlessPkP", 0, timeout)?;
+        let pkp_id = pkp.actor_id().ok_or("missing pkp actor_id")?;
+        admin_set_level(&mut pkp, 60, timeout)?;
+        admin_give_adena(&mut pkp, "HeadlessPkP", 500_000, timeout)?;
+        let swords_p = admin_shop_buy(&mut pkp, "weapon-none", 2, 1, timeout)?;
+        let sword_p = swords_p.iter().find(|i| i.item_id == 2).ok_or("Long Sword (2) missing for pkp")?;
+        pkp.use_item(sword_p.object_id)?;
+        pkp.pump(Duration::from_millis(120));
+        let _ = buy_n_nonstackable(&mut pkp, "armor-none", 53, 70, timeout)?;
+        let before_pk6_items = count_non_adena_items_ro(&db_path, "HeadlessPkP")?;
+        if before_pk6_items < 70 {
+            return Err(format!("HeadlessPkP expected >=70 non-adena items, got {before_pk6_items}"));
         }
-        let spawn_pk6 = kill_pkk_with_pka(&mut pkk, &mut pka)?;
-        let after_pk6_items = count_non_adena_items_ro(&db_path, "HeadlessPkK")?;
-        let dropped_pk6 = after_pk5_items - after_pk6_items;
+        for kill_idx in 1..=6 {
+            pk_kill_once(&mut pkp, &mut pkv)
+                .map_err(|e| format!("PK6 kill {kill_idx}/6 failed: {e}"))?;
+        }
+        pkp.pump(Duration::from_millis(200));
+        let (_, pk6, karma6) = read_char_pvp_pk_karma_ro(&db_path, "HeadlessPkP")?;
+        if pk6 != 6 || karma6 < 2900 {
+            return Err(format!("expected pk=6 karma>=2900 before positive control, got pk={pk6} karma={karma6}"));
+        }
+        let kill_pk_target_with_pka = |target_id: i32, k: &mut C4WireClient, a: &mut C4WireClient| -> Result<usize, String> {
+            admin_teleport_and_appear(k, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            admin_teleport_and_appear(a, OPEN_SPOT.0 + 120, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            select_target(a, target_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            let seq_k = k.next_seq();
+            let deadline = Instant::now() + Duration::from_secs(25);
+            while Instant::now() < deadline {
+                let _ = a.skill_use(1230, true, false);
+                k.pump(Duration::from_millis(900));
+                if k.packets_from(seq_k).any(|p| {
+                    p.opcode == Some(0x06)
+                        && p.body.len() >= 5
+                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == target_id
+                }) {
+                    k.pump(Duration::from_millis(300));
+                    let spawns = k.packets_from(seq_k).filter(|p| p.opcode == Some(0x0b)).count();
+                    return Ok(spawns);
+                }
+            }
+            Err(format!("HeadlessPkA failed to kill {target_id} within 25s"))
+        };
+        let spawn_pk6 = kill_pk_target_with_pka(pkp_id, &mut pkp, &mut pka)?;
+        let after_pk6_items = count_non_adena_items_ro(&db_path, "HeadlessPkP")?;
+        let dropped_pk6 = before_pk6_items - after_pk6_items;
         if dropped_pk6 != 5 || spawn_pk6 != 5 {
             return Err(format!(
-                "PK=6 positive control/exact cap-5 failed: spawn_0x0b={spawn_pk6}, dropped={dropped_pk6} (expected 5; items {after_pk5_items}->{after_pk6_items})"
+                "PK=6 positive control/exact cap-5 failed: karma={karma6}, spawn_0x0b={spawn_pk6}, dropped={dropped_pk6} (expected 5; items {before_pk6_items}->{after_pk6_items})"
             ));
         }
-        pkk.logout_graceful(Duration::from_secs(2));
+        pkp.logout_graceful(Duration::from_secs(2));
         pkv.logout_graceful(Duration::from_secs(2));
 
         // 2. White player mob death drop: Lv4 negative control vs Lv5 positive control (cap 5) vs player-killer negative control.
@@ -3860,6 +3899,13 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
             let mut last_cast_at = Instant::now();
             for r in 0..max_rounds {
                 admin_set_level(tank_c, 74, timeout)?;
+                for c in atks.iter_mut() {
+                    if let Some(aid) = c.actor_id()
+                        && latest_actor_mp(c, aid, 0).unwrap_or(0) < 120
+                    {
+                        admin_restore_mp(c, aid, timeout)?;
+                    }
+                }
                 let seqs: Vec<u64> = atks.iter().map(|c| c.next_seq()).collect();
                 last_cast_at = Instant::now();
                 for c in atks.iter_mut() {
@@ -3931,7 +3977,14 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
         }
         let (unshielded_dmgs, _, _, _) = collect_hits_until(&mut tank, &mut attackers, 16, 10, 2, 5)?;
 
-        // Phase 2: 100% Backstab rear cap live check — move all 10 THs behind tank (-30, 0) and run 4 rounds (40 casts).
+        // Phase 2: 100% Backstab rear cap live check — equip S-grade heavy armor (no shield) + full buffs
+        // on `tank` so 10 simultaneous rear Backstabs cannot kill it mid-round (`admin_set_level` does not revive).
+        for armor_id in [6373, 6374, 6375, 6376, 6378] {
+            buy_and_equip_active_skill_item(&mut tank, "armor-s", armor_id, timeout)?;
+        }
+        admin_full_buff(&mut tank, timeout)?;
+        let tank_p2_seq = tank.next_seq();
+        // Move all 10 THs behind tank (-30, 0) and run 4 rounds (40 casts).
         for c in attackers.iter_mut() {
             admin_teleport_and_appear(c, tx - 30, ty, tz, timeout)?;
             select_target(c, tank_id, tx, ty, tz, timeout)?;
@@ -3941,6 +3994,13 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
         }
         let (cap_dmgs, cap_misses, cap_rejects, _) =
             collect_hits_until(&mut tank, &mut attackers, 30, usize::MAX, 4, 4)?;
+        if tank.packets_from(tank_p2_seq).any(|p| {
+            p.opcode == Some(0x06)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == tank_id
+        }) {
+            return Err("tank_died_during_phase_2_backstab_cap".to_string());
+        }
 
         tank.logout_graceful(Duration::from_secs(1));
         for mut c in attackers {
@@ -4622,29 +4682,35 @@ fn check_new_1_6_active_skill_stats_and_flags(
                 c13.pump(Duration::from_millis(250));
                 let sel8 = select_target(&mut c8, c8_id, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout);
                 let sel13 = select_target(&mut c13, c8_id, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout);
+                let mob_inf = wait_for_mob(&mut c8, YOUNG_KELTIR_ID, false, &std::collections::HashSet::new(), 2500.0, timeout);
                 if sel8.is_err() || sel13.is_err() {
                     gaps.push(format!("inferno_1289_select_c8_failed:c8={},c13={}", sel8.is_ok(), sel13.is_ok()));
-                } else {
+                } else if let Err(mob_err) = mob_inf {
+                    gaps.push(format!("inferno_1289_mob_not_found:{mob_err}"));
+                } else if let Ok(mob) = mob_inf {
+                    // Cast both Seed of Fire (1285, hitTime=4000ms, SeedDurationMs=5000ms) simultaneously
+                    // so the first seed cannot expire while the second cast winds up.
                     let seq_s8 = c8.next_seq();
+                    let seq_s13 = c13.next_seq();
                     let _ = c8.skill_use(1285, false, false);
-                    let got_first = wait_for_effect(&mut c8, seq_s8, 1285, Duration::from_secs(8)).is_ok();
-                    let seq_s13 = c8.next_seq();
                     let _ = c13.skill_use(1285, false, false);
-                    let got_second = wait_for_effect(&mut c8, seq_s13, 1285, Duration::from_secs(8)).is_ok();
-                    let _ = c13.pump(Duration::from_millis(100));
-                    let _ = c13_id;
-                    let mut exclude_ids = std::collections::HashSet::new();
-                    for pkt in c8.packet_log() {
-                        if matches!(pkt.opcode, Some(0x06 | 0x12)) && pkt.body.len() >= 5 {
-                            exclude_ids.insert(i32::from_le_bytes([pkt.body[1], pkt.body[2], pkt.body[3], pkt.body[4]]));
-                        }
-                    }
-                    if !got_first || !got_second {
-                        gaps.push(format!("inferno_1289_two_fire_seeds_incomplete:first={got_first},second={got_second}"));
-                    } else if let Err(mob_err) = wait_for_mob(&mut c8, YOUNG_KELTIR_ID, false, &exclude_ids, 2500.0, timeout)
-                        .and_then(|mob| select_target(&mut c8, mob.object_id, mob.x, mob.y, mob.z, timeout).map_err(|e| format!("id={}: {e}", mob.object_id)))
-                    {
-                        gaps.push(format!("inferno_1289_select_mob_failed:{mob_err}"));
+                    let launched_s8 = c8
+                        .wait_packet(seq_s8, Duration::from_secs(8), |p| {
+                            p.opcode == Some(0x76) && magic_skill_launched_matches(&p.body, c8_id, 1285)
+                        })
+                        .is_ok();
+                    let launched_s13 = c13
+                        .wait_packet(seq_s13, Duration::from_secs(8), |p| {
+                            p.opcode == Some(0x76) && magic_skill_launched_matches(&p.body, c13_id, 1285)
+                        })
+                        .is_ok();
+                    let got_fire_fx = wait_for_effect(&mut c8, seq_s8, 1285, Duration::from_secs(4)).is_ok();
+                    if !launched_s8 || !launched_s13 || !got_fire_fx {
+                        gaps.push(format!(
+                            "inferno_1289_two_fire_seeds_incomplete:s8={launched_s8},s13={launched_s13},fx={got_fire_fx}"
+                        ));
+                    } else if let Err(sel_err) = select_target(&mut c8, mob.object_id, mob.x, mob.y, mob.z, timeout) {
+                        gaps.push(format!("inferno_1289_select_mob_failed:id={}: {sel_err}", mob.object_id));
                     } else {
                         let seq_inf = c8.next_seq();
                         let t_inf = std::time::Instant::now();
@@ -4657,7 +4723,15 @@ fn check_new_1_6_active_skill_stats_and_flags(
                             })
                             .is_ok();
                         if !cast_1289 {
-                            gaps.push("live_inferno_1289_failed_even_with_two_fire_seeds".to_string());
+                            let msgs: Vec<i32> = c8
+                                .packets_from(seq_inf)
+                                .filter(|p| p.opcode == Some(0x64))
+                                .filter_map(|p| decode_system_message(&p.body).ok().map(|m| m.message_id))
+                                .collect();
+                            let abn = latest_abnormal_entries(&c8, 0);
+                            gaps.push(format!(
+                                "live_inferno_1289_failed_even_with_two_fire_seeds(msgs={msgs:?},abn={abn:?})"
+                            ));
                         } else {
                             let cleared_inf = c8
                                 .wait_packet(seq_inf, Duration::from_secs(2), |p| {
@@ -5008,18 +5082,19 @@ fn check_new_1_6_active_skill_stats_and_flags(
                         let seq_bt = bt.next_seq();
                         let seq_358 = c12.next_seq();
                         let _ = c12.skill_use(358, true, false);
-                        let cast_358 = c12.wait_packet(seq_358, timeout, |p| p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 358)).is_ok();
+                        let mut cast_358 = c12.wait_packet(seq_358, timeout, |p| p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 358)).is_ok();
+                        c12.pump(Duration::from_millis(1600));
                         bt.pump(Duration::from_millis(1600));
-                        let desel_bt = bt.packets_from(seq_bt).any(|p| decode_target_unselected_id(&p.body) == Some(bt_id));
-                        let beg_rot = bt.packets_from(seq_bt).find_map(|p| decode_rotation_heading(&p.body, 0x62).filter(|r| r.0 == bt_id));
-                        let stop_rot = bt.packets_from(seq_bt).find_map(|p| decode_rotation_heading(&p.body, 0x63).filter(|r| r.0 == bt_id));
-                        let mut cast_358 = cast_358;
-                        let mut desel_bt = desel_bt;
-                        let mut beg_rot = beg_rot;
-                        let mut stop_rot = stop_rot;
+                        let mut resisted_358 = has_sysmsg_from(&c12, seq_358, l2_hot_combat_core::effects::SYSMSG_RESISTED_SKILL);
+                        let mut desel_bt = bt.packets_from(seq_bt).any(|p| decode_target_unselected_id(&p.body) == Some(bt_id));
+                        let mut beg_rot = bt.packets_from(seq_bt).find_map(|p| decode_rotation_heading(&p.body, 0x62).filter(|r| r.0 == bt_id));
+                        let mut stop_rot = bt.packets_from(seq_bt).find_map(|p| decode_rotation_heading(&p.body, 0x63).filter(|r| r.0 == bt_id));
                         let mut turned_away = stop_rot.is_some_and(|(_, h, spd)| spd == 65535 && (h - 32_768).abs() <= 4_000);
-                        for r in 0..8 {
-                            if cast_358 && desel_bt && beg_rot.is_some() && turned_away {
+                        let mut unresisted_broken = cast_358 && !resisted_358 && !(desel_bt && beg_rot.is_some() && turned_away);
+                        // Bluff (358) is CON-saved shock at 40% base (27% vs Human Fighter CON=43);
+                        // retry only on confirmed SysMsg 139 resist (0.73^25 < 0.04%), fail immediately if unresisted.
+                        for r in 0..24 {
+                            if (cast_358 && desel_bt && beg_rot.is_some() && turned_away) || unresisted_broken {
                                 break;
                             }
                             let acc = format!("headless_b3{r}");
@@ -5046,17 +5121,20 @@ fn check_new_1_6_active_skill_stats_and_flags(
                                     let sq_w = wr_r.next_seq();
                                     let _ = wr_r.skill_use(358, true, false);
                                     cast_358 = wr_r.wait_packet(sq_w, timeout, |p| p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 358)).is_ok();
+                                    wr_r.pump(Duration::from_millis(1600));
                                     bt.pump(Duration::from_millis(1600));
+                                    resisted_358 = has_sysmsg_from(&wr_r, sq_w, l2_hot_combat_core::effects::SYSMSG_RESISTED_SKILL);
                                     desel_bt = bt.packets_from(sq_b).any(|p| decode_target_unselected_id(&p.body) == Some(bt_id));
                                     beg_rot = bt.packets_from(sq_b).find_map(|p| decode_rotation_heading(&p.body, 0x62).filter(|r| r.0 == bt_id));
                                     stop_rot = bt.packets_from(sq_b).find_map(|p| decode_rotation_heading(&p.body, 0x63).filter(|r| r.0 == bt_id));
                                     turned_away = stop_rot.is_some_and(|(_, h, spd)| spd == 65535 && (h - 32_768).abs() <= 4_000);
+                                    unresisted_broken = cast_358 && !resisted_358 && !(desel_bt && beg_rot.is_some() && turned_away);
                                 }
                                 wr_r.logout_graceful(Duration::from_secs(1));
                             }
                         }
                         if !cast_358 || !desel_bt || beg_rot.is_none() || !turned_away {
-                            gaps.push(format!("live_bluff_358_failed:cast={cast_358},desel={desel_bt},beg={beg_rot:?},stop={stop_rot:?}"));
+                            gaps.push(format!("live_bluff_358_failed:cast={cast_358},resisted={resisted_358},desel={desel_bt},beg={beg_rot:?},stop={stop_rot:?}"));
                         }
                         // Focus Death (355) live positional crit damage: behind (1.9x) >> front (0.7x).
                         let _ = admin_set_level(&mut bt, 78, timeout);
@@ -5419,7 +5497,7 @@ fn buy_and_equip_active_skill_item(
 /// `MagicSkillLaunched (0x76)` for this actor (returning `None` on timeout or
 /// interrupt), and waits until AFTER `land_at_ms` (400ms after `0x76` plus
 /// tick/network margin, and `>= hit_time_ms + 250ms` since `0x48`) so any
-/// landing effect, heal, or resisted `SystemMessage 158` is already drained
+/// landing effect, heal, or resisted `SystemMessage 139` is already drained
 /// inside `[seq, return]`.
 fn cast_and_wait_landed(
     c: &mut C4WireClient,
@@ -5699,6 +5777,11 @@ fn verify_live_skill_mastery_330_334(
                         let mut casts = 0usize;
                         let mut resets = 0usize;
                         let mut try_cast = |c: &mut C4WireClient, casts: &mut usize, sid: i32, needs_target: bool| -> bool {
+                            // Skill 334 toggles off or starves casters if MP drains below skill cost
+                            // (~78 MP/3s at Lv78 plus ~622 MP across 10 casts); top MP when low.
+                            if enable_334 && latest_actor_mp(c, my_id, 0).unwrap_or(0) < 220 {
+                                let _ = admin_restore_mp(c, my_id, timeout);
+                            }
                             if needs_target {
                                 let _ = select_target(c, tid, tspot.0, tspot.1, tspot.2, timeout);
                             }
@@ -5748,7 +5831,7 @@ fn verify_live_skill_mastery_330_334(
                             let _ = try_cast(&mut c, &mut casts, sid, nt);
                         }
                         let mut r_idx = 0usize;
-                        let deadline = Instant::now() + Duration::from_secs(28);
+                        let deadline = Instant::now() + Duration::from_secs(45);
                         while casts < target_casts && Instant::now() < deadline {
                             let (sid, nt) = repeating[r_idx % repeating.len()];
                             r_idx += 1;
@@ -5998,7 +6081,7 @@ fn verify_live_touch_of_life_341_vulns(
                                 c.pump(Duration::from_millis(600));
                             }
                             if let Some(seq) = got {
-                                if has_sysmsg_from(&c, seq, 158) {
+                                if has_sysmsg_from(&c, seq, l2_hot_combat_core::effects::SYSMSG_RESISTED_SKILL) {
                                     resisted += 1;
                                 } else {
                                     landed += 1;
@@ -7708,8 +7791,8 @@ fn check_new_1_9_resurrect_low_wit(
         admin_set_level(&mut fighter, 40, timeout).map_err(|e| format!("fighter_lvl40: {e}"))?;
         kill_and_cast_player_scroll(&mut victim, &mut fighter, &mut so, SCROLL_RES_ID, scroll_obj, 2014, 0.0, "scroll_737")?;
 
-        // Round 3 & 4: Blessed Scroll of Resurrection (3936 -> skill 2049, 100% restore)
-        // and L2Day Blessed Scroll (3959 -> skill 2062, 100% restore, ItemConsumeId=3959 single-consume) at WIT=11.
+        // Round 3 & 4: Blessed Scroll of Resurrection (3936 -> skill 2049) and L2Day Blessed Scroll
+        // (3959 -> skill 2062, ItemConsumeId=3959 single-consume) at low WIT=11 scale by calc_resurrect_restore_pct(100, 11).
         const BLESSED_RES_ID: i32 = 3936;
         const L2DAY_RES_ID: i32 = 3959;
         const PET_RES_ID: i32 = 6387;
@@ -7728,8 +7811,8 @@ fn check_new_1_9_resurrect_low_wit(
             .find(|i| i.item_id == L2DAY_RES_ID)
             .map(|i| i.object_id)
             .ok_or("bought L2Day blessed scroll 3959 missing from inventory")?;
-        kill_and_cast_player_scroll(&mut victim, &mut fighter, &mut so, BLESSED_RES_ID, blessed_obj, 2049, 100.0, "blessed_3936")?;
-        kill_and_cast_player_scroll(&mut victim, &mut fighter, &mut so, L2DAY_RES_ID, l2day_obj, 2062, 100.0, "l2day_3959")?;
+        kill_and_cast_player_scroll(&mut victim, &mut fighter, &mut so, BLESSED_RES_ID, blessed_obj, 2049, scroll_wit11, "blessed_3936")?;
+        kill_and_cast_player_scroll(&mut victim, &mut fighter, &mut so, L2DAY_RES_ID, l2day_obj, 2062, scroll_wit11, "l2day_3959")?;
 
         // Round 5: Pet Blessed Scroll (6387 -> skill 2179) LIVE on a dead Wolf (collar 2375):
         // negative control on alive wolf rejects without consuming (count stays 2), then fighter kills
@@ -7840,12 +7923,24 @@ fn check_new_1_9_resurrect_low_wit(
             gaps.push(format!("pet_6387_wrong_skill_id(got={}, want=2179)", pmsu.skill_id));
         }
         let prev_deadline = Instant::now() + Duration::from_secs(22);
-        let mut pet_revived = false;
+        let mut pet_dlg_pkt = None;
         while Instant::now() < prev_deadline {
             let _ = so.poll_packet(Duration::from_millis(150));
             if so.packets_from(seq_pr).any(|p| p.opcode == Some(0x49)) {
                 return Err("pet_6387_cast_interrupted_0x49".to_string());
             }
+            if let Some(p) = so.packets_from(seq_pr).find(|p| p.opcode == Some(0xed)) {
+                pet_dlg_pkt = Some(p.clone());
+                break;
+            }
+        }
+        let pet_dlg_pkt = pet_dlg_pkt.ok_or_else(|| "pet_6387 missing ConfirmDlg (0xed) within 22s".to_string())?;
+        let pet_dlg = decode_confirm_dlg(&pet_dlg_pkt.body).map_err(|e| format!("decode pet 0xed: {e}"))?;
+        so.confirm_dlg_answer(pet_dlg.message_id, 1, pet_dlg.requester_id.unwrap_or(0))?;
+        let revive_deadline = Instant::now() + Duration::from_secs(5);
+        let mut pet_revived = false;
+        while Instant::now() < revive_deadline {
+            let _ = so.poll_packet(Duration::from_millis(120));
             if let Ok((dead, hp, _, _)) = read_pet_state_ro(db_path, collar_obj)
                 && dead == 0
                 && hp > 0.0
@@ -7980,14 +8075,26 @@ fn check_new_1_10_positional_90_deg_sectors(
         Ok(raw) => {
             let cleaned = strip_rust_comments_strings_tests_and_bots(&raw);
             let compact: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-            let pos_calls = compact.matches("position_context(").count();
+            let pos_offsets: Vec<usize> = compact.match_indices("position_context(").map(|(i, _)| i).collect();
+            let pos_calls = pos_offsets.len();
+            // Scope the 120.0 check to positional/facing call-site windows so unrelated distances
+            // (e.g. raid minion follow threshold `dist <= 120.0`) do not false-positive.
+            let bad_pos_window = pos_offsets.iter().any(|&start| {
+                let mut end = (start + 600).min(compact.len());
+                while end < compact.len() && !compact.is_char_boundary(end) {
+                    end += 1;
+                }
+                let win = &compact[start..end];
+                win.contains("120.0") || win.contains("front = false") || win.contains("front: false")
+            });
             if pos_calls < 3
-                || compact.contains("120.0")
+                || bad_pos_window
                 || compact.contains("front = false")
                 || compact.contains("front: false")
+                || compact.contains("is_facing(") && compact.contains(", 120.0)")
             {
                 gaps.push(format!(
-                    "combat_rs_positional_wiring_violation(position_context_calls={pos_calls})"
+                    "combat_rs_positional_wiring_violation(position_context_calls={pos_calls}, bad_pos_window={bad_pos_window})"
                 ));
             }
         }
@@ -8019,6 +8126,13 @@ fn check_new_1_10_positional_90_deg_sectors(
         admin_set_level(&mut target, 40, timeout)?;
         admin_change_class(&mut target, PALADIN_CLASS_ID, timeout)?;
         admin_set_level(&mut target, 74, timeout)?;
+        admin_give_adena(&mut target, "HeadlessPaT", 100_000_000, timeout)?;
+        // Equip S-grade heavy armor (no shield) + full buffs (zero evasion buffs) so 4 rear Backstabs
+        // + 8 Mortal Blows never kill `target` mid-sample (`admin_set_level` does not revive).
+        for armor_id in [6373, 6374, 6375, 6376, 6378] {
+            buy_and_equip_active_skill_item(&mut target, "armor-s", armor_id, timeout)?;
+        }
+        admin_full_buff(&mut target, timeout)?;
         let target_id = target.actor_id().ok_or("missing positional target actor_id")?;
         let (tx, ty, tz) = {
             admin_teleport_and_appear(&mut target, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
@@ -8091,9 +8205,17 @@ fn check_new_1_10_positional_90_deg_sectors(
             fsh: 0,
             fsm: 0,
         };
+        let target_start_seq = target.next_seq();
         for round in 0..3 {
             // Restore target HP/CP before every round so the Paladin never dies mid-sample.
             admin_set_level(&mut target, 74, timeout)?;
+            if target.packets_from(target_start_seq).any(|p| {
+                p.opcode == Some(0x06)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == target_id
+            }) {
+                return Err(format!("positional_target_died_before_round_{round}"));
+            }
             let b_seqs: Vec<u64> = behind_atks.iter().map(|c| c.next_seq()).collect();
             let sr_seqs: Vec<u64> = side_rear_atks.iter().map(|c| c.next_seq()).collect();
             let f_seqs: Vec<u64> = front_atks.iter().map(|c| c.next_seq()).collect();
@@ -8986,31 +9108,93 @@ fn check_new_1_12_buckets_quiver_race_fortune_unlock(
             gaps.push("quiver_323_without_crystal_not_rejected".to_string());
         }
 
-        let _ = admin_shop_buy(&mut he, "supply-crystals", CRYSTAL_A_ID, 10, timeout)?;
+        let _ = admin_shop_buy(&mut he, "supply-crystals", CRYSTAL_A_ID, 2, timeout)?;
         let mut seen_counts = BTreeSet::new();
-        for i in 0..10 {
-            let aid = he.actor_id().ok_or("missing he actor_id")?;
-            if latest_actor_mp(&he, aid, 0).unwrap_or(500) < 180 {
-                refill_mp_fixture(&mut he, aid, timeout)?;
-            }
-            let c_before = read_item_amount_ro(db_path, "HeadlessBk2", CRYSTAL_A_ID)?;
-            let a_before = read_item_amount_ro(db_path, "HeadlessBk2", MITHRIL_ARROW_ID)?;
-            let seq_q = he.next_seq();
-            he.skill_use(323, false, false)?;
-            he.wait_packet(seq_q, Duration::from_secs(4), |p| {
+        // Cast 0 on `he`: verify 30-min canonical C4 reuse (~1800s) and immediate cooldown rejection.
+        let aid0 = he.actor_id().ok_or("missing he actor_id")?;
+        if latest_actor_mp(&he, aid0, 0).unwrap_or(500) < 180 {
+            refill_mp_fixture(&mut he, aid0, timeout)?;
+        }
+        let c0_before = read_item_amount_ro(db_path, "HeadlessBk2", CRYSTAL_A_ID)?;
+        let a0_before = read_item_amount_ro(db_path, "HeadlessBk2", MITHRIL_ARROW_ID)?;
+        let seq_q0 = he.next_seq();
+        he.skill_use(323, false, false)?;
+        let q0_pkt = he
+            .wait_packet(seq_q0, Duration::from_secs(4), |p| {
                 p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 323)
-            }).map_err(|e| format!("quiver 323 cast {i}: {e}"))?;
-            he.pump(Duration::from_millis(3400));
-            let c_after = read_item_amount_ro(db_path, "HeadlessBk2", CRYSTAL_A_ID)?;
-            let a_after = read_item_amount_ro(db_path, "HeadlessBk2", MITHRIL_ARROW_ID)?;
-            let gained = a_after - a_before;
-            if c_before - c_after != 1 {
-                gaps.push(format!("quiver_323_crystal_delta_{}", c_before - c_after));
-            }
-            if !matches!(gained, 450 | 900 | 1800) {
-                gaps.push(format!("quiver_323_invalid_arrow_count_{gained}"));
-            }
-            seen_counts.insert(gained);
+            })
+            .map_err(|e| format!("quiver 323 cast 0: {e}"))?;
+        let q0_msu = decode_magic_skill_use(&q0_pkt.body).map_err(|e| format!("decode quiver 0x48: {e}"))?;
+        if q0_msu.reuse_ms < 1_000_000 {
+            gaps.push(format!("quiver_323_reuse_too_short({}ms, expected ~1800000ms)", q0_msu.reuse_ms));
+        }
+        // Quiver 323 is a magic skill (`spell: true`), so Hawkeye (WIT=11, castSpd~213) takes ~4.7s.
+        let q0_wait = Duration::from_millis(u64::try_from(q0_msu.hit_time_ms.max(3000)).unwrap_or(5000).saturating_add(3500));
+        he.wait_packet(seq_q0, q0_wait, |p| {
+            p.opcode == Some(0x76) && magic_skill_launched_matches(&p.body, aid0, 323)
+        })
+        .map_err(|e| format!("quiver 323 cast 0 launch 0x76 (hit_time={}ms): {e}", q0_msu.hit_time_ms))?;
+        he.pump(Duration::from_millis(900));
+        let c0_after = read_item_amount_ro(db_path, "HeadlessBk2", CRYSTAL_A_ID)?;
+        let a0_after = read_item_amount_ro(db_path, "HeadlessBk2", MITHRIL_ARROW_ID)?;
+        let g0 = a0_after - a0_before;
+        if c0_before - c0_after != 1 {
+            gaps.push(format!("quiver_323_crystal_delta_{}", c0_before - c0_after));
+        }
+        if !matches!(g0, 450 | 900 | 1800) {
+            gaps.push(format!("quiver_323_invalid_arrow_count_{g0}"));
+        }
+        seen_counts.insert(g0);
+        // Negative control: immediate recast on `he` while on 30-min reuse MUST reject with 0x25.
+        let seq_qcd = he.next_seq();
+        he.skill_use(323, false, false)?;
+        if he.wait_packet(seq_qcd, Duration::from_secs(2), |p| p.opcode == Some(0x25)).is_err() {
+            gaps.push("quiver_323_cooldown_recast_not_rejected".to_string());
+        }
+        // Remaining 9 casts use fresh Hawkeyes so each obeys canonical 30-min reuse independently.
+        for i in 1..10 {
+            let acc = format!("headless_q{i}");
+            let cname = format!("HeadlessQ{i}");
+            let (mut hq, _) = login_or_create_char(game_port, &acc, &cname, 0, timeout)?;
+            let step_res: Result<(), String> = (|| {
+                admin_set_level(&mut hq, 66, timeout)?;
+                admin_change_class(&mut hq, ROGUE_CLASS_ID, timeout)?;
+                admin_change_class(&mut hq, HAWKEYE_CLASS_ID, timeout)?;
+                admin_give_adena(&mut hq, &cname, 1_000_000, timeout)?;
+                let _ = admin_shop_buy(&mut hq, "supply-crystals", CRYSTAL_A_ID, 1, timeout)?;
+                let aid = hq.actor_id().ok_or("missing hq actor_id")?;
+                if latest_actor_mp(&hq, aid, 0).unwrap_or(500) < 180 {
+                    refill_mp_fixture(&mut hq, aid, timeout)?;
+                }
+                let c_before = read_item_amount_ro(db_path, &cname, CRYSTAL_A_ID)?;
+                let a_before = read_item_amount_ro(db_path, &cname, MITHRIL_ARROW_ID)?;
+                let seq_q = hq.next_seq();
+                hq.skill_use(323, false, false)?;
+                let q_pkt = hq.wait_packet(seq_q, Duration::from_secs(4), |p| {
+                    p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 323)
+                })
+                .map_err(|e| format!("quiver 323 cast {i}: {e}"))?;
+                let q_msu = decode_magic_skill_use(&q_pkt.body).map_err(|e| format!("decode quiver {i} 0x48: {e}"))?;
+                let q_wait = Duration::from_millis(u64::try_from(q_msu.hit_time_ms.max(3000)).unwrap_or(5000).saturating_add(3500));
+                hq.wait_packet(seq_q, q_wait, |p| {
+                    p.opcode == Some(0x76) && magic_skill_launched_matches(&p.body, aid, 323)
+                })
+                .map_err(|e| format!("quiver 323 cast {i} launch 0x76 (hit_time={}ms): {e}", q_msu.hit_time_ms))?;
+                hq.pump(Duration::from_millis(900));
+                let c_after = read_item_amount_ro(db_path, &cname, CRYSTAL_A_ID)?;
+                let a_after = read_item_amount_ro(db_path, &cname, MITHRIL_ARROW_ID)?;
+                let gained = a_after - a_before;
+                if c_before - c_after != 1 {
+                    gaps.push(format!("quiver_323_crystal_delta_{}", c_before - c_after));
+                }
+                if !matches!(gained, 450 | 900 | 1800) {
+                    gaps.push(format!("quiver_323_invalid_arrow_count_{gained}"));
+                }
+                seen_counts.insert(gained);
+                Ok(())
+            })();
+            hq.logout_graceful(Duration::from_secs(1));
+            step_res?;
         }
         if seen_counts.len() < 2 {
             gaps.push(format!("quiver_323_no_variance_across_10_casts({seen_counts:?})"));
@@ -9060,7 +9244,10 @@ fn check_new_1_12_buckets_quiver_race_fortune_unlock(
             gaps.push("disrupt_undead_1031_did_not_launch_on_undead_956".to_string());
         }
 
-        // 4. Live Fortune of Noblesse (1325): non-Noblesse refused, Noblesse grant, 0-charm refused, 4-charm consumed + party share!
+        // 4. Live Fortune of Noblesse (1325): move out of Past Knight aggro to peace zone so the 4s cast
+        //    cannot be interrupted mid-cast, then test non-Noblesse refused, Noblesse grant, 0-charm refused,
+        //    4-charm consumed + party share.
+        admin_teleport_and_appear(&mut bp, GIRAN_PEACE_SPOT.0, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout)?;
         let seq_nn = bp.next_seq();
         bp.skill_use(1325, false, false)?;
         bp.pump(Duration::from_millis(800));
@@ -9087,7 +9274,7 @@ fn check_new_1_12_buckets_quiver_race_fortune_unlock(
 
         let (mut bp_ally, _) = login_or_create_char(game_port, "headless_bk3p", "HeadlessBk3p", 0, timeout)?;
         let f_res: Result<(), String> = (|| {
-            admin_teleport_and_appear(&mut bp_ally, undead.x + 190, undead.y, undead.z, timeout)?;
+            admin_teleport_and_appear(&mut bp_ally, GIRAN_PEACE_SPOT.0 + 40, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout)?;
             let seq_inv = bp_ally.next_seq();
             bp.ask_for_team_up("HeadlessBk3p", 0)?;
             bp_ally.wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x39))
@@ -9101,15 +9288,19 @@ fn check_new_1_12_buckets_quiver_race_fortune_unlock(
                 .map_err(|e| format!("party form 0x4e/0x4f missing on member: {e}"))?;
             bp_ally.pump(Duration::from_millis(200));
 
+            let bp_id = bp.actor_id().ok_or("missing bp actor_id")?;
+            if latest_actor_mp(&bp, bp_id, 0).unwrap_or(0) < 350 {
+                refill_mp_fixture(&mut bp, bp_id, timeout)?;
+            }
             admin_give_adena(&mut bp, "HeadlessBk3", 5_000_000, timeout)?;
             let _ = admin_shop_buy(&mut bp, "supply-misc", CHARM_LUCK_A_ID, 4, timeout)?;
             let luck_before = read_item_amount_ro(db_path, "HeadlessBk3", CHARM_LUCK_A_ID)?;
             let seq_pf = bp.next_seq();
             let seq_pfa = bp_ally.next_seq();
             bp.skill_use(1325, false, false)?;
-            wait_for_effect(&mut bp, seq_pf, 1325, Duration::from_secs(6))
+            wait_for_effect(&mut bp, seq_pf, 1325, Duration::from_secs(10))
                 .map_err(|e| format!("Fortune of Noblesse 1325 effect missing on caster: {e}"))?;
-            wait_for_effect(&mut bp_ally, seq_pfa, 1325, Duration::from_secs(6))
+            wait_for_effect(&mut bp_ally, seq_pfa, 1325, Duration::from_secs(10))
                 .map_err(|e| format!("Fortune of Noblesse 1325 effect missing on party member: {e}"))?;
             let luck_after = read_item_amount_ro(db_path, "HeadlessBk3", CHARM_LUCK_A_ID)?;
             if luck_before - luck_after != 4 {
@@ -10984,7 +11175,7 @@ fn latest_item_amount_in_log(c: &C4WireClient, item_id: i32, since_seq: u64) -> 
 /// Live unseeded TCP E2E oracle for `d2.weapon_sa_stat_and_economy`.
 /// Zero SQLite access. Verifies stat SAs (Focus, Health, Magic Power + 1.15x MP,
 /// Quick Recovery bow reuse), Cheap Shot bow MP savings, Miser soulshot savings,
-/// and on-crit procs (Critical Drain 5604 + Critical Bleed 5616 -> 3021) with
+/// and on-crit procs (Critical Drain 5604 + Critical Bleed 5616 -> 3054) with
 /// positive and negative controls.
 fn check_weapon_sa_stat_and_economy(
     config: &OracleConfig,
@@ -11243,7 +11434,7 @@ fn check_weapon_sa_stat_and_economy(
 
         // 7. On-crit SA procs (ZERO Vampiric Rage buff on fighter!):
         //    Elysian Critical Drain (5604, +19 HP) vs base Elysian (164),
-        //    plus Bloody Orchid Critical Bleed (5616 -> 3021).
+        //    plus Bloody Orchid Critical Bleed (5616 -> 3054-1).
         admin_teleport_and_appear(&mut f, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         admin_full_buff(&mut t, timeout)?;
         let t_wpn = buy_item_obj(&mut t, "weapon-a", 164, timeout)?;
@@ -11509,56 +11700,80 @@ fn check_weapon_sa_stat_and_economy(
         if ctrl_excesses.iter().any(|&ex| ex > 8.0) {
             return Err(format!("base Elysian 164 erroneously healed like Critical Drain on crit: excesses={ctrl_excesses:?}, regen_per_s={regen_per_s:.2}"));
         }
-        // Negative control for Critical Bleed: neither Elysian (5604) nor base Elysian (164) may apply 3021.
+        // Negative control for Critical Bleed: neither Elysian (5604) nor base Elysian (164) may apply 3054.
         t.pump(Duration::from_millis(120));
         if t.packets_from(t_non_bleed_seq).any(|p| {
             p.opcode == Some(0x7f)
                 && decode_abnormal_status_entries(&p.body)
-                    .is_ok_and(|es| es.iter().any(|&(sid, _, _)| sid == 3021))
+                    .is_ok_and(|es| es.iter().any(|&(sid, _, _)| sid == 3054))
         }) {
-            return Err("non-bleed weapon (5604/164) erroneously applied Critical Bleed 3021".to_string());
+            return Err("non-bleed weapon (5604/164) erroneously applied Critical Bleed 3054".to_string());
         }
 
-        // On-crit debuff proc: Bloody Orchid - Critical Bleed (5616 -> 3021 on target AbnormalStatusUpdate).
+        // On-crit debuff proc: Bloody Orchid - Critical Bleed (5616 -> 3054-1, chance=35%, baseLandRate=12, CON save)
+        // on Human Mystic `m` wearing Imperial Crusader Heavy (no shield, CON=27-2=25 -> 17% land rate) so `m`
+        // survives full-buffed `f` (`admin_full_buff` boosts crit rate & atk speed after 5604/164 drain checks).
         let _ = toggle_equip_and_read(&mut f, dagger_bleed, timeout)?;
-        admin_full_buff(&mut t, timeout)?;
+        admin_full_buff(&mut f, timeout)?;
+        admin_teleport_and_appear(&mut t, OPEN_SPOT.0 - 800, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut m, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        for armor_id in [6373, 6374, 6378, 6375, 6376] {
+            let oid = buy_item_obj(&mut m, "armor-s", armor_id, timeout)?;
+            let _ = toggle_equip_and_read(&mut m, oid, timeout)?;
+        }
+        admin_full_buff(&mut m, timeout)?;
+        let inv_m_hp = admin_shop_buy(&mut m, "supply-potions", 1539, 80, timeout)?;
+        let m_hp_pot = inv_m_hp
+            .iter()
+            .find(|i| i.item_id == 1539)
+            .map(|i| i.object_id)
+            .ok_or("Greater Healing Potion 1539 missing for m")?;
+        select_target(&mut f, mid, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         let mut bleed_cursor = f.next_seq();
-        let t_seq0 = t.next_seq();
-        f.attack(tid, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, true)?;
+        let m_seq0 = m.next_seq();
+        f.attack(mid, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, true)?;
         let mut saw_bleed = false;
         let mut seen_bleed_crits = 0usize;
-        for _hit_idx in 0..400 {
-            let Ok(pkt) = f.wait_packet(bleed_cursor, Duration::from_secs(3), |p| decode_atk_hdr(&p.body).is_some_and(|(s, d, _, _)| s == fid && d == tid)) else {
+        let mut bleed_hits = 0usize;
+        for _hit_idx in 0..500 {
+            let Ok(pkt) = f.wait_packet(bleed_cursor, Duration::from_secs(3), |p| decode_atk_hdr(&p.body).is_some_and(|(s, d, _, _)| s == fid && d == mid)) else {
                 break;
             };
+            bleed_hits += 1;
             if decode_atk_hdr(&pkt.body).is_some_and(|(_, _, dmg, flags)| dmg > 0 && (flags & 0x20) != 0) {
                 seen_bleed_crits += 1;
             }
-            t.pump(Duration::from_millis(80));
-            if t.packets_from(t_seq0).any(|p| {
+            m.pump(Duration::from_millis(80));
+            if m.packets_from(m_seq0).any(|p| {
                 p.opcode == Some(0x7f)
                     && decode_abnormal_status_entries(&p.body)
-                        .is_ok_and(|es| es.iter().any(|&(sid, _, _)| sid == 3021))
+                        .is_ok_and(|es| es.iter().any(|&(sid, _, _)| sid == 3054))
             }) {
                 saw_bleed = true;
                 break;
             }
             bleed_cursor = f.next_seq();
-            t.pump(Duration::from_millis(20));
-            if latest_actor_hp(&t, tid, 0).unwrap_or(1000) < 4000 {
-                let _ = t.use_item(t_hp_pot);
+            m.pump(Duration::from_millis(20));
+            if latest_actor_hp(&m, mid, 0).unwrap_or(1000) < 3500 {
+                let _ = m.use_item(m_hp_pot);
+                let _ = admin_set_level(&mut m, 76, timeout);
             }
         }
         let _ = stop_auto_attack(&mut f, (OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2));
         if !saw_bleed {
-            return Err(format!("Bloody Orchid Critical Bleed (5616) never applied skill 3021 within 400 swings (seen_crits={seen_bleed_crits})"));
+            let m_died = m.packets_from(m_seq0).any(|p| {
+                p.opcode == Some(0x06)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mid
+            });
+            return Err(format!("Bloody Orchid Critical Bleed (5616) never applied skill 3054 within {bleed_hits} swings (seen_crits={seen_bleed_crits}, m_died={m_died})"));
         }
 
         f.logout_graceful(Duration::from_secs(2));
         t.logout_graceful(Duration::from_secs(2));
         m.logout_graceful(Duration::from_secs(2));
         Ok(format!(
-            "weapon SA live ok: Focus({crit_base}->{crit_focus}), Health({}->{exp_hp}), MagicPower(mAtk {}->{}, mp {mp_cost_200}->{mp_cost_7707}), QuickRecovery({base_cycle_ms}->{qr_cycle_ms}ms), CheapShot(2&7 vs {ctrl_mp_drops:?}), Miser(2&3 vs {ctrl_ss_drops:?}), CritDrain(5604 {drain_excesses:?} vs 164 {ctrl_excesses:?}, regen={regen_per_s:.1}/s), CritBleed(5616->3021, crits={seen_bleed_crits})",
+            "weapon SA live ok: Focus({crit_base}->{crit_focus}), Health({}->{exp_hp}), MagicPower(mAtk {}->{}, mp {mp_cost_200}->{mp_cost_7707}), QuickRecovery({base_cycle_ms}->{qr_cycle_ms}ms), CheapShot(2&7 vs {ctrl_mp_drops:?}), Miser(2&3 vs {ctrl_ss_drops:?}), CritDrain(5604 {drain_excesses:?} vs 164 {ctrl_excesses:?}, regen={regen_per_s:.1}/s), CritBleed(5616->3054, crits={seen_bleed_crits})",
             ui_el_base.max_hp, m_base_ui.m_atk, m_nirv_ui.m_atk
         ))
     })();
