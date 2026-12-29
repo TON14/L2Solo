@@ -3121,7 +3121,14 @@ impl GeodataWorld {
             let mut current_idx = 0usize;
             while current_idx + 1 < raw_points.len() {
                 let mut check_idx = raw_points.len() - 1;
-                let start_pt = raw_points[current_idx];
+                // Anchor the first string-pull leg at the caller's actual sub-cell position
+                // rather than the start cell center so strict diagonal corner checks match
+                // what `walk_straight(from, path[1])` executes immediately after pathing.
+                let start_pt = if current_idx == 0 {
+                    (session.start_x, session.start_y, raw_points[0].2)
+                } else {
+                    raw_points[current_idx]
+                };
                 while check_idx > current_idx + 1 {
                     let end_pt = raw_points[check_idx];
                     match self.walk_straight_with(
@@ -4078,6 +4085,82 @@ mod tests {
             world.walk_straight(8.0, 72.0, -100.0, 128.0, 72.0, -100.0, barriers),
             WalkStraightOutcome::Result { reached: true, stop_cx: 8, stop_cy: 4, .. }
         ));
+    }
+
+    #[test]
+    fn find_path_string_pulls_from_actual_start_subcell() {
+        let barriers = DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+        let opts = FindPathOptions {
+            max_nodes: 2000,
+            goal_radius: 0.0,
+            goal_z_tolerance: 0.0,
+            heuristic_weight: 1.0,
+            preserve_turns: false,
+        };
+        let mut index = vec![0i32; 65_536];
+        let z_open = (((-96i16 / 8) << 4) as u16 & 0xFFF0) | 0x0F;
+        let z_no_south = (((-96i16 / 8) << 4) as u16 & 0xFFF0) | 0x0B;
+        let mut bytes = vec![1u8];
+        for cx in 0..8 {
+            for cy in 0..8 {
+                let raw = if cx == 0 && cy == 0 {
+                    z_no_south
+                } else {
+                    z_open
+                };
+                bytes.extend_from_slice(&raw.to_le_bytes());
+            }
+        }
+        let flat_off = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-96i16).to_le_bytes());
+        for (i, slot) in index.iter_mut().enumerate() {
+            *slot = if i == 257 { 0 } else { flat_off };
+        }
+        let mut world = GeodataWorld::new();
+        world.register_region(20, 18, index, bytes).unwrap();
+
+        // Block (1, 1) spans x=[128,255], y=[128,255]; cell (8, 8) is center (136, 136).
+        // Cell-center (136, 136) -> (168, 152) passes through (9, 8) on step 1, while off-center
+        // (143, 137) -> (168, 152) jumps diagonally (8, 8) -> (9, 9) and hits (8, 8)'s blocked S bit.
+        assert!(matches!(
+            world.walk_straight(136.0, 136.0, -96.0, 168.0, 152.0, -96.0, barriers),
+            WalkStraightOutcome::Result { reached: true, .. }
+        ));
+        assert!(matches!(
+            world.walk_straight(143.0, 137.0, -96.0, 168.0, 152.0, -96.0, barriers),
+            WalkStraightOutcome::Result { reached: false, stop_cx: 8, stop_cy: 8, .. }
+        ));
+        match world.find_path(143.0, 137.0, -96.0, 168.0, 152.0, -96.0, opts, barriers) {
+            FindPathOutcome::Found { points, .. } => {
+                assert!(points.len() >= 3, "expected corner waypoint, got {points:?}");
+                assert_eq!(points[1], (152.0, 136.0, -96.0));
+                assert!(matches!(
+                    world.walk_straight(
+                        143.0,
+                        137.0,
+                        -96.0,
+                        points[1].0,
+                        points[1].1,
+                        points[1].2,
+                        barriers
+                    ),
+                    WalkStraightOutcome::Result { reached: true, .. }
+                ));
+            }
+            other => panic!("expected Found, got {other:?}"),
+        }
+        // Positive control: starting at cell center (136, 136) still string-pulls straight to target.
+        match world.find_path(136.0, 136.0, -96.0, 168.0, 152.0, -96.0, opts, barriers) {
+            FindPathOutcome::Found { points, .. } => {
+                assert_eq!(points.len(), 2, "center start should string-pull directly: {points:?}");
+            }
+            other => panic!("expected Found, got {other:?}"),
+        }
     }
 
     #[test]
