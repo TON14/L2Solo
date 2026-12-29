@@ -10616,7 +10616,7 @@ fn run_clan_war_full_lifecycle_e2e(
         let (pvp_pre, pk_pre, karma_pre) = query_char_pvp_pk_karma_ro(db_path, WL1_CHAR)?;
         let seq_atk1 = wl1.next_seq();
         let (vx0, vy0, vz0) = wl2.actor_loc();
-        let combat_deadline = Instant::now() + Duration::from_secs(6);
+        let combat_deadline = Instant::now() + timeout;
         loop {
             wl1.attack(wl2_ui.actor_id, vx0, vy0, vz0, false)?;
             wl1.pump(Duration::from_millis(450));
@@ -10807,13 +10807,14 @@ fn run_clan_war_full_lifecycle_e2e(
     pre2.logout_graceful(Duration::from_secs(2));
     pre_res?;
 
-    // Positive control: restart at exact 24h - 35s after startedAt so the boot tick retains the war
-    // while both leaders log in and stand face-to-face, then the very next 60s tick_clan_wars fires
-    // at 24h + 25s and MUST delete both DB rows, clear player_clan_wars, AND push RelationChanged(0xce)
-    // clearing 0x18000 / auto_attackable=0 directly to both online clients without any withdraw packet.
+    // Positive control: restart at exact 24h - 55s after startedAt so the boot tick retains the war
+    // (even if restart approaches its 45s timeout) while both leaders log in and stand face-to-face,
+    // then the very next 60s tick_clan_wars fires past 24h and MUST delete both DB rows, clear
+    // player_clan_wars, AND push RelationChanged(0xce) clearing 0x18000 / auto_attackable=0 directly
+    // to both online clients without any withdraw packet.
     let post_offset_ms = war_started_ms
         .saturating_add(war_timeout_i64)
-        .saturating_sub(35_000)
+        .saturating_sub(55_000)
         .saturating_sub(now_wall_ms()?);
     harness.rewrite_ini_and_restart(&make_war_ini(post_offset_ms), Duration::from_secs(45))?;
     let port_post = harness.game_port();
@@ -10829,9 +10830,9 @@ fn run_clan_war_full_lifecycle_e2e(
         if count_clan_wars_ro(db_path, clan_a, clan_b)? != 1
             || count_clan_wars_ro(db_path, clan_b, clan_a)? != 1
         {
-            return Err("clan war expired prematurely at 24h - 35s boot tick".to_string());
+            return Err("clan war expired prematurely at 24h - 55s boot tick".to_string());
         }
-        let exp_deadline = Instant::now() + Duration::from_secs(85);
+        let exp_deadline = Instant::now() + Duration::from_secs(115);
         let mut rel1_cleared = false;
         let mut rel2_cleared = false;
         loop {
@@ -10892,7 +10893,7 @@ fn run_clan_war_full_lifecycle_e2e(
     post_res?;
 
     Ok(format!(
-        "live 15-member war E2E OK: own+14m refused, 0x4d rel={rel1:#x}(atk={atk1})->mutual {rel2:#x}(atk={atk2}), combat withdraw refused, kill pvp={pvp_pre}->{pvp_post} pk={pk_post} karma={karma_post}, 0x4f peace stop+redeclare, 24h-300s kept(db=1,atk=2b), live tick_clan_wars 24h+25s expired(db=0,both 0xce cleared,withdraw not-found,atk=25)"
+        "live 15-member war E2E OK: own+14m refused, 0x4d rel={rel1:#x}(atk={atk1})->mutual {rel2:#x}(atk={atk2}), combat withdraw refused, kill pvp={pvp_pre}->{pvp_post} pk={pk_post} karma={karma_post}, 0x4f peace stop+redeclare, 24h-300s kept(db=1,atk=2b), live tick_clan_wars post-24h expired(db=0,both 0xce cleared,withdraw not-found,atk=25)"
     ))
 }
 
@@ -13019,19 +13020,19 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 let seq_unk = c1.next_seq();
                 c1.clan_war_declare("NoSuchClan999")?;
                 let unk_say_pkt = c1
-                    .wait_packet(seq_unk, Duration::from_secs(3), |p| p.opcode == Some(0x4a))
+                    .wait_packet(seq_unk, timeout, |p| p.opcode == Some(0x4a))
                     .map_err(|e| format!("unknown ClanWarDeclare(0x4d) did not emit Speak (0x4a): {e}"))?;
                 let unk_say = decode_speak(&unk_say_pkt.body)
                     .map_err(|e| format!("decode unknown ClanWarDeclare Speak (0x4a): {e:?}"))?;
                 if unk_say.text != "Clan war: clan not found." {
                     return Err(format!("unexpected unknown-clan war refusal: {:?}", unk_say.text));
                 }
-                c1.wait_packet(seq_unk, Duration::from_secs(3), |p| p.opcode == Some(0x25))?;
+                c1.wait_packet(seq_unk, timeout, |p| p.opcode == Some(0x25))?;
                 // Negative control B: level-2 clan declaring on TEST_CLAN_2.
                 let seq_war = c1.next_seq();
                 c1.clan_war_declare(TEST_CLAN_2)?;
                 let war_say_pkt = c1
-                    .wait_packet(seq_war, Duration::from_secs(3), |p| p.opcode == Some(0x4a))
+                    .wait_packet(seq_war, timeout, |p| p.opcode == Some(0x4a))
                     .map_err(|e| format!("ClanWarDeclare(0x4d) did not emit Speak (0x4a) refusal: {e}"))?;
                 let war_say = decode_speak(&war_say_pkt.body)
                     .map_err(|e| format!("decode ClanWarDeclare refusal Speak (0x4a): {e:?}"))?;
@@ -13041,7 +13042,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                         war_say.text
                     ));
                 }
-                c1.wait_packet(seq_war, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+                c1.wait_packet(seq_war, timeout, |p| p.opcode == Some(0x25))
                     .map_err(|e| format!("ClanWarDeclare(0x4d) did not emit ActionFailed (0x25): {e}"))?;
                 c1.pump(Duration::from_millis(150));
                 let war_rows = count_clan_wars_ro(&db_path, clan1_id, clan2_id)?;

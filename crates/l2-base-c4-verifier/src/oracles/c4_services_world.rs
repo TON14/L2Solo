@@ -4203,6 +4203,13 @@ fn check_4_17_environmental_zones_and_arenas(
             gaps.push(format!("damage_zone_no_hp_loss(hp={hp_enter:?}->{hp_after:?})"));
         }
 
+        // Restore clean full HP before entering devil_poison_003 (hostile 841/1619
+        // archers share the polygon and earlier fire-zone damage can otherwise
+        // leave HP too low for a clean -31 HP poison DoT delta above 1 HP clamp).
+        if let Err(e) = admin_set_level(&mut c_arena_k, 75, timeout) {
+            gaps.push(format!("devil_poison_hp_restore_failed:{e}"));
+        }
+
         // Actual poison DoT/abnormal zone probe: devil_poison_003 (4148 lv4, 30% chance,
         // initialDelay=1000ms, tickMs=3000ms, dmgPerTick=31, abnormal="poison" bit 0x0002).
         // Exit to safe Giran town (0 mobs) resets initialDelay to 1000ms and prevents mob hits
@@ -4482,9 +4489,10 @@ fn check_4_17_environmental_zones_and_arenas(
     c_arena_v.logout_graceful(Duration::from_secs(2));
 
     if !gaps.is_empty() {
+        let joined = gaps.join("; ");
         return Err(fail_ev(
-            "environmental zones or combat arena protection incomplete",
-            gaps.join("; "),
+            format!("environmental zones or combat arena protection incomplete: {joined}"),
+            joined,
         ));
     }
     Ok("all 4 arenas (plus Giran outside contrast) and damage/poison (4070 pAtkSpd + 4148 DoT/abnormal/20-slot pool)/swamp/mother_tree (HP regen delta) zones verified live".to_string())
