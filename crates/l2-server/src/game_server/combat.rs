@@ -2700,9 +2700,13 @@ fn next_approach_waypoint(
 ) -> Option<(i32, i32, i32)> {
     let px = f64::from(from.0);
     let py = f64::from(from.1);
+    let from_cell = (from.0 >> 4, from.1 >> 4);
     let pick = |geo: &mut super::geodata::NativeGeodata, pts: Vec<(i32, i32, i32)>| {
         for wp in pts {
-            if (f64::from(wp.0) - px).hypot(f64::from(wp.1) - py) < 16.0 {
+            // Skip only waypoints inside the caller's current cell so adjacent
+            // corner-clearing cell centers (8..15.9u away from an off-center start)
+            // are preserved instead of jumping diagonally into the obstacle corner.
+            if (wp.0 >> 4, wp.1 >> 4) == from_cell {
                 continue;
             }
             if geo.is_in_virtual_obstacle(wp.0, wp.1) {
@@ -2713,18 +2717,29 @@ fn next_approach_waypoint(
                 return Some(wp);
             }
             let step_dist = (f64::from(clamped.0) - px).hypot(f64::from(clamped.1) - py);
-            if step_dist >= 16.0 && !geo.is_in_virtual_obstacle(clamped.0, clamped.1) {
+            if (clamped.0 >> 4, clamped.1 >> 4) != from_cell
+                && step_dist >= 1.0
+                && !geo.is_in_virtual_obstacle(clamped.0, clamped.1)
+            {
                 return Some(clamped);
             }
             return None;
         }
         None
     };
+    const APPROACH_STOP_GOAL_RADIUS: f64 = 0.0;
     const APPROACH_GOAL_RADIUS: f64 = 48.0;
     const APPROACH_GOAL_Z_TOL: f64 = 64.0;
+    // Path to `stop` with exact cell arrival so A* cannot terminate in a
+    // blocked pocket up to 48u short and ping-pong against `target` fallback.
     if stop_has_los
-        && let Some(pts) =
-            geodata.find_path_with_goal(from, stop, APPROACH_GOAL_RADIUS, APPROACH_GOAL_Z_TOL)
+        && geodata.is_walkable_stand_point(stop.0, stop.1, stop.2)
+        && let Some(pts) = geodata.find_path_with_goal(
+            from,
+            stop,
+            APPROACH_STOP_GOAL_RADIUS,
+            APPROACH_GOAL_Z_TOL,
+        )
         && let Some(wp) = pick(geodata, pts)
     {
         return Some(wp);
