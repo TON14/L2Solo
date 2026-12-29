@@ -2457,6 +2457,8 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                     start_npcs: vec![l2_clan_core::clan_rules_ext::ALLIANCE_NPC_RODEMAI as i32],
                     all_npcs: sort_dedup_i32(vec![
                         l2_clan_core::clan_rules_ext::ALLIANCE_NPC_RODEMAI as i32,
+                        l2_clan_core::clan_rules_ext::ALLIANCE_NPC_ALTAR as i32,
+                        l2_clan_core::clan_rules_ext::ALLIANCE_NPC_ATHREA as i32,
                         l2_clan_core::clan_rules_ext::ALLIANCE_NPC_KALIS as i32,
                     ]),
                     kill_npcs: sort_dedup_i32(
@@ -2484,7 +2486,9 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                     name: "Pursuit of Clan Ambition".to_string(),
                     min_level: None,
                     start_npcs: vec![7760],
-                    all_npcs: sort_dedup_i32(vec![7760, 7645, 7764, 7868]),
+                    all_npcs: sort_dedup_i32(vec![
+                        7760, 7645, 7761, 7762, 7763, 7512, 7764, 7765, 7766, 7868,
+                    ]),
                     kill_npcs: sort_dedup_i32(
                         l2_clan_core::clan_rules_ext::Q503_KILL_NPCS
                             .iter()
@@ -9942,7 +9946,12 @@ const BOAT_DEFS: &[BoatDef] = &[
         assert!(by_id[&347].reward_items.contains(&57) && by_id[&347].reward_items.contains(&4393));
         assert!(by_id[&365].reward_items.contains(&57));
         assert_eq!(by_id[&501].reward_items, vec![3874, 3889]);
-        assert_eq!(by_id[&503].reward_items, vec![3870]);
+        assert_eq!(by_id[&503].reward_items, vec![3838, 3870]);
+        assert_eq!(by_id[&501].all_npcs, vec![7756, 7757, 7758, 7759]);
+        assert_eq!(
+            by_id[&503].all_npcs,
+            vec![7512, 7645, 7760, 7761, 7762, 7763, 7764, 7765, 7766, 7868]
+        );
         for qid in [25, 211, 216, 221] {
             assert_eq!(by_id[&qid].awards_exp_sp, Some(true), "expected awards_exp_sp=true for Q{qid}");
         }

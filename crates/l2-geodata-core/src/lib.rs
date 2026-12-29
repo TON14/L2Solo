@@ -1750,6 +1750,8 @@ impl GeodataWorld {
                     Ok(v) => v,
                     Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
                 };
+                // Strict C4 diagonal rule: require ALL 4 cardinal steps (`via_x AND via_y`)
+                // so movement cannot clip diagonally through blocked wall corners.
                 let via_x = match side {
                     Some((sz, sn)) => match self.step_to_f64(
                         sz,
@@ -1765,8 +1767,8 @@ impl GeodataWorld {
                     },
                     None => None,
                 };
-                if via_x.is_some() {
-                    via_x
+                if via_x.is_none() {
+                    None
                 } else {
                     let other = match self.step_to_f64(
                         cz,
@@ -1780,7 +1782,7 @@ impl GeodataWorld {
                         Ok(v) => v,
                         Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
                     };
-                    match other {
+                    let via_y = match other {
                         Some((oz, on)) => match self.step_to_f64(
                             oz,
                             on,
@@ -1794,6 +1796,11 @@ impl GeodataWorld {
                             Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
                         },
                         None => None,
+                    };
+                    if via_y.is_some() {
+                        via_x
+                    } else {
+                        None
                     }
                 }
             } else {
@@ -3539,7 +3546,8 @@ mod tests {
             siege_masks: &[],
             clan_hall_closed_mask: 0,
         };
-        // Step i=5 has floatCx + xInc == 0.49999999999999994 -> must round to 0, avoiding closed cell (1,6).
+        // Step i=5 has floatCx + xInc == 0.49999999999999994 -> must round to 0, reaching (0,6)
+        // before strict diagonal AND blocks (0,6) -> (1,7) at closed corner cell (1,6).
         match world.walk_straight(8.0, 8.0, 0.0, 24.0, 200.0, 0.0, empty_b) {
             WalkStraightOutcome::Result {
                 reached,
@@ -3547,8 +3555,11 @@ mod tests {
                 stop_cy,
                 stop_cz,
             } => {
-                assert!(reached, "walk must pass through (0,6) and avoid closed (1,6)");
-                assert_eq!((stop_cx, stop_cy, stop_cz), (1, 12, 0.0));
+                assert!(
+                    !reached,
+                    "strict diagonal AND must block (0,6) -> (1,7) across closed corner (1,6)"
+                );
+                assert_eq!((stop_cx, stop_cy, stop_cz), (0, 6, 0.0));
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -3917,6 +3928,53 @@ mod tests {
         assert!(matches!(
             world.walk_straight_floating(83_400.0, 147_943.0, -3_400.0, 83_600.0, 147_943.0, -3_400.0, Some(-3_200.0), barriers),
             WalkStraightOutcome::Result { reached: false, .. }
+        ));
+    }
+
+    #[test]
+    fn walk_straight_diagonal_requires_both_corners() {
+        let barriers = DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+        let make_world = |blocked_cell: Option<(usize, usize)>| {
+            let mut index = vec![0i32; 65_536];
+            index[0] = 0;
+            let z_open = (((-100i16 / 8) << 4) as u16 & 0xFFF0) | 0x0F;
+            let z_closed = (((-100i16 / 8) << 4) as u16) & 0xFFF0;
+            let mut bytes = vec![1u8];
+            for cx in 0..8 {
+                for cy in 0..8 {
+                    let raw = if blocked_cell == Some((cx, cy)) {
+                        z_closed
+                    } else {
+                        z_open
+                    };
+                    bytes.extend_from_slice(&raw.to_le_bytes());
+                }
+            }
+            let mut world = GeodataWorld::new();
+            world.register_region(20, 18, index, bytes).unwrap();
+            world
+        };
+
+        // Positive control: both intermediate corner cells open -> diagonal allowed.
+        let open_world = make_world(None);
+        assert!(matches!(
+            open_world.walk_straight(8.0, 8.0, -100.0, 24.0, 24.0, -100.0, barriers),
+            WalkStraightOutcome::Result { reached: true, .. }
+        ));
+        // Negative controls: blocking either (1,0) or (0,1) blocks (0,0)->(1,1).
+        let block_x = make_world(Some((1, 0)));
+        assert!(matches!(
+            block_x.walk_straight(8.0, 8.0, -100.0, 24.0, 24.0, -100.0, barriers),
+            WalkStraightOutcome::Result { reached: false, stop_cx: 0, stop_cy: 0, .. }
+        ));
+        let block_y = make_world(Some((0, 1)));
+        assert!(matches!(
+            block_y.walk_straight(8.0, 8.0, -100.0, 24.0, 24.0, -100.0, barriers),
+            WalkStraightOutcome::Result { reached: false, stop_cx: 0, stop_cy: 0, .. }
         ));
     }
 
