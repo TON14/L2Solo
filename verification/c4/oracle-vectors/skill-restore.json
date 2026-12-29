@@ -2292,6 +2292,52 @@
       }
     },
     {
+      "id": "hot-tick-4787",
+      "ruleId": "skill.hot_mana_hot",
+      "arithmetic": "integer+f64",
+      "inputs": {
+        "skillId": 4787,
+        "kind": "HOT",
+        "level": 1
+      },
+      "expected": {
+        "count": 15,
+        "intervalMs": 1000,
+        "amount": null,
+        "amountByLevel": [
+          50,
+          86,
+          136,
+          200,
+          282,
+          352,
+          388,
+          405,
+          413,
+          417,
+          416,
+          414
+        ],
+        "amountAtLevel": 50
+      },
+      "provenance": {
+        "method": "data_scan",
+        "citationIds": [
+          "l2solo-js-c4-skill-effects",
+          "l2solo-js-formulas",
+          "l2solo-js-active-skills-data",
+          "l2solo-js-skill-rules-data",
+          "l2solo-js-toggle-skills",
+          "l2solo-js-effect-ticker",
+          "l2solo-js-backpack",
+          "l2solo-js-item-skills-data",
+          "l2solo-js-charge-lifecycle",
+          "l2solo-js-hit-rules",
+          "lisvus-formulas-combat"
+        ]
+      }
+    },
+    {
       "id": "hot-tick-4788",
       "ruleId": "skill.hot_mana_hot",
       "arithmetic": "integer+f64",
@@ -2868,13 +2914,13 @@
           "grade": null
         },
         "sampleLast": {
-          "selfId": 7619,
-          "skillId": 2213,
-          "level": 21,
+          "selfId": 7806,
+          "skillId": 2228,
+          "level": 9,
           "consume": true,
           "handler": null,
           "foodFor": [],
-          "teleport": "skillCoords",
+          "teleport": null,
           "npcId": null,
           "summonType": null,
           "grade": null

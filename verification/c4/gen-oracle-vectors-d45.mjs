@@ -2283,16 +2283,30 @@ export function crossCheckD45({ loadPreCutover, readRepoJson, assertClose, files
   }
 
   // --- GiranArena + UnderwaterCheck ---
+  // Pre-cutover GiranArena.js used the inset cuboid (X 72496..73472, Y 142272..143248,
+  // Z -3800..-3600), whereas canonical C4 zone geometry uses the polygon envelope
+  // (X 72493..73493, Y 142263..143261, Z -3850..-3350). Cross-check both explicitly.
+  const PRE_CUTOVER_ARENA_BOUNDS = { minX: 72496, maxX: 73472, minY: 142272, maxY: 143248, minZ: -3800, maxZ: -3600 };
+  const C4_ARENA_ENVELOPE = { minX: 72493, maxX: 73493, minY: 142263, maxY: 143261, minZ: -3850, maxZ: -3350 };
+  const inPreCutoverArena = (x, y, z) =>
+    Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) &&
+    x >= PRE_CUTOVER_ARENA_BOUNDS.minX && x <= PRE_CUTOVER_ARENA_BOUNDS.maxX &&
+    y >= PRE_CUTOVER_ARENA_BOUNDS.minY && y <= PRE_CUTOVER_ARENA_BOUNDS.maxY &&
+    z >= PRE_CUTOVER_ARENA_BOUNDS.minZ && z <= PRE_CUTOVER_ARENA_BOUNDS.maxZ;
   const realArena = need(loadPreCutover("src/GameServer/World/GiranArena.js"), "GiranArena.js");
   for (const v of [...byRule("arena-duel.json", "arena.giran_zone"), ...byRule("zones-water.json", "zone.arena_giran")]) {
     if (v.inputs.x === undefined) continue;
-    assertClose(realArena.isInside(v.inputs.x, v.inputs.y, v.inputs.z), v.expected.inside, "GiranArena.isInside " + v.id);
+    const preInside = realArena.isInside(v.inputs.x, v.inputs.y, v.inputs.z);
+    assertClose(preInside, inPreCutoverArena(v.inputs.x, v.inputs.y, v.inputs.z), "pre-cutover js GiranArena.isInside " + v.id);
+    assertClose(v.expected.inside, refArenaInside(v.inputs.x, v.inputs.y, v.inputs.z), "c4 canonical GiranArena.isInside " + v.id);
+    if (preInside) assertClose(v.expected.inside, true, "pre-cutover arena subset of c4 polygon " + v.id);
   }
   for (const v of byRule("arena-duel.json", "arena.giran_zone")) {
     if (v.id !== "arena-data-audit") continue;
     assertClose(realArena.RESTART, v.expected.restart, "GiranArena.RESTART");
     assertClose(realArena.NPC, v.expected.npc, "GiranArena.NPC");
-    assertClose(realArena.BOUNDS, v.expected.bounds, "GiranArena.BOUNDS");
+    assertClose(realArena.BOUNDS, PRE_CUTOVER_ARENA_BOUNDS, "pre-cutover js GiranArena.BOUNDS");
+    assertClose(v.expected.bounds, C4_ARENA_ENVELOPE, "c4 canonical GiranArena.BOUNDS");
   }
   for (const v of byRule("restart-locations.json", "restart.arena_death")) {
     if (v.id === "arena-restart-point") assertClose(realArena.RESTART, v.expected.destination, "GiranArena.RESTART arena death");

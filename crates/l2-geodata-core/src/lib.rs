@@ -863,7 +863,6 @@ struct AstarSession {
     target_idx: Option<u32>,
 }
 
-/// Data-owning geodata & barrier world with reusable A* scratch buffers.
 /// Exact axis-aligned inclusive water volume stamped onto a geodata cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StaticWaterBox {
@@ -887,6 +886,7 @@ impl StaticWaterBox {
     }
 }
 
+/// Data-owning geodata & barrier world with reusable A* scratch buffers.
 pub struct GeodataWorld {
     region_slots: Vec<Arc<RegionData>>,
     region_map: FxHashMap<u64, usize>,

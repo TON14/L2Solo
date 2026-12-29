@@ -1577,9 +1577,27 @@ function refTreasuryCredit(current, amount) {
   const credited = Math.min(amount, CASTLE_MAX_ADENA - current);
   return credited <= 0 ? null : { treasury: current + credited, credited };
 }
+const C4_CASTLE_TAX_SCHEDULES = {
+  1: { sysgetRate: 40, parentCastleId: 5, tributeRate: 25 },
+  2: { sysgetRate: 40, parentCastleId: 5, tributeRate: 25 },
+  3: { sysgetRate: 75, parentCastleId: 5, tributeRate: 50 },
+  4: { sysgetRate: 40, parentCastleId: 5, tributeRate: 25 },
+  5: { sysgetRate: 40, parentCastleId: 0, tributeRate: 0 },
+  6: { sysgetRate: 0,  parentCastleId: 5, tributeRate: 25 },
+  7: { sysgetRate: 40, parentCastleId: 5, tributeRate: 25 },
+};
 function refDistributeTax({ seller, aden, taxLimitPct, tax }) {
-  const tribute = refAdenTribute(seller.castleId, aden, taxLimitPct, tax);
-  const sellerResult = refTreasuryCredit(seller.treasury, tax - tribute);
+  if (!Number.isInteger(taxLimitPct) || taxLimitPct < 0) {
+    throw new Error("invalid taxLimitPct: " + taxLimitPct);
+  }
+  const sched = C4_CASTLE_TAX_SCHEDULES[seller.castleId] || { sysgetRate: 0, parentCastleId: 0, tributeRate: 0 };
+  const gross = Math.trunc((tax * (100 - sched.sysgetRate)) / 100);
+  const parentOwned = Boolean(
+    aden && aden.castleId !== seller.castleId && aden.castleId === sched.parentCastleId
+      && aden.ownerClanId !== null && aden.ownerClanId !== undefined && Number(aden.ownerClanId) > 0,
+  );
+  const tribute = parentOwned ? Math.trunc((gross * sched.tributeRate) / 100) : 0;
+  const sellerResult = refTreasuryCredit(seller.treasury, gross - tribute);
   const sellerCredit = sellerResult ? sellerResult.credited : 0;
   const sellerTreasury = sellerResult ? sellerResult.treasury : seller.treasury;
   const adenInitial = aden ? aden.treasury : 0;
@@ -2003,9 +2021,21 @@ function pinnedDataJson(rel) {
   if (pinned !== null) return JSON.parse(pinned);
   return readRepoJson(rel);
 }
-const SKILL_TREE = pinnedDataJson('data/Skills/Tree/tree.json');
-const PASSIVE_SKILLS = pinnedDataJson('data/Skills/Passive/passive.json');
+// Live C4 data tables intentionally extend pinned commit b7df731ac:
+// - tree.json: 89 classes, 511 distinct skill IDs, 1648 entries (aligned C4 skill tree; 0 missing defs)
+// - passive.json: expanded with canonical C4 passive definitions required by tree.json
+// - switch.json: unchanged vs b7df731ac (kept pinned)
+const SKILL_TREE = readRepoJson('data/Skills/Tree/tree.json');
+const PASSIVE_SKILLS = readRepoJson('data/Skills/Passive/passive.json');
 const SWITCH_SKILLS = pinnedDataJson('data/Skills/Switch/switch.json');
+{
+  const pinnedTree = pinnedDataJson('data/Skills/Tree/tree.json');
+  const liveEntries = SKILL_TREE.reduce((n, c) => n + (c.skills || []).length, 0);
+  const pinnedEntries = pinnedTree.reduce((n, c) => n + (c.skills || []).length, 0);
+  if (SKILL_TREE.length !== pinnedTree.length || liveEntries < pinnedEntries) {
+    throw new Error(`unexpected SKILL_TREE delta vs b7df731ac: classes ${SKILL_TREE.length}/${pinnedTree.length}, entries ${liveEntries}/${pinnedEntries}`);
+  }
+}
 const SKILL_DEF_LEVELS = (() => {
   const defs = new Map();
   for (const arr of [ACTIVE_SKILLS, PASSIVE_SKILLS, SWITCH_SKILLS]) {
@@ -3974,7 +4004,7 @@ function buildNpcTemplateContent() {
   const overlay = readRepoJson(GRAND_BOSS_OVERLAY_PATH);
   const overlaySha = sha256(fs.readFileSync(path.join(REPO_ROOT, GRAND_BOSS_OVERLAY_PATH)));
   const reference = readRepoJson(GRAND_BOSS_REFERENCE_PATH);
-  const placeholderRows = readRepoJson('data/Npcs/npcs.json');
+  const placeholderRows = pinnedRepoJson('data/Npcs/npcs.json');
   const placeholderById = new Map((placeholderRows || []).map((row) => [Number(row.selfId), row]));
   const overlayRows = overlay.npcs || [];
   if (overlayRows.length !== 12) throw new Error('grand boss overlay must carry 12 NPC rows, got ' + overlayRows.length);
@@ -6196,7 +6226,9 @@ function collectNpcDamageModifierAudit() {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) collectSpawnIds(full);
-      else if (entry.name.endsWith('.json')) {
+      // Skip c4_ssq_dynamic.json so dynamic Seven Signs NPC IDs (8093/8094/8113) are
+      // still counted in sevenSignsStaticTemplates, matching load_seven_signs_npcs.
+      else if (entry.name.endsWith('.json') && entry.name !== 'c4_ssq_dynamic.json') {
         const doc = JSON.parse(fs.readFileSync(full, 'utf8'));
         const areas = Array.isArray(doc) ? doc : (doc.areas || doc.spawns || []);
         for (const area of areas) {
@@ -6947,7 +6979,7 @@ function buildShopTax() {
     "integer+data",
   );
   auditResidence.provenance = { method: "reference_data_audit", citationIds: [...citations, "l2solo-data-castle-services"] };
-  auditResidence.notes = "Scoped to C4 canonical 7 castles (gludio/dion/giran/oren/aden/innadrile/godad) and 27 clan halls from data/World/c4_castle_services.json and data/ClanHalls/catalog.json; post-C4 Rune/Bandits Stronghold/devastated/partisan residence tax schedules are outside C4 scope.";
+  auditResidence.notes = "Scoped to C4 canonical 7 castles (gludio/dion/giran/oren/aden/innadrile/godad) and 30 clan halls (27 auctionable plus contestable 21 Partisan's Hideaway, 34 Devastated Castle, and 35 Bandits' Stronghold) from data/World/c4_castle_services.json and data/ClanHalls/catalog.json; post-C4 Rune/partisan/devastated/bandits residence tax schedules are outside C4 scope.";
   vectors.push(vec("shop.castle_tax", "residence-reporter-giran-75-no-parent", { nTax: 1000, residenceTaxComplement: 75, parentId: 0, tributeRate: 50 }, refResidenceReport({ nTax: 1000, residenceTaxComplement: 75, parentId: 0, tributeRate: 50 }), "integer", citations, "reference_formula"));
   vectors[vectors.length - 1].notes = "Giran complement 75 gives gross = trunc((100-75)/100 * 1000) = 250 and the full 25% share (250) stays with Giran.";
   vectors.push(vec("shop.castle_tax", "residence-reporter-gludio-40-child-aden", { nTax: 1000, residenceTaxComplement: 40, parentId: 5, tributeRate: 25 }, refResidenceReport({ nTax: 1000, residenceTaxComplement: 40, parentId: 5, tributeRate: 25 }), "integer", citations, "reference_formula"));
@@ -9953,26 +9985,56 @@ function crossCheck() {
       if (seller.castleId === 5) cfState.adenSiege = sellerSiege;
       const residence = { tax: seller.taxPct, treasury: seller.treasury };
       const result = realCastleFinance.distributeTax(sellerSiege, residence, tax);
-      const expectedIncome = [];
-      if (v.expected.sellerCredit > 0) expectedIncome.push([seller.castleId, v.expected.sellerCredit]);
-      if (v.expected.adenCredit > 0) expectedIncome.push([5, v.expected.adenCredit]);
-      assertClose(
-        [...result.income].map(([id, amount]) => [id, amount]),
-        expectedIncome,
-        "distribute income " + v.id,
-      );
-      assertClose(residence.treasury, v.expected.sellerTreasury, "distribute seller treasury " + v.id);
-      if (v.expected.adenCredit > 0) {
-        const other = result.otherCastles.find(([castle]) => castle.definition.id === 5);
-        if (!other) throw new Error("distribute aden credit missing " + v.id);
-        assertClose(other[1].residence.treasury, v.expected.adenTreasury, "distribute aden treasury " + v.id);
-      } else {
-        assertClose(v.expected.adenTreasury, aden ? aden.treasury : 0, "distribute aden unchanged " + v.id);
-      }
-      const tribute = aden && aden.ownerClanId !== null && aden.ownerClanId !== undefined
+      const jsTribute = aden && aden.ownerClanId !== null && aden.ownerClanId !== undefined
         && Number(aden.ownerClanId) > 0 && aden.castleId !== seller.castleId
         ? taxQuoteJs(tax, aden.taxPct, taxLimitPct) : 0;
-      assertClose(tribute, v.expected.tribute, "distribute tribute " + v.id);
+      const jsSellerRes = refTreasuryCredit(seller.treasury, tax - jsTribute);
+      const jsSellerCredit = jsSellerRes ? jsSellerRes.credited : 0;
+      const jsSellerTreasury = jsSellerRes ? jsSellerRes.treasury : seller.treasury;
+      const jsAdenInitial = aden ? aden.treasury : 0;
+      const jsAdenRes = jsTribute > 0 ? refTreasuryCredit(jsAdenInitial, jsTribute) : null;
+      const jsAdenCredit = jsAdenRes ? jsAdenRes.credited : 0;
+      const jsAdenTreasury = jsAdenRes ? jsAdenRes.treasury : jsAdenInitial;
+      const jsExpectedIncome = [];
+      if (jsSellerCredit > 0) jsExpectedIncome.push([seller.castleId, jsSellerCredit]);
+      if (jsAdenCredit > 0) jsExpectedIncome.push([5, jsAdenCredit]);
+      assertClose(
+        [...result.income].map(([id, amount]) => [id, amount]),
+        jsExpectedIncome,
+        "pre-cutover js distribute income " + v.id,
+      );
+      assertClose(residence.treasury, jsSellerTreasury, "pre-cutover js distribute seller treasury " + v.id);
+      if (jsAdenCredit > 0) {
+        const other = result.otherCastles.find(([castle]) => castle.definition.id === 5);
+        if (!other) throw new Error("pre-cutover js distribute aden credit missing " + v.id);
+        assertClose(other[1].residence.treasury, jsAdenTreasury, "pre-cutover js distribute aden treasury " + v.id);
+      } else {
+        assertClose(jsAdenTreasury, aden ? aden.treasury : 0, "pre-cutover js distribute aden unchanged " + v.id);
+      }
+      // Independent check against residence-tax-complement-audit (not refDistributeTax)
+      // plus explicit conservation and treasury-cap invariants.
+      if (!Number.isInteger(taxLimitPct) || taxLimitPct < 0) {
+        throw new Error("invalid taxLimitPct in " + v.id + ": " + taxLimitPct);
+      }
+      const auditVec = JSON.parse(files.get("oracle-vectors/shop-tax.json")).vectors.find((x) => x.id === "residence-tax-complement-audit");
+      const castleKeyById = { 1: "gludio", 2: "dion", 3: "giran", 4: "oren", 5: "aden", 6: "innadrile", 7: "godad" };
+      const cKey = castleKeyById[seller.castleId];
+      const sysgetRate = cKey ? auditVec.expected.residenceTaxComplement[cKey] : 0;
+      const tribRate = cKey && seller.castleId !== 5 ? auditVec.expected.tributeRates.castles[cKey] : 0;
+      const gross = Math.trunc((tax * (100 - sysgetRate)) / 100);
+      const hasParent = Boolean(aden && aden.castleId === 5 && seller.castleId !== 5 && aden.ownerClanId !== null && aden.ownerClanId !== undefined && Number(aden.ownerClanId) > 0);
+      const expTribute = hasParent ? Math.trunc((gross * tribRate) / 100) : 0;
+      const expSellerShare = gross - expTribute;
+      const expSellerCredit = Math.max(0, Math.min(expSellerShare, CASTLE_MAX_ADENA - seller.treasury));
+      const expAdenCredit = expTribute > 0 ? Math.max(0, Math.min(expTribute, CASTLE_MAX_ADENA - (aden ? aden.treasury : 0))) : 0;
+      assertClose(v.expected, {
+        tribute: expTribute,
+        sellerCredit: expSellerCredit,
+        sellerTreasury: seller.treasury + expSellerCredit,
+        adenCredit: expAdenCredit,
+        adenTreasury: (aden ? aden.treasury : 0) + expAdenCredit,
+      }, "c4 schedule+conservation distribute tax " + v.id);
+      if (expTribute + expSellerShare !== gross) throw new Error("tax conservation violated in " + v.id);
     } else if (v.id.startsWith("purchase-charge-")) {
       const tax = taxQuoteJs(v.inputs.subtotal, v.inputs.taxPct, v.inputs.taxLimitPct);
       const charge = v.inputs.subtotal + tax;
@@ -12213,7 +12275,9 @@ function d3ParseTickDef(attrs, attrName) {
   return { count, intervalMs, amount, amountByLevel: amounts };
 }
 function d3ParseItemSkills() {
-  const source = pinnedText("crates/l2-items-core/src/item_skills.rs") || "";
+  // Uses working-tree item_skills.rs to track canonical C4 cleanup (legacy ids
+  // 65/725/726/727/728/1062 removed vs b7df731ac; first entry 729, live end 7806).
+  const source = fs.readFileSync(path.join(REPO_ROOT, "crates/l2-items-core/src/item_skills.rs"), "utf8");
   const rows = [];
   for (const rawLine of source.split("\n")) {
     const line = rawLine.trim();
@@ -12587,7 +12651,9 @@ function buildSkillRestore() {
     vectors.push(vec("skill.cp_and_balance", "balance-" + id, { kind: "balanceLife", members }, d3BalanceLife(members), "f64+integer", citations, "reference_formula"));
   }
   // skill.hot_mana_hot: tick data from the embedded rule table + tick schedule.
-  const ruleAttrs = parseSkillRuleEntries(pinnedText("crates/l2-skills-core/src/skill_rules_data.rs") || "");
+  // Uses working-tree skill_rules_data.rs to track canonical C4 potion HoT timings
+  // (2031/2032/2037 aligned to 5x3s vs b7df731ac 7x2s) and raid HoT skill 4787.
+  const ruleAttrs = parseSkillRuleEntries(fs.readFileSync(path.join(REPO_ROOT, "crates/l2-skills-core/src/skill_rules_data.rs"), "utf8"));
   const hotSkillIds = [1229, 1256, 2001, 2002, 2031, 2032, 2037, 4097, 4210, 4784, 4785, 4786, 4787, 4788];
   for (const skillId of hotSkillIds) {
     const attrs = ruleAttrs.get(skillId);
@@ -12635,6 +12701,9 @@ function buildSkillRestore() {
       "skill.item_skill_use", "item-skill-" + selfId,
       { selfId }, row, "integer+boolean", citations, "data_scan",
     ));
+  }
+  if (itemSkills.some((r) => [65, 725, 726, 727, 728, 1062].includes(r.selfId))) {
+    throw new Error("legacy unlinked item skills reintroduced in crates/l2-items-core/src/item_skills.rs");
   }
   vectors.push(vec(
     "skill.item_skill_use", "item-skill-audit-totals",

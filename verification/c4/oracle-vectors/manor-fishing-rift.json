@@ -1124,7 +1124,7 @@
       "notes": "Fee floor rounding: cost 101 -> floor(101 * 5 / 100) = 5 debited from seller Adena; castle treasury debited cost 101."
     },
     {
-      "id": "trade-crop-insufficient-treasury",
+      "id": "trade-crop-treasury-covers-cost-without-fee",
       "ruleId": "manor.order_and_trade",
       "arithmetic": "integer+state",
       "inputs": {
@@ -1165,6 +1165,49 @@
         ]
       },
       "notes": "Cross-territory commission 50 is paid by the seller in Adena, so castle treasury 1049 covers cost 1000 with 49 remaining."
+    },
+    {
+      "id": "trade-crop-insufficient-treasury",
+      "ruleId": "manor.order_and_trade",
+      "arithmetic": "integer+state",
+      "inputs": {
+        "action": "crop",
+        "row": [
+          5016,
+          5073,
+          5103,
+          1864,
+          1878,
+          8100,
+          9000
+        ],
+        "amount": 10,
+        "quantity": 10,
+        "price": 100,
+        "rewardType": 1,
+        "maxAdena": 2147483647,
+        "treasury": 999,
+        "crossTerritory": true,
+        "rewardItemPrice": 100
+      },
+      "expected": {
+        "ok": false,
+        "cost": 1000,
+        "rewardType": "primary",
+        "rewardCount": 10,
+        "treasuryDelta": 0,
+        "commission": 50,
+        "treasuryAfter": 999
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "lisvus-castle-manor-manager",
+          "mobius-castle-manor-manager",
+          "c4-patch-notes-manor-system"
+        ]
+      },
+      "notes": "Insufficient treasury: cost 1000 > treasury 999; rejected with no treasury movement (seller pays 5% commission separately)."
     },
     {
       "id": "trade-crop-amount-over-50000",

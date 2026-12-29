@@ -2807,8 +2807,10 @@ fn skill_item_skill_use(vector: &Value) -> Outcome {
             }
         }
         if let Some(last) = exp.get("sampleLast") {
-            if let Some(def) = resolve_item_skill(7619) {
-                compare_item_skill_fields(last, &def, &mut diffs);
+            if let Some(def) = ITEM_SKILLS.last() {
+                compare_item_skill_fields(last, def, &mut diffs);
+            } else {
+                diffs.push("sampleLast ITEM_SKILLS empty".to_string());
             }
         }
         return finish(diffs);

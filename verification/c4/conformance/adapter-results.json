@@ -1263,14 +1263,14 @@
       "vectors": 18
     },
     {
-      "executed": 38,
+      "executed": 39,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 38,
+      "pass": 39,
       "ruleId": "manor.order_and_trade",
-      "supported": 38,
+      "supported": 39,
       "unsupported": 0,
-      "vectors": 38
+      "vectors": 39
     },
     {
       "executed": 1,
@@ -2553,14 +2553,14 @@
       "vectors": 25
     },
     {
-      "executed": 15,
+      "executed": 16,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 15,
+      "pass": 16,
       "ruleId": "siege.artifacts_and_capture",
-      "supported": 15,
+      "supported": 16,
       "unsupported": 0,
-      "vectors": 15
+      "vectors": 16
     },
     {
       "executed": 0,
@@ -2703,14 +2703,14 @@
       "vectors": 18
     },
     {
-      "executed": 18,
+      "executed": 19,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 18,
+      "pass": 19,
       "ruleId": "skill.hot_mana_hot",
-      "supported": 18,
+      "supported": 19,
       "unsupported": 0,
-      "vectors": 18
+      "vectors": 19
     },
     {
       "executed": 13,
@@ -3166,15 +3166,15 @@
   "schemaVersion": 1,
   "tool": "l2-c4-conformance",
   "totals": {
-    "executed": 7456,
+    "executed": 7459,
     "fail": 0,
-    "pass": 7456,
+    "pass": 7459,
     "rules": 316,
     "rulesWithAdapter": 313,
     "rulesWithAdapterExecution": 313,
-    "supported": 7456,
+    "supported": 7459,
     "unsupported": 0,
-    "vectors": 7529
+    "vectors": 7532
   },
   "unsupported": [],
   "vectorsDir": "verification/c4/oracle-vectors"
