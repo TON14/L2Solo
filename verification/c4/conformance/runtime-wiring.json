@@ -1118,7 +1118,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
-          "symbol": "is_within_party_reward_radius"
+          "symbol": "evaluate_kill_reward_eligibility"
         },
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
@@ -1775,7 +1775,7 @@
         },
         {
           "file": "crates/l2-server/src/game_server/combat.rs",
-          "symbol": "npc_attack_timed_out"
+          "symbol": "decide_npc_combat_action"
         },
         {
           "file": "crates/l2-server/src/game_server/mod.rs",
@@ -2120,7 +2120,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
-          "symbol": "is_within_party_reward_radius"
+          "symbol": "evaluate_kill_reward_eligibility"
         },
         {
           "file": "crates/l2-server/src/game_server/kill_rewards.rs",
@@ -2618,7 +2618,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
-          "symbol": "is_within_party_reward_radius"
+          "symbol": "evaluate_kill_reward_eligibility"
         },
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
@@ -3122,23 +3122,15 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/seven_signs.rs",
-          "symbol": "monday_start_utc"
+          "symbol": "initial"
         },
         {
           "file": "crates/l2-server/src/game_server/seven_signs.rs",
-          "symbol": "pause_ms"
-        },
-        {
-          "file": "crates/l2-server/src/game_server/seven_signs.rs",
-          "symbol": "next_week_ms"
+          "symbol": "advance_step"
         },
         {
           "file": "crates/l2-server/src/game_server/seven_signs.rs",
           "symbol": "compute_standings"
-        },
-        {
-          "file": "crates/l2-server/src/game_server/seven_signs.rs",
-          "symbol": "carry_over_unclaimed_players"
         }
       ]
     },
