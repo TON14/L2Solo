@@ -598,7 +598,7 @@ pub(super) fn resolve_party_item_recipient(
         .static_world
         .get_item(item_self_id)
         .is_some_and(|t| t.is_quest());
-    let distributes = !is_quest && matches!((*dist, is_spoil), (2 | 4, _) | (1 | 3, false));
+    let distributes = l2_party_core::party_item_distributes(*dist, is_quest, is_spoil);
     if !distributes {
         let Some((cid, rchar, rrace, rexp, rmax)) = online_actor(state, picker_char_id) else {
             return PartyLootPlan::Refused {
@@ -644,57 +644,51 @@ pub(super) fn resolve_party_item_recipient(
     };
 
     let mut first_refusal: Option<(u64, PickupRefusal)> = None;
-    for attempt in 0..eligible.len() {
-        let cursor_try = if matches!(*dist, 3 | 4) {
-            base_cursor
-                .checked_add(attempt)
-                .unwrap_or_else(|| (base_cursor % eligible.len()).saturating_add(attempt))
-        } else {
-            base_cursor
-        };
-        let roll_try = if matches!(*dist, 1 | 2) {
-            base_roll.wrapping_add(attempt)
-        } else {
-            0
-        };
-        let (cand_char_id, next_cursor) = state.sim.parties.preview_party_loot(
-            *pid,
-            is_spoil,
-            eligible,
-            cursor_try,
-            roll_try,
-            picker_char_id,
-        );
-        let Some((cid, rchar, rrace, rexp, rmax)) = online_actor(state, cand_char_id) else {
-            continue;
-        };
-        let pending = pending_by_char.get(&rchar).map(Vec::as_slice).unwrap_or(&[]);
-        match actor_pickup_capacity_refusal(
-            world_data,
-            st,
-            rchar,
-            rrace,
-            rexp,
-            rmax,
-            item_self_id,
-            item_enchant,
-            item_stackable,
-            item_mass,
-            item_amount,
-            item_has_pet_data,
-            pending,
-        ) {
-            None => {
-                return PartyLootPlan::Award(ResolvedLootTarget {
-                    conn_id: cid,
-                    char_id: rchar,
-                    next_cursor: matches!(*dist, 3 | 4).then_some((*pid, next_cursor)),
-                });
+    let mut selected_conn: Option<u64> = None;
+    if let Some((rchar, next_cursor)) = l2_party_core::select_party_loot_target(
+        *dist,
+        is_spoil,
+        eligible,
+        base_cursor,
+        base_roll,
+        picker_char_id,
+        |cand_char_id| {
+            let Some((cid, rchar, rrace, rexp, rmax)) = online_actor(state, cand_char_id) else {
+                return false;
+            };
+            let pending = pending_by_char.get(&rchar).map(Vec::as_slice).unwrap_or(&[]);
+            match actor_pickup_capacity_refusal(
+                world_data,
+                st,
+                rchar,
+                rrace,
+                rexp,
+                rmax,
+                item_self_id,
+                item_enchant,
+                item_stackable,
+                item_mass,
+                item_amount,
+                item_has_pet_data,
+                pending,
+            ) {
+                None => {
+                    selected_conn = Some(cid);
+                    true
+                }
+                Some(reason) => {
+                    first_refusal.get_or_insert((cid, reason));
+                    false
+                }
             }
-            Some(reason) => {
-                first_refusal.get_or_insert((cid, reason));
-            }
-        }
+        },
+    ) && let Some(conn_id) = selected_conn
+    {
+        return PartyLootPlan::Award(ResolvedLootTarget {
+            conn_id,
+            char_id: rchar,
+            next_cursor: next_cursor.map(|c| (*pid, c)),
+        });
     }
 
     let (notify_conn_id, reason) = first_refusal.unwrap_or((picker_conn_id, PickupRefusal::Slots));

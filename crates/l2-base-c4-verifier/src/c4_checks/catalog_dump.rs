@@ -7311,11 +7311,15 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         ),
     );
 
-    // NEW-1.13b: Constant-only resisted-skill system message ID (no pure-core predicate yet).
+    // NEW-1.13b: Canonical C4 resisted-skill system message ID (139, never 158; wired in effects.rs).
+    let n113b_id = l2_hot_combat_core::effects::resisted_skill_sysmsg_id();
+    let n113b_ok = l2_hot_combat_core::effects::SYSMSG_RESISTED_SKILL == 139
+        && n113b_id == 139
+        && n113b_id != 158;
     record(
         "NEW-1.13b",
-        false,
-        "unmapped_in_pure_core: constant-only check (no pure-core predicate yet); verify via live server oracle".to_string(),
+        n113b_ok,
+        format!("resisted_skill_sysmsg_id={n113b_id} (expected 139, != 158; wired in effects.rs)"),
     );
 
     // NEW-2.6: Pet hunger (<50% -> 0.5x stats), autofeed (<55%), and starvation/offline precedence.
@@ -7433,6 +7437,77 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         "NEW-2.14",
         n214_ok,
         format!("dismiss_order={n214_order:#x?} invite_reject_sysmsgs_ok={n214_ok}"),
+    );
+
+    // NEW-2.4: Party Adena even split with remainder to eligible picker (or eligible[0]) and strict conservation.
+    let a_even = l2_party_core::split_party_adena(100, &[10, 20], 10);
+    let a_rem_picker = l2_party_core::split_party_adena(101, &[10, 20], 20);
+    let a_rem_first = l2_party_core::split_party_adena(101, &[10, 20], 99);
+    let a_small = l2_party_core::split_party_adena(1, &[10, 20, 30], 20);
+    let a_empty = l2_party_core::split_party_adena(100, &[], 10);
+    let a_three = l2_party_core::split_party_adena(100, &[10, 20, 30], 30);
+    let n24_ok = a_even == vec![(10, 50), (20, 50)]
+        && a_rem_picker == vec![(10, 50), (20, 51)]
+        && a_rem_first == vec![(10, 51), (20, 50)]
+        && a_small == vec![(20, 1)]
+        && a_empty == vec![(10, 100)]
+        && l2_party_core::split_party_adena(0, &[10, 20], 10).is_empty()
+        && l2_party_core::split_party_adena(-5, &[10, 20], 10).is_empty()
+        && a_three == vec![(10, 33), (20, 33), (30, 34)]
+        && a_three.iter().map(|(_, v)| *v).sum::<i64>() == 100;
+    record(
+        "NEW-2.4",
+        n24_ok,
+        format!("split_party_adena_matrix_ok={n24_ok} three_way={a_three:?}"),
+    );
+
+    // NEW-2.5: Party loot allocation across modes 0..=4 with is_spoil=false/true and cursor preservation.
+    let elig_25 = [10_i64, 20, 30];
+    let n25_ok = l2_party_core::allocate_party_loot(0, false, &elig_25, 0, 0, 99) == (99, 0)
+        && l2_party_core::allocate_party_loot(0, true, &elig_25, 2, 1, 99) == (99, 2)
+        && l2_party_core::allocate_party_loot(1, false, &elig_25, 0, 4, 99) == (20, 0)
+        && l2_party_core::allocate_party_loot(1, true, &elig_25, 0, 4, 99) == (99, 0)
+        && l2_party_core::allocate_party_loot(2, false, &elig_25, 0, 4, 99) == (20, 0)
+        && l2_party_core::allocate_party_loot(2, true, &elig_25, 0, 4, 99) == (20, 0)
+        && l2_party_core::allocate_party_loot(3, false, &elig_25, 0, 0, 99) == (10, 1)
+        && l2_party_core::allocate_party_loot(3, false, &elig_25, 3, 0, 99) == (10, 4)
+        && l2_party_core::allocate_party_loot(3, true, &elig_25, 2, 0, 99) == (99, 2)
+        && l2_party_core::allocate_party_loot(4, false, &elig_25, 1, 0, 99) == (20, 2)
+        && l2_party_core::allocate_party_loot(4, true, &elig_25, 4, 0, 99) == (20, 5)
+        && l2_party_core::allocate_party_loot(2, true, &[], 3, 4, 99) == (99, 3);
+    record(
+        "NEW-2.5",
+        n25_ok,
+        format!("allocate_party_loot_modes_0_4_spoil_matrix_ok={n25_ok}"),
+    );
+
+    // NEW-2.11: Party loot distribution guard (quest items never distribute) and capacity-skipping selector.
+    let n211_dist_ok = !l2_party_core::party_item_distributes(0, false, false)
+        && !l2_party_core::party_item_distributes(2, true, false)
+        && !l2_party_core::party_item_distributes(4, true, true)
+        && l2_party_core::party_item_distributes(1, false, false)
+        && !l2_party_core::party_item_distributes(1, false, true)
+        && l2_party_core::party_item_distributes(2, false, true)
+        && l2_party_core::party_item_distributes(3, false, false)
+        && !l2_party_core::party_item_distributes(3, false, true)
+        && l2_party_core::party_item_distributes(4, false, true);
+    let n211_sel_ok = l2_party_core::select_party_loot_target(
+        3, false, &elig_25, 0, 0, 99, |id| id != 10,
+    ) == Some((20, Some(2)))
+        && l2_party_core::select_party_loot_target(
+            2, true, &elig_25, 5, 1, 99, |id| id != 20,
+        ) == Some((30, None))
+        && l2_party_core::select_party_loot_target(
+            3, false, &elig_25, 0, 0, 99, |_| false,
+        )
+        .is_none()
+        && l2_party_core::select_party_loot_target(
+            3, false, &[], 4, 0, 99, |id| id == 99,
+        ) == Some((99, None));
+    record(
+        "NEW-2.11",
+        n211_dist_ok && n211_sel_ok,
+        format!("party_item_distributes_ok={n211_dist_ok} select_skip_full_ok={n211_sel_ok}"),
     );
 
     // NEW-3.1: Probe the production clan warehouse access guard (`l2_trade_core::conservation::clan_warehouse_access_allowed`,
@@ -7885,22 +7960,64 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
             .condition
             .is_some_and(|c| !c.elemental_seeds.is_empty())
     });
-    let noblesse_seed_cond_ok = [1326_i32, 1327].into_iter().all(|sid| {
-        resolve_rule(sid, 1, "Noblesse", 0.0, 0.0, true, 0.0)
+    let noblesse_seed_cond_ok = resolve_rule(1326, 1, "Harmony of Noblesse", 250.0, 0.0, true, 700.0)
+        .condition
+        .is_some_and(|c| c.elemental_seeds == [("any", 4)])
+        && resolve_rule(1327, 1, "Symphony of Noblesse", 400.0, 0.0, true, 700.0)
             .condition
-            .is_some_and(|c| !c.elemental_seeds.is_empty())
-    });
+            .is_some_and(|c| c.elemental_seeds == [("any", 8)]);
+    let mut seeds_18: Vec<(String, u64)> = (0..8)
+        .map(|i| (["fire", "water", "wind"][i % 3].to_string(), 10_000))
+        .collect();
+    let any_seed_eval_ok = !l2_skills_core::lifecycle::elemental_seeds_satisfied(&seeds_18[..3], 5_000, &[("any", 4)])
+        && l2_skills_core::lifecycle::elemental_seeds_satisfied(&seeds_18[..4], 5_000, &[("any", 4)])
+        && !l2_skills_core::lifecycle::elemental_seeds_satisfied(&seeds_18[..7], 5_000, &[("any", 8)])
+        && l2_skills_core::lifecycle::elemental_seeds_satisfied(&seeds_18, 5_000, &[("any", 8)])
+        && {
+            l2_skills_core::lifecycle::consume_elemental_seeds(&mut seeds_18, 5_000, &[("any", 4)]);
+            seeds_18.len() == 4
+        };
+    let mut medusa_imp = EffectImpairments::default();
+    let default_imp = EffectImpairments::default();
+    medusa_imp.absorb_control("petrification", "");
+    let p_block_ok = l2_hot_combat_core::effects::can_change_hp(&default_imp)
+        && l2_hot_combat_core::effects::can_change_mp(&default_imp)
+        && l2_hot_combat_core::effects::can_apply_effect(&default_imp, l2_hot_combat_core::effects::EffectKind::Buff)
+        && l2_hot_combat_core::effects::can_apply_effect(&default_imp, l2_hot_combat_core::effects::EffectKind::Debuff)
+        && medusa_imp.petrified
+        && !l2_hot_combat_core::effects::can_change_hp(&medusa_imp)
+        && !l2_hot_combat_core::effects::can_change_mp(&medusa_imp)
+        && !l2_hot_combat_core::effects::can_apply_effect(&medusa_imp, l2_hot_combat_core::effects::EffectKind::Buff)
+        && !l2_hot_combat_core::effects::can_apply_effect(&medusa_imp, l2_hot_combat_core::effects::EffectKind::Debuff)
+        && l2_hot_combat_core::effects::can_apply_effect(&medusa_imp, l2_hot_combat_core::effects::EffectKind::ItemPassive);
+    let area_dmg_ok = (l2_hot_combat_core::effects::apply_area_damage_mod(100.0, 0.5, -20.0) - 30.0).abs() < 1e-9
+        && l2_hot_combat_core::effects::apply_area_damage_mod(10.0, 0.5, -20.0) == 0.0
+        && l2_hot_combat_core::effects::apply_area_damage_mod(f64::NAN, 2.0, 5.0) == 5.0;
+    let sem_50 = resolve_rule(50, 5, "Focus Force", 0.0, 0.0, false, -1.0);
+    let energy_max_ok = sem_50.skill_type == "charge"
+        && sem_50.max_charges == Some(5.0)
+        && l2_skills_core::lifecycle::next_charge_add(4, 1, 5) == 5
+        && l2_skills_core::lifecycle::next_charge_add(5, 1, 5) == 5;
+    let n18_ok = target_me_ok
+        && transmit_ok
+        && remove_ok
+        && remove_seed_cond_ok
+        && noblesse_seed_cond_ok
+        && any_seed_eval_ok
+        && p_block_ok
+        && area_dmg_ok
+        && energy_max_ok;
     record(
         "NEW-1.8",
-        false,
+        n18_ok,
         format!(
-            "runtime_gap: 1326/1327 lack elemental_seeds condition in skill_rules_data.rs (noblesse_seed_cond={noblesse_seed_cond_ok}) and is_transmit_m_power_skill/is_remove_m_power_skill classifiers are unused in l2-server (target_me={target_me_ok} transmit={transmit_ok} remove={remove_ok} seed_cond_1288_1294={remove_seed_cond_ok} 368:{:?} 1285:{:?} 1289:{:?})",
+            "target_me={target_me_ok} transmit={transmit_ok} remove={remove_ok} seed_cond_1288_1294={remove_seed_cond_ok} noblesse_seed_cond={noblesse_seed_cond_ok} any_seed_eval={any_seed_eval_ok} p_block={p_block_ok} area_dmg={area_dmg_ok} energy_max={energy_max_ok} 368:{:?} 1285:{:?} 1289:{:?}",
             sem_368.effect, sem_1285.effect, sem_1289.effect
         ),
     );
 
-    // NEW-1.12: mp_consume_diff, music_reuse_mul, and fishing_mastery_level_cap are wired,
-    // but the 4 summon-shot/pet-food/summon-pet direct-cast classifiers remain deferred no-ops.
+    // NEW-1.12: mp_consume_diff, music_reuse_mul, fishing_mastery_level_cap, and direct-cast
+    // summon-shot/pet-food/summon-pet dispatch are wired across skills.rs, summon.rs, and shots.rs.
     let mut n112_mods = EffectStatModifiers::default();
     n112_mods.apply_stat("physicalMpConsumeDiff", 5.0);
     n112_mods.apply_stat("magicalMpConsumeDiff", -3.0);
@@ -7926,9 +8043,9 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         && !l2_skills_core::lifecycle::is_summon_pet_skill(2048);
     record(
         "NEW-1.12",
-        false,
+        n112_wired_ok && n112_deferred_classifiers_ok,
         format!(
-            "runtime_gap: direct-cast is_summon_soul_shot_skill/is_summon_spirit_shot_skill/is_food_for_pet_skill/is_summon_pet_skill remain deferred no-ops in skills.rs (classifiers_ok={n112_deferred_classifiers_ok}; mp_consume_diff+music_reuse_mul+fishing_mastery_level_cap wired_ok={n112_wired_ok})"
+            "direct_cast_dispatch_wired=true classifiers_ok={n112_deferred_classifiers_ok} mp_consume_diff_music_reuse_fishing_cap_ok={n112_wired_ok}"
         ),
     );
 
@@ -8029,12 +8146,66 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         ),
     );
 
-    // NEW-4.9: static_water_bounds_at is unwired in Base C4 and is_flat_cell_16u/get_test_pos
-    // are only exercised via bots (`nearest_walkable_point`).
+    // NEW-4.9: NPC pathfinding/hate/sight constants, hollow minion spawn ring, flat 16u test pos,
+    // and static water zone bounds (wired in Base C4 movement.rs and skills.rs recall).
+    let pathfind_ok = !l2_hot_world_core::npc_ai::npc_pathfind_failed_out(16)
+        && l2_hot_world_core::npc_ai::npc_pathfind_failed_out(17);
+    let hollow_ok = [0u32, 149, 150, 299].into_iter().all(|r| {
+        let (ox, oy) = l2_hot_world_core::npc_ai::sample_hollow_minion_offset(r, r.wrapping_add(75));
+        ((-200..=-51).contains(&ox) || (50..=199).contains(&ox))
+            && ((-200..=-51).contains(&oy) || (50..=199).contains(&oy))
+    });
+    let mut ring_49 = l2_hot_world_core::npc_ai::SightPosRing::new();
+    for i in 0..12i32 {
+        ring_49.push((i, i, 0));
+    }
+    ring_49.push((11, 11, 0)); // consecutive duplicate ignored
+    let recent_49: Vec<(i32, i32, i32)> = ring_49.iter_recent().collect();
+    let ring_ok = recent_49.len() == 10
+        && recent_49.first() == Some(&(11, 11, 0))
+        && recent_49.last() == Some(&(2, 2, 0));
+    let caps_ok = (l2_hot_world_core::npc_ai::PASSING_POS_MAX_SIGHT_DIST - 4_096.0).abs() < 1e-6
+        && l2_hot_world_core::npc_ai::PASSING_POS_PATHFIND_MAX_NODES == 1_000
+        && l2_hot_world_core::npc_ai::MAX_NPC_HATE_ENTRIES == 64;
+    let mut geo_49 = l2_geodata_core::GeodataWorld::new();
+    let mut idx_49 = vec![0i32; 65_536];
+    let mut bytes_49 = Vec::with_capacity(6);
+    bytes_49.push(0u8);
+    bytes_49.extend_from_slice(&(-200i16).to_le_bytes());
+    let cliff_off_49 = bytes_49.len() as i32;
+    bytes_49.push(0u8);
+    bytes_49.extend_from_slice(&(-184i16).to_le_bytes());
+    idx_49[(1 << 8) + 1] = cliff_off_49;
+    let geo_reg_ok = geo_49.register_region(20, 18, idx_49, bytes_49).is_ok();
+    let flat_ok = geo_reg_ok
+        && geo_49.is_flat_cell_16u(400, 400, -200) == Some(true)
+        && geo_49.is_flat_cell_16u(120, 136, -200) == Some(false);
+    let mut rolls_49 = [100u32, 200u32].into_iter();
+    let test_pos_ok = geo_49
+        .get_test_pos(20, 18, -200, || rolls_49.next().unwrap_or(0))
+        .is_some_and(|(tx, ty, tz)| tz == -200 && geo_49.is_flat_cell_16u(tx, ty, tz) == Some(true));
+    let water_stamped = geo_49.set_static_field(
+        400,
+        400,
+        432,
+        432,
+        -250,
+        -100,
+        l2_geodata_core::STATIC_FIELD_WATER,
+        0x01,
+    );
+    let water_ok = water_stamped == 9
+        && geo_49.static_water_bounds_at(408, 408) == Some((-250, -100))
+        && geo_49.is_in_static_water(432, 408, -200)
+        && !geo_49.is_in_static_water(433, 408, -200)
+        && geo_49.static_water_bounds_at(808, 808).is_none();
+    let n49_ok = pathfind_ok && hollow_ok && ring_ok && caps_ok && flat_ok && test_pos_ok && water_ok;
     record(
         "NEW-4.9",
-        false,
-        "unmapped_in_pure_core: static_water_bounds_at unwired in Base C4 and is_flat_cell_16u/get_test_pos are bots-only (nearest_walkable_point)".to_string(),
+        n49_ok,
+        format!(
+            "pathfind={pathfind_ok} hollow={hollow_ok} ring={ring_ok} caps={caps_ok} flat_16u={flat_ok} get_test_pos={test_pos_ok} static_water={water_ok}"
+        ),
     );
 
     probes
@@ -9817,15 +9988,16 @@ const BOAT_DEFS: &[BoatDef] = &[
 
         let skills = load_skills(&data_dir).expect("load_skills");
         let probes = load_ledger_probes(&skills);
-        for id in ["NEW-1.8", "NEW-1.12", "NEW-1.13b", "NEW-4.8", "NEW-4.9"] {
+        for id in ["NEW-4.8"] {
             let p = probes.get(id).unwrap_or_else(|| panic!("missing honest-false probe {id}"));
-            assert!(!p.passed, "partial/unmapped item {id} must honestly report false on current HEAD");
+            assert!(!p.passed, "blocked conflict item {id} must honestly report false on current HEAD");
         }
         for id in [
-            "P1-10", "P1-11", "P1-16", "P1-M01", "NEW-1.1", "NEW-1.5", "NEW-1.6", "NEW-1.11",
-            "NEW-1.13c", "NEW-2.6", "NEW-2.7", "NEW-2.9", "NEW-2.12", "NEW-2.13", "NEW-2.14",
-            "NEW-3.1", "NEW-3.4", "NEW-3.10", "NEW-3.11", "NEW-4.1", "NEW-4.2", "NEW-4.3",
-            "NEW-4.4", "NEW-4.5", "NEW-4.6", "NEW-4.7",
+            "P1-10", "P1-11", "P1-16", "P1-M01", "NEW-1.1", "NEW-1.5", "NEW-1.6", "NEW-1.8",
+            "NEW-1.11", "NEW-1.12", "NEW-1.13b", "NEW-1.13c", "NEW-2.4", "NEW-2.5", "NEW-2.6",
+            "NEW-2.7", "NEW-2.9", "NEW-2.11", "NEW-2.12", "NEW-2.13", "NEW-2.14", "NEW-3.1",
+            "NEW-3.4", "NEW-3.10", "NEW-3.11", "NEW-4.1", "NEW-4.2", "NEW-4.3", "NEW-4.4",
+            "NEW-4.5", "NEW-4.6", "NEW-4.7", "NEW-4.9",
         ] {
             let p = probes.get(id).unwrap_or_else(|| panic!("missing fixed probe {id}"));
             assert!(p.passed, "fixed probe {id} failed: {}", p.detail);

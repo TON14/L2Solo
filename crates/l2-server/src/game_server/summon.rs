@@ -2757,6 +2757,166 @@ fn consume_pet_food_item(
     true
 }
 
+fn with_current_cast_paused<R>(
+    state: &mut WorldState,
+    conn_id: u64,
+    f: impl FnOnce(&mut WorldState) -> R,
+) -> R {
+    // Pause only the currently landing cast slot so `owner_busy` /
+    // `active_living_pet_for_owner` do not reject the skill cast by seeing
+    // itself, while keeping trade, warehouse, private-store, dead, and mounted
+    // guards enforced.
+    let saved_cast = state
+        .sessions
+        .get_mut(&conn_id)
+        .and_then(|s| s.combat.active_cast.take());
+    let out = f(state);
+    if let Some(s) = state.sessions.get_mut(&conn_id)
+        && s.combat.active_cast.is_none()
+    {
+        s.combat.active_cast = saved_cast;
+    }
+    out
+}
+
+/// Handles a direct cast of a `PetFood` item skill (`2048`/`2063`/`2101`/`2102`/`2180`)
+/// by locating and consuming one compatible food item from the active pet's inventory.
+pub(super) fn apply_skill_food_for_pet(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    skill_id: u32,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some((char_id, npc_id, control_item_id, pet_self_id)) =
+        with_current_cast_paused(state, conn_id, |st| active_living_pet_for_owner(st, conn_id))
+    else {
+        return false;
+    };
+    let Some((_pet_category, allowed_food, _owner_share)) = pet_type_info(pet_self_id) else {
+        return false;
+    };
+    let Some((pet_item_id, food_self_id)) = state.npc_world.summons.get(&npc_id).and_then(|s| {
+        s.pet_inventory.iter().find_map(|it| {
+            if it.amount <= 0 || !allowed_food.contains(&it.self_id) {
+                return None;
+            }
+            let def = i32::try_from(it.self_id)
+                .ok()
+                .and_then(l2_items_core::item_skills::resolve)?;
+            (def.handler == Some("PetFood") && u32::try_from(def.skill_id).ok() == Some(skill_id))
+                .then_some((it.id, it.self_id))
+        })
+    }) else {
+        return false;
+    };
+    if !consume_pet_food_item(
+        world_data,
+        store,
+        state,
+        conn_id,
+        char_id,
+        npc_id,
+        control_item_id,
+        pet_item_id,
+        food_self_id,
+        outbound,
+    ) {
+        return false;
+    }
+    let want_run = !state
+        .npc_world
+        .summons
+        .get(&npc_id)
+        .is_some_and(is_pet_hungry);
+    let run_changed = state.npc_world.npcs.get_mut(&npc_id).is_some_and(|npc| {
+        if npc.state_run != want_run {
+            npc.state_run = want_run;
+            true
+        } else {
+            false
+        }
+    });
+    if run_changed {
+        let walk_pkt = encode_walk_and_run(npc_id as i32, i32::from(want_run));
+        broadcast_to_npc_viewers(state, npc_id, None, &walk_pkt, outbound);
+    }
+    true
+}
+
+/// Handles a direct cast of `Summon Pet` (`2046`) by toggling an active pet's
+/// control item or summoning the first compatible pet control item in inventory.
+/// Emits `ActionFailed` once on rejection when `on_use_pet_control_item` is not reached.
+pub(super) fn apply_skill_summon_pet(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(char_id) = state
+        .sessions
+        .get(&conn_id)
+        .filter(|s| s.phase == ConnPhase::InWorld)
+        .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+    else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let active_pet = state
+        .npc_world
+        .owner_to_summon
+        .get(&char_id)
+        .copied()
+        .and_then(|sid| {
+            let s = state.npc_world.summons.get(&sid)?;
+            let cid = s.control_item_id?;
+            let npc_id = state.npc_world.npcs.get(&sid)?.template.self_id;
+            s.is_pet.then_some((cid, npc_id))
+        });
+    let control = active_pet.or_else(|| {
+        let st = store.lock().ok()?;
+        let ch = st.character_by_id(char_id)?;
+        ch.items.iter().find_map(|it| {
+            if it.amount <= 0 {
+                return None;
+            }
+            let def = i32::try_from(it.self_id)
+                .ok()
+                .and_then(l2_items_core::item_skills::resolve)?;
+            if def.handler == Some("SummonItems") && def.summon_type == Some(1) {
+                let npc_id = u32::try_from(def.npc_id?).ok()?;
+                Some((it.id, npc_id))
+            } else {
+                None
+            }
+        })
+    });
+    let Some((control_item_id, pet_npc_id)) = control else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let aoi_radius = state.npc_world.aoi_radius;
+    let _ = with_current_cast_paused(state, conn_id, |st| {
+        on_use_pet_control_item(
+            world_data,
+            store,
+            st,
+            conn_id,
+            char_id,
+            control_item_id,
+            pet_npc_id,
+            now_ms,
+            aoi_radius,
+            outbound,
+        )
+    });
+}
+
 /// Handles `PetUseItem (0x8a)`: consumes compatible food or toggles compatible pet gear.
 pub(super) fn on_pet_use_item(
     world_data: &LoadedWorldData,

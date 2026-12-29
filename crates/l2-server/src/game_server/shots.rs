@@ -458,13 +458,27 @@ pub(super) fn try_load_beast_shot(
         .map(|s| s.skill_id)
         .unwrap_or_else(|| kind.beast_skill_id());
     let Some(char_id) = state.sessions.get(&conn_id).and_then(|session| {
-        if session.phase != ConnPhase::InWorld {
+        if session.phase != ConnPhase::InWorld
+            || session.active_trade.is_some()
+            || session.active_warehouse.is_some()
+        {
             return None;
         }
-        Some(session.actor.as_ref()?.char_id)
+        let actor = session.actor.as_ref()?;
+        if actor.private_store_type != 0 {
+            return None;
+        }
+        Some(actor.char_id)
     }) else {
         return None;
     };
+    let owner_alive = state
+        .hot_world
+        .get_entity(char_id as u32)
+        .is_some_and(|snap| (snap.flags & FLAG_ALIVE) != 0);
+    if !owner_alive {
+        return None;
+    }
     let summon_id = state.npc_world.active_summon_for_owner(char_id)?;
     let (ss_loaded, sps_loaded, bsps_loaded) = state
         .npc_world

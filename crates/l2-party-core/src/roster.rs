@@ -539,6 +539,45 @@ mod tests {
             (true, false)
         );
     }
+
+    #[test]
+    fn party_item_distribution_and_target_selection_skip_full_candidates() {
+        assert!(!party_item_distributes(0, false, false));
+        assert!(!party_item_distributes(2, true, false));
+        assert!(!party_item_distributes(4, true, true));
+        assert!(party_item_distributes(1, false, false));
+        assert!(!party_item_distributes(1, false, true));
+        assert!(party_item_distributes(2, false, true));
+        assert!(party_item_distributes(3, false, false));
+        assert!(!party_item_distributes(3, false, true));
+        assert!(party_item_distributes(4, false, true));
+
+        let elig = [10, 20, 30];
+        // Turn mode skips full candidate 10 and awards 20, advancing cursor past 20.
+        assert_eq!(
+            select_party_loot_target(3, false, &elig, 0, 0, 99, |id| id != 10),
+            Some((20, Some(2)))
+        );
+        // Random mode wraps roll offset when first candidate is overweight.
+        assert_eq!(
+            select_party_loot_target(2, true, &elig, 5, 1, 99, |id| id != 20),
+            Some((30, None))
+        );
+        // All candidates unable to receive yields None.
+        assert_eq!(
+            select_party_loot_target(3, false, &elig, 0, 0, 99, |_| false),
+            None
+        );
+        // Empty eligible list checks fallback directly without advancing cursor.
+        assert_eq!(
+            select_party_loot_target(3, false, &[], 4, 0, 99, |id| id == 99),
+            Some((99, None))
+        );
+        assert_eq!(
+            select_party_loot_target(3, false, &[], 4, 0, 99, |_| false),
+            None
+        );
+    }
 }
 
 /// Splits a picked-up Adena stack evenly across all eligible party members
@@ -609,6 +648,59 @@ pub fn allocate_party_loot(
         ),
         _ => (fallback, cursor),
     }
+}
+
+/// Returns `true` when a picked-up party item should be routed across eligible
+/// party members rather than staying directly with the picker. Quest items
+/// never distribute; spoil drops only distribute in modes `2` and `4`.
+#[inline]
+pub const fn party_item_distributes(mode: i32, is_quest: bool, is_spoil: bool) -> bool {
+    if is_quest {
+        return false;
+    }
+    matches!((mode, is_spoil), (2 | 4, _) | (1 | 3, false))
+}
+
+/// Selects the first eligible party loot recipient accepted by `can_receive`,
+/// skipping offline/full/overweight candidates. Turn-based modes (`3`/`4`)
+/// advance the cursor across attempts and return `Some(next_cursor)` to commit;
+/// random modes (`1`/`2`) wrap the roll offset and return `None` for the cursor.
+pub fn select_party_loot_target<F>(
+    mode: i32,
+    is_spoil: bool,
+    eligible: &[i64],
+    base_cursor: usize,
+    base_roll: usize,
+    fallback: i64,
+    mut can_receive: F,
+) -> Option<(i64, Option<usize>)>
+where
+    F: FnMut(i64) -> bool,
+{
+    if eligible.is_empty() {
+        return can_receive(fallback).then_some((fallback, None));
+    }
+    for attempt in 0..eligible.len() {
+        let cursor_try = if matches!(mode, 3 | 4) {
+            base_cursor
+                .checked_add(attempt)
+                .unwrap_or_else(|| (base_cursor % eligible.len()).saturating_add(attempt))
+        } else {
+            base_cursor
+        };
+        let roll_try = if matches!(mode, 1 | 2) {
+            base_roll.wrapping_add(attempt)
+        } else {
+            0
+        };
+        let (cand_char_id, next_cursor) =
+            allocate_party_loot(mode, is_spoil, eligible, cursor_try, roll_try, fallback);
+        if can_receive(cand_char_id) {
+            let commit = matches!(mode, 3 | 4).then_some(next_cursor);
+            return Some((cand_char_id, commit));
+        }
+    }
+    None
 }
 
 /// Shared affiliation flags evaluated for friendly-fire/non-hostility (`party.non_hostility`).

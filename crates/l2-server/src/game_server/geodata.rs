@@ -781,7 +781,6 @@ impl NativeGeodata {
     /// exists, handling steep open hills/valleys. Returns `None` if no loaded
     /// walkable cell exists within range; returns `Some((x, y, z))` when the
     /// origin region is unloaded and outside virtual obstacles.
-    #[cfg_attr(not(feature = "bots"), allow(dead_code))]
     pub(super) fn nearest_walkable_point(
         &mut self,
         x: i32,
@@ -1219,33 +1218,28 @@ impl NativeGeodata {
         self.world.is_flat_cell_16u(x, y, query_z)
     }
 
-    /// `SetStaticField`: stamps static terrain flags (and optional water bounds).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn set_static_field(
-        &mut self,
-        min_x: i32,
-        min_y: i32,
-        max_x: i32,
-        max_y: i32,
-        min_z: i32,
-        max_z: i32,
-        field_type: u8,
-        field_bit: u8,
-    ) -> usize {
-        self.world
-            .set_static_field(min_x, min_y, max_x, max_y, min_z, max_z, field_type, field_bit)
-    }
-
     /// Stamps `STATIC_FIELD_WATER` metadata across every loaded region intersecting each water
-    /// zone's bounding box, ignoring unloaded regions and dry cells outside `[min_z, max_z]`.
+    /// zone's exact bounding box, ignoring unloaded regions and dry cells outside `[min_z, max_z]`.
     pub(super) fn stamp_water_zone_static_fields(
         &mut self,
         zones: &[l2_world_data::zones::WaterZone],
     ) -> usize {
         let mut marked = 0usize;
         for z in zones {
-            let (min_x, max_x) = (z.min_x.min(z.max_x), z.min_x.max(z.max_x));
-            let (min_y, max_y) = (z.min_y.min(z.max_y), z.min_y.max(z.max_y));
+            let (min_x, raw_max_x) = (z.min_x.min(z.max_x), z.min_x.max(z.max_x));
+            let (min_y, raw_max_y) = (z.min_y.min(z.max_y), z.min_y.max(z.max_y));
+            let (max_x, max_y) = match z.shape {
+                l2_world_data::zones::WaterZoneShape::Cuboid => (raw_max_x, raw_max_y),
+                l2_world_data::zones::WaterZoneShape::NPoly => {
+                    if raw_max_x == i32::MIN || raw_max_y == i32::MIN {
+                        continue;
+                    }
+                    (raw_max_x - 1, raw_max_y - 1)
+                }
+            };
+            if max_x < min_x || max_y < min_y {
+                continue;
+            }
             let rx_min = (min_x >> 15) + l2_geodata_core::REGION_OFFSET_X;
             let rx_max = (max_x >> 15) + l2_geodata_core::REGION_OFFSET_X;
             let ry_min = (min_y >> 15) + l2_geodata_core::REGION_OFFSET_Y;
@@ -1259,14 +1253,14 @@ impl NativeGeodata {
                     if !self.world.has_loaded_region(r_min_x, r_min_y) {
                         continue;
                     }
-                    marked += self.set_static_field(
+                    marked += self.world.set_static_water_box(
                         min_x.max(r_min_x),
                         min_y.max(r_min_y),
                         max_x.min(r_max_x),
                         max_y.min(r_max_y),
                         z.min_z,
                         z.max_z,
-                        l2_geodata_core::STATIC_FIELD_WATER,
+                        true,
                         0x01,
                     );
                 }
@@ -1275,8 +1269,13 @@ impl NativeGeodata {
         marked
     }
 
-    /// Returns static water zone bounds `(min_z, max_z)` stamped at `(x, y)`, if any.
-    #[allow(dead_code)]
+    /// Returns `true` when `(x, y, z)` lies strictly inside a stamped static water box.
+    pub(super) fn is_in_static_water(&self, x: i32, y: i32, z: i32) -> bool {
+        self.world.is_in_static_water(x, y, z)
+    }
+
+    /// Returns static water zone bounds `(min_z, max_z)` stamped at exact `(x, y)`, if any.
+    #[cfg(test)]
     pub(super) fn static_water_bounds_at(&self, x: i32, y: i32) -> Option<(i16, i16)> {
         self.world.static_water_bounds_at(x, y)
     }
