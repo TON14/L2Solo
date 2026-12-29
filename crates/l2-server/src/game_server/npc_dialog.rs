@@ -2513,10 +2513,17 @@ mod tests {
                 .world_data
                 .npc_templates
                 .values()
-                .find(|t| {
-                    super::super::admin::is_guild_master_npc(&t.kind, &t.title)
+                .filter(|t| {
+                    let is_wh = super::super::warehouse::is_warehouse_npc_talk(t.self_id, &t.title);
+                    let is_bs = multisell::is_dual_sword_smith(t.self_id)
+                        || super::super::multisell::is_blacksmith_npc(&t.kind, &t.title);
+                    !is_wh
+                        && !is_bs
+                        && !is_merchant_npc(&t.kind, &t.title, is_wh, is_bs)
+                        && super::super::admin::is_guild_master_npc(&t.kind, &t.title)
                         && super::super::quests::handles_npc(t.self_id)
                 })
+                .min_by_key(|t| t.self_id)
                 .map(|t| t.self_id);
             let gm_npc_id = gm_id.expect("expected guild master with active quest");
             {
