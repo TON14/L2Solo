@@ -8237,11 +8237,7 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         let off_32 = bytes.len() as i32;
         bytes.push(0u8);
         bytes.extend_from_slice(&(-168i16).to_le_bytes());
-        let off_33 = bytes.len() as i32;
-        bytes.push(0u8);
-        bytes.extend_from_slice(&(-167i16).to_le_bytes());
         idx[256] = off_32; // block (1, 0): x=128..255 (+32u)
-        idx[512] = off_33; // block (2, 0): x=256..383 (+33u)
         let mut world = l2_geodata_core::GeodataWorld::new();
         let registered = world.register_region(20, 18, idx, bytes).is_ok();
         let climb_32_water = matches!(

@@ -990,10 +990,9 @@ pub(super) fn start_player_move_to(
     let start_in_water_zone = start_water_surface.is_some();
     let in_water_zone = end_water_surface.is_some();
     let both_in_water = start_in_water_zone && in_water_zone;
-    let swim_surface_height = if both_in_water {
-        end_water_surface
-    } else {
-        None
+    let swim_surface_height = match (start_water_surface, end_water_surface) {
+        (Some(start_sh), Some(end_sh)) => Some(start_sh.max(end_sh)),
+        _ => None,
     };
     let max_z_diff = if in_water_zone { u32::MAX } else { 128 };
     if !is_flying
@@ -1105,12 +1104,10 @@ pub(super) fn start_player_move_to(
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return false;
-        } else if start_in_water_zone && probe_water_surface.is_some() {
+        } else if let Some(sh) = probe_water_surface.filter(|_| start_in_water_zone) {
             dst_x = probe_x;
             dst_y = probe_y;
-            dst_z = probe_water_surface
-                .map(|sh| probe_z.min(f64_to_i32(sh)))
-                .unwrap_or(probe_z);
+            dst_z = probe_z.min(f64_to_i32(sh));
         } else {
             dst_x = probe_x;
             dst_y = probe_y;
@@ -2308,6 +2305,10 @@ mod tests {
         // - block (1, 2) [x=128..255, y=256..383]: complex closed wall (nswe = 0, z = -200)
         // - block (0, 3) [x=0..127, y=384..511]: flat z = -120
         // - block (1, 3) [x=128..255, y=384..511]: flat z = -50 (above surface -100)
+        // - block (0, 4) [x=0..127, y=512..639]: flat z = -400 (deep seabed)
+        // - block (1, 4) [x=128..255, y=512..639]: flat z = -360 (+40u shelf below mid-water -120)
+        // - block (0, 5) [x=0..127, y=640..767]: flat z = -400 (deep seabed)
+        // - block (1, 5) [x=128..255, y=640..767]: complex closed wall (nswe = 0, z = -400)
         let mut idx = vec![0i32; 256 * 256];
         let mut bytes = vec![0u8];
         bytes.extend_from_slice(&(-200i16).to_le_bytes());
@@ -2329,11 +2330,27 @@ mod tests {
         let off_50 = bytes.len() as i32;
         bytes.push(0u8);
         bytes.extend_from_slice(&(-50i16).to_le_bytes());
+        let off_400 = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-400i16).to_le_bytes());
+        let off_360 = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-360i16).to_le_bytes());
+        let off_closed_400 = bytes.len() as i32;
+        bytes.push(1u8);
+        let raw_closed_400 = (((-400i16) << 1) as u16) & 0xfff0;
+        for _ in 0..64 {
+            bytes.extend_from_slice(&raw_closed_400.to_le_bytes());
+        }
         idx[1 << 8] = off_32;
         idx[(1 << 8) + 1] = off_33;
         idx[(1 << 8) + 2] = off_closed;
         idx[3] = off_120;
         idx[(1 << 8) + 3] = off_50;
+        idx[4] = off_400;
+        idx[(1 << 8) + 4] = off_360;
+        idx[5] = off_400;
+        idx[(1 << 8) + 5] = off_closed_400;
         state.geodata.register_test_region(20, 18, idx, bytes).unwrap();
 
         let water = [l2_world_data::zones::WaterZone {
@@ -2403,19 +2420,85 @@ mod tests {
         assert!(start_player_move_to(&mut state, conn_id, 100, 40, -120, &water, &mut out));
         assert_eq!(move_dest(&out), Some((100, 40, -120)));
 
-        // 6. Closed dynamic door underwater blocks swim; opening door permits swim.
+        // 6. Mid-water swim (-120 over seabed -400) clears a +40u underwater shelf (-360).
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 560.0, -120.0);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 160, 560, -120, &water, &mut out));
+        assert_eq!(move_dest(&out), Some((160, 560, -120)));
+
+        // 7. Mid-water swim (-120 over seabed -400) hitting a closed wall clamps without plunging.
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 680.0, -120.0);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 300, 680, -120, &water, &mut out));
+        assert!(
+            move_dest(&out).is_some_and(|(x, _, z)| x > 64 && x < 128 && z == -120),
+            "mid-water wall clamp must preserve z=-120 instead of plunging to -400, got {:?}",
+            move_dest(&out)
+        );
+
+        // 8. Closed dynamic door underwater blocks swim; opening door permits swim.
         state.geodata.hydrate_garden_of_eva_barriers(
-            vec![[100.0, 560.0, -500.0, 102.0, 680.0, 0.0]],
+            vec![[100.0, 780.0, -500.0, 102.0, 900.0, 0.0]],
             true,
         );
-        let _ = state.hot_world.set_position(char_id as u32, 64.0, 620.0, -200.0);
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 840.0, -200.0);
         out.clear();
-        assert!(!start_player_move_to(&mut state, conn_id, 200, 620, -200, &water, &mut out));
+        assert!(!start_player_move_to(&mut state, conn_id, 200, 840, -200, &water, &mut out));
         assert!(has_action_failed(&out), "closed underwater door must emit ActionFailed");
         state.geodata.set_garden_closed(false);
         out.clear();
-        assert!(start_player_move_to(&mut state, conn_id, 200, 620, -200, &water, &mut out));
-        assert_eq!(move_dest(&out), Some((200, 620, -200)));
+        assert!(start_player_move_to(&mut state, conn_id, 200, 840, -200, &water, &mut out));
+        assert_eq!(move_dest(&out), Some((200, 840, -200)));
+
+        // 9. Long-move (>9900u) swimming branch: open swim stays underwater at mid-water Z,
+        //    wall clamp preserves mid-water Z without plunging, and water-to-land exit
+        //    (probe_water_surface.is_none()) snaps cleanly onto the dry floor.
+        let wide_water = [l2_world_data::zones::WaterZone {
+            id: 78,
+            shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+            min_x: 0,
+            max_x: 15_000,
+            min_y: 0,
+            max_y: 1_000,
+            min_z: -500,
+            max_z: -100,
+        }];
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 40.0, -120.0);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 12_064, 40, -120, &wide_water, &mut out));
+        assert_eq!(
+            move_dest(&out),
+            Some((9_964, 40, -120)),
+            "long open swim must cap at 9900u probe and preserve mid-water z=-120"
+        );
+
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 680.0, -120.0);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 12_064, 680, -120, &wide_water, &mut out));
+        assert!(
+            move_dest(&out).is_some_and(|(x, _, z)| x > 64 && x < 128 && z == -120),
+            "long swim hitting wall must clamp before x=128 without plunging to -400, got {:?}",
+            move_dest(&out)
+        );
+
+        let shore_water = [l2_world_data::zones::WaterZone {
+            id: 79,
+            shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+            min_x: 0,
+            max_x: 5_000,
+            min_y: 0,
+            max_y: 1_000,
+            min_z: -500,
+            max_z: -100,
+        }];
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 40.0, -120.0);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 12_064, 40, -120, &shore_water, &mut out));
+        assert_eq!(
+            move_dest(&out),
+            Some((9_964, 40, -200)),
+            "long water-to-land exit must trace dry walk and land on floor z=-200"
+        );
     }
 
     #[test]
