@@ -753,7 +753,7 @@ pub const Q503_KILL_NPCS: [u32; 11] = [
     282,
     285,
 ];
-pub const Q503_REWARD_ITEMS: [u32; 1] = [3870];
+pub const Q503_REWARD_ITEMS: [u32; 2] = [3870, 3838];
 pub const AMBITION_DYNAMIC_NPCS: [u32; 4] = [5178, 5179, 5180, 7765];
 
 pub struct AmbitionCorpseDef {

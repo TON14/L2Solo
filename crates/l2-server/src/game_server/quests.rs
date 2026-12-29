@@ -27,8 +27,9 @@ use l2_quest_core::forest_watch::{self, ForestContext, ForestMeta};
 use l2_quest_core::low_level_defs;
 use l2_quest_core::registry::disabled_reason;
 use l2_clan_core::clan_rules_ext::{
-    evaluate_clan_sp_reward, ALLIANCE_DROP_CHANCE, ALLIANCE_HERBS, ALLIANCE_NPC_KALIS,
-    ALLIANCE_NPC_RODEMAI, ALLIANCE_SP_REWARD, AMBITION_EGGS, AMBITION_GOLEM, AMBITION_ID,
+    alliance_is_chest, evaluate_clan_sp_reward, ALLIANCE_DROP_CHANCE, ALLIANCE_HERBS,
+    ALLIANCE_NPC_ALTAR, ALLIANCE_NPC_ATHREA, ALLIANCE_NPC_KALIS, ALLIANCE_NPC_RODEMAI,
+    ALLIANCE_SP_REWARD, AMBITION_CORPSES, AMBITION_EGGS, AMBITION_GOLEM, AMBITION_ID,
     AMBITION_SP_REWARD, CLAN_QUEST_EXP_REWARD, Q501_KILL_NPCS as CLAN_Q501_KILL_NPCS,
     Q503_KILL_NPCS as CLAN_Q503_KILL_NPCS,
 };
@@ -727,7 +728,12 @@ struct ClanQuestHandler {
 impl ClanQuestHandler {
     const Q501_ID: i32 = 501;
     const Q503_ID: i32 = AMBITION_ID as i32;
-    const Q501_NPCS: [i32; 2] = [ALLIANCE_NPC_RODEMAI as i32, ALLIANCE_NPC_KALIS as i32];
+    const Q501_NPCS: [i32; 4] = [
+        ALLIANCE_NPC_RODEMAI as i32,
+        ALLIANCE_NPC_ALTAR as i32,
+        ALLIANCE_NPC_ATHREA as i32,
+        ALLIANCE_NPC_KALIS as i32,
+    ];
     const Q501_START_NPCS: [i32; 1] = [ALLIANCE_NPC_RODEMAI as i32];
     const Q501_KILL_NPCS: [i32; 8] = [
         CLAN_Q501_KILL_NPCS[0] as i32,
@@ -739,7 +745,7 @@ impl ClanQuestHandler {
         CLAN_Q501_KILL_NPCS[6] as i32,
         CLAN_Q501_KILL_NPCS[7] as i32,
     ];
-    const Q503_NPCS: [i32; 4] = [7760, 7645, 7764, 7868];
+    const Q503_NPCS: [i32; 10] = [7760, 7645, 7764, 7868, 7761, 7762, 7763, 7512, 7766, 7765];
     const Q503_START_NPCS: [i32; 1] = [7760];
     const Q503_KILL_NPCS: [i32; 11] = [
         CLAN_Q503_KILL_NPCS[0] as i32,
@@ -754,6 +760,8 @@ impl ClanQuestHandler {
         CLAN_Q503_KILL_NPCS[9] as i32,
         CLAN_Q503_KILL_NPCS[10] as i32,
     ];
+
+    const Q501_ATHREA_HITS_REQUIRED: i32 = 4;
 
     fn min_clan_level(quest_id: i32) -> Option<i32> {
         match quest_id {
@@ -774,6 +782,13 @@ impl ClanQuestHandler {
             && ctx.item_counts.get(&3835).copied().unwrap_or(0) >= 1
     }
 
+    fn q501_athrea_hits(ctx: &ActorContext) -> i32 {
+        ctx.variables
+            .get("athrea_hits")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0)
+    }
+
     fn q503_has_eggs(ctx: &ActorContext) -> bool {
         AMBITION_EGGS
             .iter()
@@ -786,14 +801,24 @@ impl ClanQuestHandler {
             .all(|&(id, need)| ctx.item_counts.get(&(id as i32)).copied().unwrap_or(0) >= need as i64)
     }
 
+    fn q503_corpse_done_key(corpse_key: &str) -> String {
+        format!("{corpse_key}_done")
+    }
+
+    fn q503_corpse_done(ctx: &ActorContext, corpse_key: &str) -> bool {
+        let key = Self::q503_corpse_done_key(corpse_key);
+        ctx.variables.get(&key).map(String::as_str) == Some("1")
+    }
+
     fn step_with(
+        ctx: &ActorContext,
         status: QuestStatus,
         cond: &str,
         takes: Vec<(i32, i64)>,
         gives: Vec<(i32, i64)>,
         sp: i64,
     ) -> QuestStepSpec {
-        let mut variables = BTreeMap::new();
+        let mut variables = ctx.variables.clone();
         variables.insert("cond".to_string(), cond.to_string());
         QuestStepSpec {
             takes,
@@ -854,11 +879,18 @@ impl QuestHandler for ClanQuestHandler {
     fn event_permits_npc(&self, event: &str, npc_id: i32) -> bool {
         match (self.quest_id, npc_id, event) {
             (Self::Q501_ID, 7756, "start" | "accept" | "complete") => true,
-            (Self::Q501_ID, 7759, "exchange") => true,
+            (Self::Q501_ID, 7757, "pledge") => true,
+            (Self::Q501_ID, 7758, "blood") => true,
+            (Self::Q501_ID, 7759, "symbols" | "exchange") => true,
             (Self::Q503_ID, 7760, "start" | "accept" | "complete") => true,
             (Self::Q503_ID, 7645, "martien") => true,
-            (Self::Q503_ID, 7764, "balthazar") => true,
+            (Self::Q503_ID, 7512, "coin") => true,
+            (Self::Q503_ID, 7764, "recipe" | "balthazar") => true,
+            (Self::Q503_ID, 7765, "coffer") => true,
             (Self::Q503_ID, 7868, "rodemai") => true,
+            (Self::Q503_ID, id, ev) => AMBITION_CORPSES
+                .iter()
+                .any(|c| c.npc as i32 == id && c.key == ev),
             _ => false,
         }
     }
@@ -882,10 +914,49 @@ impl QuestHandler for ClanQuestHandler {
             (Self::Q501_ID, QuestStatus::Started, 7756) => QuestOutcome::HtmlOnly {
                 html: "<html><body>Sir Kristof Rodemai:<br>Speak with Witch Kalis once you have gathered the Herbs of Harit, Vanor, and Oel Mahum, along with Blood of Eva.</body></html>".to_string(),
             },
+            (Self::Q501_ID, QuestStatus::Started, 7757) => {
+                let symbols = ctx.item_counts.get(&3837).copied().unwrap_or(0);
+                if symbols < 3
+                    && ctx.item_counts.get(&3872).copied().unwrap_or(0) < 1
+                    && !Self::q501_ready_to_finish(ctx)
+                {
+                    QuestOutcome::HtmlOnly {
+                        html: "<html><body>Statue of Offering:<br>Pledge loyalty to receive a Symbol of Loyalty.<br><a action=\"bypass -h quest 501 pledge\">Pledge loyalty</a></body></html>".to_string(),
+                    }
+                } else {
+                    QuestOutcome::HtmlOnly {
+                        html: "<html><body>Statue of Offering:<br>Your clan has already gathered the Symbols of Loyalty.</body></html>".to_string(),
+                    }
+                }
+            }
+            (Self::Q501_ID, QuestStatus::Started, 7758) => {
+                let hits = Self::q501_athrea_hits(ctx);
+                if ctx.item_counts.get(&3835).copied().unwrap_or(0) < 1
+                    && hits >= Self::Q501_ATHREA_HITS_REQUIRED
+                {
+                    QuestOutcome::HtmlOnly {
+                        html: "<html><body>Athrea:<br>You have passed the trial of the Boxes of Athrea.<br><a action=\"bypass -h quest 501 blood\">Receive Blood of Eva</a></body></html>".to_string(),
+                    }
+                } else {
+                    QuestOutcome::HtmlOnly {
+                        html: format!(
+                            "<html><body>Athrea:<br>Open the Boxes of Athrea to earn the Blood of Eva ({hits}/{}).</body></html>",
+                            Self::Q501_ATHREA_HITS_REQUIRED
+                        ),
+                    }
+                }
+            }
             (Self::Q501_ID, QuestStatus::Started, 7759) => {
                 if Self::q501_has_herbs_and_blood(ctx) {
                     QuestOutcome::HtmlOnly {
                         html: "<html><body>Witch Kalis:<br>You have all the ingredients.<br><a action=\"bypass -h quest 501 exchange\">Brew Potion and receive Voucher of Faith</a></body></html>".to_string(),
+                    }
+                } else if ctx.item_counts.get(&3837).copied().unwrap_or(0) >= 3
+                    && ctx.item_counts.get(&3872).copied().unwrap_or(0) < 1
+                    && !Self::q501_ready_to_finish(ctx)
+                {
+                    QuestOutcome::HtmlOnly {
+                        html: "<html><body>Witch Kalis:<br>Present the three Symbols of Loyalty to receive the Antidote Recipe.<br><a action=\"bypass -h quest 501 symbols\">Offer Symbols of Loyalty</a></body></html>".to_string(),
                     }
                 } else {
                     QuestOutcome::HtmlOnly {
@@ -904,23 +975,76 @@ impl QuestHandler for ClanQuestHandler {
                 }
             }
             (Self::Q503_ID, QuestStatus::Started, 7760) => QuestOutcome::HtmlOnly {
-                html: "<html><body>Sir Gustav Athebaldt:<br>Follow my letters to Martien, Balthazar, and Sir Kristof Rodemai, then return with the Scepter of Judgment.</body></html>".to_string(),
+                html: "<html><body>Sir Gustav Athebaldt:<br>Follow my letters to Martien, Balthazar, and Sir Eric Rodemai, then return with the Scepter of Judgment.</body></html>".to_string(),
             },
             (Self::Q503_ID, QuestStatus::Started, 7645) if Self::q503_has_eggs(ctx) => {
                 QuestOutcome::HtmlOnly {
                     html: "<html><body>Martien:<br>You have collected the required wyrm and drake eggs.<br><a action=\"bypass -h quest 503 martien\">Deliver eggs</a></body></html>".to_string(),
                 }
             }
-            (Self::Q503_ID, QuestStatus::Started, 7764) if Self::q503_has_golem_items(ctx) => {
+            (Self::Q503_ID, QuestStatus::Started, 7512)
+                if ctx.item_counts.get(&3843).copied().unwrap_or(0) >= 1 =>
+            {
                 QuestOutcome::HtmlOnly {
-                    html: "<html><body>Balthazar:<br>You have the Titan's Powerstones and Nebulite Crystals.<br><a action=\"bypass -h quest 503 balthazar\">Deliver materials</a></body></html>".to_string(),
+                    html: "<html><body>Head Blacksmith Kusto:<br>You carry Kurtz's Brooch of the Magpie.<br><a action=\"bypass -h quest 503 coin\">Exchange for Black Anvil Coin</a></body></html>".to_string(),
                 }
             }
+            (Self::Q503_ID, QuestStatus::Started, 7764) => {
+                let mut links = String::new();
+                if ctx.item_counts.get(&3871).copied().unwrap_or(0) >= 1
+                    && ctx.item_counts.get(&3838).copied().unwrap_or(0) < 1
+                {
+                    links.push_str("<br><a action=\"bypass -h quest 503 recipe\">Exchange Black Anvil Coin for Recipe: Titan's Powerstone</a>");
+                }
+                if Self::q503_has_golem_items(ctx) {
+                    links.push_str("<br><a action=\"bypass -h quest 503 balthazar\">Deliver materials</a>");
+                }
+                if links.is_empty() {
+                    QuestOutcome::HtmlOnly {
+                        html: "<html><body>Balthazar:<br>Bring me Titan's Powerstones and Nebulite Crystals, or a Black Anvil Coin for the recipe.</body></html>".to_string(),
+                    }
+                } else {
+                    QuestOutcome::HtmlOnly {
+                        html: format!("<html><body>Balthazar:<br>How shall we proceed?{links}</body></html>"),
+                    }
+                }
+            }
+            (Self::Q503_ID, QuestStatus::Started, 7765)
+                if ctx.item_counts.get(&3847).copied().unwrap_or(0) >= 6
+                    && ctx.item_counts.get(&3869).copied().unwrap_or(0) < 1 =>
+            {
+                QuestOutcome::HtmlOnly {
+                    html: "<html><body>Imperial Coffer:<br>Insert the six Imperial Keys.<br><a action=\"bypass -h quest 503 coffer\">Open coffer</a></body></html>".to_string(),
+                }
+            }
+            (Self::Q503_ID, QuestStatus::Started, 7766) => QuestOutcome::HtmlOnly {
+                html: "<html><body>Cleo:<br>Seek Sir Eric Rodemai and gather six Imperial Keys for the Imperial Coffer.</body></html>".to_string(),
+            },
             (Self::Q503_ID, QuestStatus::Started, 7868)
                 if ctx.item_counts.get(&3868).copied().unwrap_or(0) >= 1 =>
             {
                 QuestOutcome::HtmlOnly {
-                    html: "<html><body>Sir Kristof Rodemai:<br>Take the Scepter of Judgment back to Sir Gustav Athebaldt.<br><a action=\"bypass -h quest 503 rodemai\">Receive Scepter of Judgment</a></body></html>".to_string(),
+                    html: "<html><body>Sir Eric Rodemai:<br>Take the Scepter of Judgment back to Sir Gustav Athebaldt.<br><a action=\"bypass -h quest 503 rodemai\">Receive Scepter of Judgment</a></body></html>".to_string(),
+                }
+            }
+            (Self::Q503_ID, QuestStatus::Started, id) => {
+                if let Some(corpse) = AMBITION_CORPSES.iter().find(|c| c.npc as i32 == id) {
+                    if !Self::q503_corpse_done(ctx, corpse.key) {
+                        QuestOutcome::HtmlOnly {
+                            html: format!(
+                                "<html><body>Fallen Hunter:<br>Search the body for supplies.<br><a action=\"bypass -h quest 503 {}\">Search corpse</a></body></html>",
+                                corpse.key
+                            ),
+                        }
+                    } else {
+                        QuestOutcome::HtmlOnly {
+                            html: "<html><body>Fallen Hunter:<br>Nothing remains here.</body></html>".to_string(),
+                        }
+                    }
+                } else {
+                    QuestOutcome::HtmlOnly {
+                        html: "<html><body>You are not currently on this step of the clan quest.</body></html>".to_string(),
+                    }
                 }
             }
             _ => QuestOutcome::HtmlOnly {
@@ -936,19 +1060,81 @@ impl QuestHandler for ClanQuestHandler {
         _names: &WorldNameLookup<'_>,
         _rng: &mut dyn FnMut() -> f64,
     ) -> QuestOutcome {
+        let cur_cond = ctx.variables.get("cond").map(String::as_str).unwrap_or("1");
         match (self.quest_id, ctx.status, event) {
             (Self::Q501_ID, QuestStatus::Created, "accept") => QuestOutcome::ApplyStep {
-                step: Self::step_with(QuestStatus::Started, "1", vec![], vec![], 0),
+                step: Self::step_with(ctx, QuestStatus::Started, "1", vec![], vec![], 0),
                 sound: Some("ItemSound.quest_accept"),
                 html: Some("<html><body>Sir Kristof Rodemai:<br>Seek Witch Kalis and gather the three herbs and Blood of Eva.</body></html>".to_string()),
                 retalk: false,
             },
-            (Self::Q501_ID, QuestStatus::Started, "exchange") if Self::q501_has_herbs_and_blood(ctx) => {
+            (Self::Q501_ID, QuestStatus::Started, "pledge")
+                if ctx.item_counts.get(&3837).copied().unwrap_or(0) < 3
+                    && ctx.item_counts.get(&3872).copied().unwrap_or(0) < 1
+                    && !Self::q501_ready_to_finish(ctx) =>
+            {
                 QuestOutcome::ApplyStep {
                     step: Self::step_with(
+                        ctx,
+                        QuestStatus::Started,
+                        cur_cond,
+                        vec![],
+                        vec![(3837, 1)],
+                        0,
+                    ),
+                    sound: Some("ItemSound.quest_itemget"),
+                    html: Some("<html><body>Statue of Offering:<br>Your pledge is accepted. Take this Symbol of Loyalty.</body></html>".to_string()),
+                    retalk: false,
+                }
+            }
+            (Self::Q501_ID, QuestStatus::Started, "symbols")
+                if ctx.item_counts.get(&3837).copied().unwrap_or(0) >= 3
+                    && ctx.item_counts.get(&3872).copied().unwrap_or(0) < 1
+                    && !Self::q501_ready_to_finish(ctx) =>
+            {
+                QuestOutcome::ApplyStep {
+                    step: Self::step_with(
+                        ctx,
+                        QuestStatus::Started,
+                        cur_cond,
+                        vec![(3837, 3)],
+                        vec![(3872, 1)],
+                        0,
+                    ),
+                    sound: Some("ItemSound.quest_middle"),
+                    html: Some("<html><body>Witch Kalis:<br>Here is the Antidote Recipe. Gather the three herbs and Blood of Eva.</body></html>".to_string()),
+                    retalk: false,
+                }
+            }
+            (Self::Q501_ID, QuestStatus::Started, "blood")
+                if ctx.item_counts.get(&3835).copied().unwrap_or(0) < 1
+                    && Self::q501_athrea_hits(ctx) >= Self::Q501_ATHREA_HITS_REQUIRED =>
+            {
+                QuestOutcome::ApplyStep {
+                    step: Self::step_with(
+                        ctx,
+                        QuestStatus::Started,
+                        cur_cond,
+                        vec![],
+                        vec![(3835, 1)],
+                        0,
+                    ),
+                    sound: Some("ItemSound.quest_itemget"),
+                    html: Some("<html><body>Athrea:<br>Take this Blood of Eva to Witch Kalis.</body></html>".to_string()),
+                    retalk: false,
+                }
+            }
+            (Self::Q501_ID, QuestStatus::Started, "exchange") if Self::q501_has_herbs_and_blood(ctx) => {
+                let mut takes = vec![(3832, 1), (3833, 1), (3834, 1), (3835, 1)];
+                if ctx.item_counts.get(&3872).copied().unwrap_or(0) >= 1 {
+                    takes.push((3872, 1));
+                }
+                QuestOutcome::ApplyStep {
+                    step: Self::step_with(
+                        ctx,
                         QuestStatus::Started,
                         "2",
-                        vec![(3832, 1), (3833, 1), (3834, 1), (3835, 1)],
+                        takes,
                         vec![(3889, 1), (3873, 1)],
                         0,
                     ),
@@ -960,6 +1146,7 @@ impl QuestHandler for ClanQuestHandler {
             (Self::Q501_ID, QuestStatus::Started, "complete") if Self::q501_ready_to_finish(ctx) => {
                 QuestOutcome::ApplyStep {
                     step: Self::step_with(
+                        ctx,
                         QuestStatus::Completed,
                         "0",
                         vec![(3873, 1)],
@@ -973,6 +1160,7 @@ impl QuestHandler for ClanQuestHandler {
             }
             (Self::Q503_ID, QuestStatus::Created, "accept") => QuestOutcome::ApplyStep {
                 step: Self::step_with(
+                    ctx,
                     QuestStatus::Started,
                     "1",
                     vec![],
@@ -993,6 +1181,7 @@ impl QuestHandler for ClanQuestHandler {
                 }
                 QuestOutcome::ApplyStep {
                     step: Self::step_with(
+                        ctx,
                         QuestStatus::Started,
                         "2",
                         takes,
@@ -1001,6 +1190,41 @@ impl QuestHandler for ClanQuestHandler {
                     ),
                     sound: Some("ItemSound.quest_middle"),
                     html: Some("<html><body>Martien:<br>Well done. Take the second letter onward to Balthazar.</body></html>".to_string()),
+                    retalk: false,
+                }
+            }
+            (Self::Q503_ID, QuestStatus::Started, "coin")
+                if ctx.item_counts.get(&3843).copied().unwrap_or(0) >= 1 =>
+            {
+                QuestOutcome::ApplyStep {
+                    step: Self::step_with(
+                        ctx,
+                        QuestStatus::Started,
+                        cur_cond,
+                        vec![(3843, 1)],
+                        vec![(3871, 1)],
+                        0,
+                    ),
+                    sound: Some("ItemSound.quest_itemget"),
+                    html: Some("<html><body>Head Blacksmith Kusto:<br>Accept this Black Anvil Coin in remembrance of Kurtz.</body></html>".to_string()),
+                    retalk: false,
+                }
+            }
+            (Self::Q503_ID, QuestStatus::Started, "recipe")
+                if ctx.item_counts.get(&3871).copied().unwrap_or(0) >= 1
+                    && ctx.item_counts.get(&3838).copied().unwrap_or(0) < 1 =>
+            {
+                QuestOutcome::ApplyStep {
+                    step: Self::step_with(
+                        ctx,
+                        QuestStatus::Started,
+                        cur_cond,
+                        vec![(3871, 1)],
+                        vec![(3838, 1)],
+                        0,
+                    ),
+                    sound: Some("ItemSound.quest_itemget"),
+                    html: Some("<html><body>Balthazar:<br>Take this Recipe: Titan's Powerstone.</body></html>".to_string()),
                     retalk: false,
                 }
             }
@@ -1014,6 +1238,7 @@ impl QuestHandler for ClanQuestHandler {
                 }
                 QuestOutcome::ApplyStep {
                     step: Self::step_with(
+                        ctx,
                         QuestStatus::Started,
                         "3",
                         takes,
@@ -1021,7 +1246,25 @@ impl QuestHandler for ClanQuestHandler {
                         0,
                     ),
                     sound: Some("ItemSound.quest_middle"),
-                    html: Some("<html><body>Balthazar:<br>Deliver this third letter to Sir Kristof Rodemai.</body></html>".to_string()),
+                    html: Some("<html><body>Balthazar:<br>Deliver this third letter to Sir Eric Rodemai.</body></html>".to_string()),
+                    retalk: false,
+                }
+            }
+            (Self::Q503_ID, QuestStatus::Started, "coffer")
+                if ctx.item_counts.get(&3847).copied().unwrap_or(0) >= 6
+                    && ctx.item_counts.get(&3869).copied().unwrap_or(0) < 1 =>
+            {
+                QuestOutcome::ApplyStep {
+                    step: Self::step_with(
+                        ctx,
+                        QuestStatus::Started,
+                        "4",
+                        vec![(3847, 6)],
+                        vec![(3869, 1)],
+                        0,
+                    ),
+                    sound: Some("ItemSound.quest_middle"),
+                    html: Some("<html><body>Imperial Coffer:<br>You recover the Scepter of Judgment.</body></html>".to_string()),
                     retalk: false,
                 }
             }
@@ -1030,6 +1273,7 @@ impl QuestHandler for ClanQuestHandler {
             {
                 QuestOutcome::ApplyStep {
                     step: Self::step_with(
+                        ctx,
                         QuestStatus::Started,
                         "4",
                         vec![(3868, 1)],
@@ -1037,7 +1281,7 @@ impl QuestHandler for ClanQuestHandler {
                         0,
                     ),
                     sound: Some("ItemSound.quest_middle"),
-                    html: Some("<html><body>Sir Kristof Rodemai:<br>Bring this Scepter of Judgment back to Sir Gustav Athebaldt.</body></html>".to_string()),
+                    html: Some("<html><body>Sir Eric Rodemai:<br>Bring this Scepter of Judgment back to Sir Gustav Athebaldt.</body></html>".to_string()),
                     retalk: false,
                 }
             }
@@ -1046,6 +1290,7 @@ impl QuestHandler for ClanQuestHandler {
             {
                 QuestOutcome::ApplyStep {
                     step: Self::step_with(
+                        ctx,
                         QuestStatus::Completed,
                         "0",
                         vec![(3869, 1)],
@@ -1054,6 +1299,28 @@ impl QuestHandler for ClanQuestHandler {
                     ),
                     sound: Some("ItemSound.quest_finish"),
                     html: Some("<html><body>Sir Gustav Athebaldt:<br>Your clan is worthy of ambition. Accept this Seal of Aspiration!</body></html>".to_string()),
+                    retalk: false,
+                }
+            }
+            (Self::Q503_ID, QuestStatus::Started, ev) => {
+                let Some(corpse) = AMBITION_CORPSES.iter().find(|c| c.key == ev) else {
+                    return QuestOutcome::None;
+                };
+                if Self::q503_corpse_done(ctx, corpse.key) {
+                    return QuestOutcome::None;
+                }
+                let gives: Vec<(i32, i64)> = corpse
+                    .give
+                    .iter()
+                    .map(|&(id, amt)| (id as i32, i64::from(amt)))
+                    .collect();
+                let mut step = Self::step_with(ctx, QuestStatus::Started, cur_cond, vec![], gives, 0);
+                step.variables
+                    .insert(Self::q503_corpse_done_key(corpse.key), "1".to_string());
+                QuestOutcome::ApplyStep {
+                    step,
+                    sound: Some("ItemSound.quest_itemget"),
+                    html: Some("<html><body>Fallen Hunter:<br>You recovered what remained on the body.</body></html>".to_string()),
                     retalk: false,
                 }
             }
@@ -1070,8 +1337,28 @@ impl QuestHandler for ClanQuestHandler {
         if ctx.status != QuestStatus::Started {
             return QuestOutcome::None;
         }
+        let cur_cond = ctx.variables.get("cond").map(String::as_str).unwrap_or("1");
         match self.quest_id {
             Self::Q501_ID => {
+                if alliance_is_chest(f64::from(npc_id)) {
+                    if ctx.item_counts.get(&3835).copied().unwrap_or(0) >= 1 {
+                        return QuestOutcome::None;
+                    }
+                    let hits = Self::q501_athrea_hits(ctx);
+                    if hits >= Self::Q501_ATHREA_HITS_REQUIRED {
+                        return QuestOutcome::None;
+                    }
+                    let mut step =
+                        Self::step_with(ctx, QuestStatus::Started, cur_cond, vec![], vec![], 0);
+                    step.variables
+                        .insert("athrea_hits".to_string(), (hits + 1).to_string());
+                    return QuestOutcome::ApplyStep {
+                        step,
+                        sound: Some("ItemSound.quest_itemget"),
+                        html: None,
+                        retalk: false,
+                    };
+                }
                 let Some(herb) = ALLIANCE_HERBS.iter().find(|h| h.npc_id as i32 == npc_id) else {
                     return QuestOutcome::None;
                 };
@@ -1081,8 +1368,9 @@ impl QuestHandler for ClanQuestHandler {
                 if rng() < ALLIANCE_DROP_CHANCE {
                     QuestOutcome::ApplyStep {
                         step: Self::step_with(
+                            ctx,
                             QuestStatus::Started,
-                            ctx.variables.get("cond").map(String::as_str).unwrap_or("1"),
+                            cur_cond,
                             vec![],
                             vec![(herb.item_id as i32, 1)],
                             0,
@@ -1096,23 +1384,37 @@ impl QuestHandler for ClanQuestHandler {
                 }
             }
             Self::Q503_ID => {
-                let drop = match npc_id {
-                    137 => Some((3841, 10)),
-                    243 => Some((3842, 10)),
-                    654 | 656 | 668 => Some((3846, 10)),
-                    _ => None,
-                };
-                let Some((item_id, cap)) = drop else {
-                    return QuestOutcome::None;
+                let (item_id, cap, chance) = match npc_id {
+                    137 => (3841, 10, 0.5),
+                    243 | 282 => (3842, 10, 0.5),
+                    285 => {
+                        if ctx.item_counts.get(&3839).copied().unwrap_or(0) < 10 {
+                            (3839, 10, 0.5)
+                        } else {
+                            (3841, 10, 0.5)
+                        }
+                    }
+                    5178 => (3840, 10, 1.0),
+                    654 | 656 => {
+                        if ctx.item_counts.get(&3846).copied().unwrap_or(0) < 10 {
+                            (3846, 10, 0.5)
+                        } else {
+                            (3844, 10, 0.5)
+                        }
+                    }
+                    668 => (3846, 10, 0.5),
+                    5179 | 5180 | 5181 => (3847, 6, 0.5),
+                    _ => return QuestOutcome::None,
                 };
                 if ctx.item_counts.get(&item_id).copied().unwrap_or(0) >= cap {
                     return QuestOutcome::None;
                 }
-                if rng() < 0.5 {
+                if rng() < chance {
                     QuestOutcome::ApplyStep {
                         step: Self::step_with(
+                            ctx,
                             QuestStatus::Started,
-                            ctx.variables.get("cond").map(String::as_str).unwrap_or("1"),
+                            cur_cond,
                             vec![],
                             vec![(item_id, 1)],
                             0,
@@ -4780,6 +5082,262 @@ mod tests {
             assert_eq!(ch.sp, expected_503.sp_after, "Q503 must award scaled SP via floor rounding");
             assert!(ch.items.iter().any(|i| i.self_id == 3870), "Seal of Aspiration granted");
         }
+    }
+
+    #[test]
+    fn clan_quests_q501_and_q503_intermediate_drops_and_exchanges() {
+        let (_dir, runtime, conn_id, char_id, _) = setup_quest_runtime(60);
+        let mut st = runtime.state.lock().unwrap();
+        let clan_id = {
+            let mut store = runtime.store.lock().unwrap();
+            let clan = store.create_clan("InterQuest", char_id).unwrap();
+            store.set_clan_level(clan.id, 4).unwrap();
+            clan.id
+        };
+        st.sessions.get_mut(&conn_id).unwrap().actor.as_mut().unwrap().clan_id = clan_id;
+
+        let talk_as = |st: &mut WorldState, self_id: u32, name: &str| {
+            st.sessions.get_mut(&conn_id).unwrap().active_npc_talk =
+                Some(super::npc_dialog::ActiveNpcTalk {
+                    self_id,
+                    object_id: 6000 + self_id,
+                    name: name.to_string(),
+                    title: String::new(),
+                });
+        };
+        let item_count = |store: &Arc<Mutex<WorldStore>>, item_id: u32| -> i64 {
+            let s = store.lock().unwrap();
+            s.character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|i| i.self_id == item_id)
+                .map(|i| i.amount)
+                .sum()
+        };
+
+        // Q501: accept -> pledge 3x 3837 at Statue (7757) -> exchange for 3872 at Kalis (7759)
+        // -> kill 4 Athrea boxes (5173..=5176) -> receive 3835 from Athrea (7758)
+        // -> grant 3 herbs (via kill handler) -> exchange for 3889 + 3873 at Kalis (7759).
+        let mut out = Vec::new();
+        talk_as(&mut st, 7756, "Sir Kristof Rodemai");
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "501", "accept"], &mut out);
+        assert_eq!(quest_record(&st.sessions[&conn_id].quest_states, 501).unwrap().state, "started");
+
+        talk_as(&mut st, 7757, "Statue Of Offering");
+        for expected in 1..=4i64 {
+            out.clear();
+            handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "501", "pledge"], &mut out);
+            assert_eq!(
+                item_count(&runtime.store, 3837),
+                expected.min(3),
+                "Symbol of Loyalty (3837) must cap at 3"
+            );
+        }
+
+        talk_as(&mut st, 7759, "Kalis");
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "501", "symbols"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3837), 0, "3x 3837 consumed by Kalis");
+        assert_eq!(item_count(&runtime.store, 3872), 1, "Antidote Recipe (3872) granted");
+
+        // Negative control: Athrea refuses Blood of Eva (3835) before 4 box kills.
+        talk_as(&mut st, 7758, "Athrea");
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "501", "blood"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3835), 0);
+
+        let q501 = ClanQuestHandler {
+            quest_id: ClanQuestHandler::Q501_ID,
+        };
+        let names = WorldNameLookup {
+            world_data: &runtime.world_data,
+        };
+        let mut always_zero = || 0.0_f64;
+        let mut ctx501 = ActorContext {
+            level: 60,
+            class_id: 0,
+            race: 0,
+            status: QuestStatus::Started,
+            variables: BTreeMap::from([("cond".to_string(), "1".to_string())]),
+            item_counts: std::collections::HashMap::new(),
+            unequipped_item_counts: std::collections::HashMap::new(),
+            newbie_flag: 0,
+            newbie_shots_received: 0,
+            newbie_policy: NewbiePolicy::Strict,
+            quest_adena_rate: 1.0,
+        };
+        for chest_npc in [5173, 5174, 5175, 5176] {
+            let QuestOutcome::ApplyStep { step, .. } = q501.on_kill(&ctx501, chest_npc, &mut always_zero) else {
+                panic!("expected athrea_hits increment for chest {chest_npc}");
+            };
+            ctx501.variables = step.variables;
+        }
+        assert_eq!(ctx501.variables.get("athrea_hits").map(String::as_str), Some("4"));
+        let QuestOutcome::ApplyStep { step: blood_step, .. } =
+            q501.on_event(&ctx501, "blood", &names, &mut always_zero)
+        else {
+            panic!("expected Blood of Eva grant after 4 Athrea chest hits");
+        };
+        assert_eq!(blood_step.gives, vec![(3835, 1)]);
+
+        // Sync athrea_hits via the real production step commit helper (keeps _rev in sync).
+        let prev_row = quest_record(&st.sessions[&conn_id].quest_states, 501)
+            .unwrap()
+            .clone();
+        let athrea_step = QuestStepSpec {
+            takes: Vec::new(),
+            gives: Vec::new(),
+            exp: 0,
+            sp: 0,
+            status: QuestStatus::Started,
+            variables: BTreeMap::from([
+                ("cond".to_string(), "1".to_string()),
+                ("athrea_hits".to_string(), "4".to_string()),
+            ]),
+            beginner_received: None,
+        };
+        assert!(apply_step_and_notify(
+            &runtime.world_data,
+            &runtime.store,
+            &mut st,
+            conn_id,
+            char_id,
+            501,
+            Some(&prev_row),
+            &athrea_step,
+            None,
+            &mut out,
+        ));
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "501", "blood"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3835), 1, "Blood of Eva (3835) granted by Athrea");
+        for &(id, name) in &[
+            (3832u32, "Herb of Harit"),
+            (3833, "Herb of Vanor"),
+            (3834, "Herb of Oel Mahum"),
+        ] {
+            runtime
+                .store
+                .lock()
+                .unwrap()
+                .add_item(
+                    char_id,
+                    AddItemSpec {
+                        self_id: id,
+                        name: name.to_string(),
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: false,
+                    },
+                )
+                .unwrap();
+        }
+        talk_as(&mut st, 7759, "Kalis");
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "501", "exchange"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3835), 0, "Blood of Eva consumed");
+        assert_eq!(item_count(&runtime.store, 3872), 0, "Antidote Recipe consumed");
+        assert_eq!(item_count(&runtime.store, 3889), 1, "Potion of Recovery (3889) granted");
+        assert_eq!(item_count(&runtime.store, 3873), 1, "Voucher of Faith (3873) granted");
+
+        // Q503: accept -> corpses Fritz (7761), Lutz (7762), Kurtz (7763) yield 3839, 3840, 3843
+        // -> Kusto (7512) trades 3843 -> 3871 -> Balthazar (7764) trades 3871 -> 3838 (recipe)
+        // -> mob drops cover 282 (3842), 285 (3839), 5178 (3840), 654 (3846/3844), 5179 (3847)
+        // -> Coffer (7765) trades 6x 3847 -> 3869.
+        talk_as(&mut st, 7760, "Sir Gustav Athebaldt");
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "accept"], &mut out);
+        assert_eq!(quest_record(&st.sessions[&conn_id].quest_states, 503).unwrap().state, "started");
+
+        for (npc_id, name, ev) in [
+            (7761u32, "Corpse Of Fritz", "fritz"),
+            (7762, "Corpse Of Lutz", "lutz"),
+            (7763, "Corpse Of Kurtz", "kurtz"),
+        ] {
+            talk_as(&mut st, npc_id, name);
+            out.clear();
+            handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", ev], &mut out);
+        }
+        assert_eq!(item_count(&runtime.store, 3840), 6, "Blitz Wyrm Eggs from Fritz+Lutz");
+        assert_eq!(item_count(&runtime.store, 3839), 10, "Mist Drake Eggs from Lutz+Kurtz");
+        assert_eq!(item_count(&runtime.store, 3843), 1, "Brooch of the Magpie from Kurtz");
+
+        // Negative control: re-searching Fritz corpse must not duplicate eggs.
+        talk_as(&mut st, 7761, "Corpse Of Fritz");
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "fritz"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3840), 6, "corpse loot is one-time");
+
+        talk_as(&mut st, 7512, "Kusto");
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "coin"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3843), 0, "Brooch consumed by Kusto");
+        assert_eq!(item_count(&runtime.store, 3871), 1, "Black Anvil Coin granted by Kusto");
+
+        talk_as(&mut st, 7764, "Balthazar");
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "recipe"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3871), 0, "Black Anvil Coin consumed by Balthazar");
+        assert_eq!(item_count(&runtime.store, 3838), 1, "Recipe: Titan's Powerstone (3838) granted");
+
+        // Verify Q503 mob drop table for 282, 285, 5178, 654 (fallback to 3844), and 5179.
+        let q503 = ClanQuestHandler {
+            quest_id: ClanQuestHandler::Q503_ID,
+        };
+        let base_ctx = ActorContext {
+            level: 60,
+            class_id: 0,
+            race: 0,
+            status: QuestStatus::Started,
+            variables: BTreeMap::from([("cond".to_string(), "1".to_string())]),
+            item_counts: std::collections::HashMap::new(),
+            unequipped_item_counts: std::collections::HashMap::new(),
+            newbie_flag: 0,
+            newbie_shots_received: 0,
+            newbie_policy: NewbiePolicy::Strict,
+            quest_adena_rate: 1.0,
+        };
+        for (mob, want_item) in [(282, 3842), (285, 3839), (5178, 3840), (654, 3846), (5179, 3847)] {
+            let QuestOutcome::ApplyStep { step, .. } = q503.on_kill(&base_ctx, mob, &mut always_zero) else {
+                panic!("expected drop from mob {mob}");
+            };
+            assert_eq!(step.gives, vec![(want_item, 1)], "mob {mob} must drop {want_item}");
+        }
+        let mut ctx_neb = base_ctx.clone();
+        ctx_neb.item_counts.insert(3846, 10);
+        let QuestOutcome::ApplyStep { step: neb_step, .. } = q503.on_kill(&ctx_neb, 654, &mut always_zero) else {
+            panic!("expected Nebulite Crystal (3844) once 3846 is capped");
+        };
+        assert_eq!(neb_step.gives, vec![(3844, 1)]);
+
+        // Imperial Coffer (7765) trades 6x 3847 -> 3869.
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 3847,
+                    name: "Imperial Key".to_string(),
+                    amount: 6,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        talk_as(&mut st, 7765, "Imperial Coffer");
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "coffer"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3847), 0, "6x Imperial Key consumed");
+        assert_eq!(item_count(&runtime.store, 3869), 1, "Scepter of Judgment granted by Coffer");
+        assert!(
+            l2_clan_core::clan_rules_ext::Q503_REWARD_ITEMS.contains(&3838),
+            "non-consumed recipe 3838 must be exported in Q503_REWARD_ITEMS"
+        );
     }
 
     #[test]

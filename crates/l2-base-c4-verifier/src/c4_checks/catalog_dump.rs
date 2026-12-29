@@ -9942,7 +9942,7 @@ const BOAT_DEFS: &[BoatDef] = &[
         assert!(by_id[&347].reward_items.contains(&57) && by_id[&347].reward_items.contains(&4393));
         assert!(by_id[&365].reward_items.contains(&57));
         assert_eq!(by_id[&501].reward_items, vec![3874, 3889]);
-        assert_eq!(by_id[&503].reward_items, vec![3870]);
+        assert_eq!(by_id[&503].reward_items, vec![3838, 3870]);
         for qid in [25, 211, 216, 221] {
             assert_eq!(by_id[&qid].awards_exp_sp, Some(true), "expected awards_exp_sp=true for Q{qid}");
         }
