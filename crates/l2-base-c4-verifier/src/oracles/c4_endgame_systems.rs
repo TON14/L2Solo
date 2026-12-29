@@ -2660,7 +2660,8 @@ fn check_new_3_4_clan_hall_billing_and_regen(
             ));
         }
 
-        // Phase 3: weekly billing deduction WITH sufficient reserve (2,500,000 - 626,000 = 1,874,000 >= 1,126,000).
+        // Phase 3: weekly billing deduction WITH sufficient reserve (spendable >= due + 2 * weekly_rent:
+        // step 3 checks 2,000,000 >= 1,500,000 after 500,000 rent; step 4 checks spendable >= func.lease + 1,000,000).
         // Weekly rent (500,000) + canonical per-function C4 lease cycle renewals (hp=200/3d, mp=30/2d, exp=40/3d, support=5/1d).
         let (hp_fee, _) = clan_hall_function_billing_spec("hp", 200)
             .ok_or_else(|| fail_msg("missing billing spec for hp=200"))?;
@@ -2721,7 +2722,8 @@ fn check_new_3_4_clan_hall_billing_and_regen(
         }
         ch_a.logout_graceful(Duration::from_secs(2));
 
-        // Phase 4: insufficient reserve deactivation (1,200,000 pays 560,584 -> 639,416 < 1,560,584 reserve!).
+        // Phase 4: insufficient reserve deactivation (1,200,000 pays 500,000 rent -> 700,000 < 1,500,000 reserve;
+        // step 3 disables/clears all functions and step 4 bills 0).
         let pre_p4 = trash_adena_to_target(&mut ch_b, &db_path, "ChBillLeadB", 1_200_000, timeout)?;
         ch_b.logout_graceful(Duration::from_secs(2));
         harness
@@ -2740,7 +2742,7 @@ fn check_new_3_4_clan_hall_billing_and_regen(
         }
         let p4_row = p4_row.ok_or_else(|| fail_msg("Phase 4 reserve-deactivation billing did not advance rentDueAt"))?;
         let post_p4 = read_char_adena_ro(&db_path, "ChBillLeadB").map_err(fail_msg)?;
-        if post_p4 != pre_p4 - expected_weekly
+        if post_p4 != pre_p4 - 500_000
             || p4_row.owner_clan_id != clan_b
             || p4_row.hp_level != 0
             || p4_row.mp_level != 0
@@ -2749,7 +2751,7 @@ fn check_new_3_4_clan_hall_billing_and_regen(
         {
             return Err(fail_ev(
                 "insufficient-reserve billing did not deactivate all CH functions while retaining ownership",
-                format!("pre={pre_p4} post={post_p4} row={p4_row:?}"),
+                format!("pre={pre_p4} post={post_p4} expected_rent=500000 row={p4_row:?}"),
             ));
         }
 
@@ -4149,7 +4151,7 @@ fn check_new_3_7_manor_5pct_seller_fee(
     let _slot = config.acquire_server_slot();
     let real_now = now_epoch_ms();
     let day_base = real_now.div_euclid(DAY_MS) * DAY_MS;
-    // Phase 1: virtual day D 20:08:00 UTC (config window OPEN, strictly past [20:00,20:06) lockout).
+    // Phase 1: virtual day D 20:08:00 UTC (config window OPEN, strictly past [19:55,20:05) lockout).
     let open_target_ms = day_base + 20 * 3_600_000 + 8 * 60_000;
     let ini_p1 = make_siege_ini(open_target_ms - real_now, open_target_ms + 75_000, 1_500_000, 0.002, 2_000);
     let opts = HarnessOptions {
@@ -4282,10 +4284,10 @@ fn check_new_3_7_manor_5pct_seller_fee(
         user.logout_graceful(Duration::from_secs(2));
         lord.logout_graceful(Duration::from_secs(2));
 
-        // Phase 2: jump directly past D+1 20:06:00 UTC rollover (20:06:10 stays inside OPEN window,
+        // Phase 2: jump directly past D+1 20:05:00 UTC rollover (20:05:10 stays inside OPEN window,
         // so reserved_budget == 0 and crop sales debit castle_sieges.treasury directly).
         let r1_now = now_epoch_ms();
-        let r1_target_ms = day_base + DAY_MS + 20 * 3_600_000 + 6 * 60_000 + 10_000;
+        let r1_target_ms = day_base + DAY_MS + 20 * 3_600_000 + 5 * 60_000 + 10_000;
         let ini_p2 = make_siege_ini(r1_target_ms - r1_now, r1_target_ms + 3_600_000, 1_500_000, 1.0, 0);
         harness.rewrite_ini_and_restart(&ini_p2, Duration::from_secs(45)).map_err(fail_msg)?;
         let r1_deadline = Instant::now() + Duration::from_secs(15);
@@ -4301,7 +4303,7 @@ fn check_new_3_7_manor_5pct_seller_fee(
             std::thread::sleep(Duration::from_millis(250));
         }
         if !rolled {
-            return Err(fail_msg("manor rollover did not promote period=1 -> period=0 at D+1 20:06:10"));
+            return Err(fail_msg("manor rollover did not promote period=1 -> period=0 at D+1 20:05:10"));
         }
 
         // Verify live lord 0xfe:0x1f/0x20 now expose today_* values from period=0.
@@ -5728,7 +5730,7 @@ fn check_new_3_12_manor_lockout_and_reserve(
     let _slot = config.acquire_server_slot();
     let real_now = now_epoch_ms();
     let day_base = real_now.div_euclid(DAY_MS) * DAY_MS;
-    // Phase 1: virtual day D 20:00:15 UTC (INSIDE [20:00, 20:06) evening lockout with 5m45s margin).
+    // Phase 1: virtual day D 20:00:15 UTC (INSIDE [19:55, 20:05) evening lockout with 4m45s margin).
     let lck_evening_ms = day_base + 20 * 3_600_000 + 15_000;
     let ini_p1 = make_siege_ini(lck_evening_ms - real_now, lck_evening_ms + 75_000, 1_500_000, 0.002, 2_000);
     let opts = HarnessOptions {
@@ -5773,31 +5775,31 @@ fn check_new_3_12_manor_lockout_and_reserve(
         let lck_sell = send_manor_bypass_drained(&mut lord, &format!("manor sell_crop {CROP_DARK_CODA} 1"), t).map_err(fail_msg)?;
         expect_manor_public_non_leak(&mut lord, "manor crop_info", 0x20, "Gludio Crops", t).map_err(fail_msg)?;
         if !cfg_lck.contains("LOCKOUT")
-            || !lck_ss.contains("6-minute maintenance lockout window.")
-            || !lck_sc.contains("6-minute maintenance lockout window.")
-            || !lck_ap.contains("6-minute maintenance lockout window.")
+            || !lck_ss.contains("10-minute maintenance lockout window.")
+            || !lck_sc.contains("10-minute maintenance lockout window.")
+            || !lck_ap.contains("10-minute maintenance lockout window.")
             || !bad_seed.contains("This castle does not offer that seed.")
-            || !lck_bs.contains("6-minute maintenance lockout window.")
+            || !lck_bs.contains("10-minute maintenance lockout window.")
             || !bad_src.contains("Unknown source castle territory.")
-            || !lck_sell.contains("6-minute maintenance lockout window.")
+            || !lck_sell.contains("10-minute maintenance lockout window.")
             || read_manor_prod_ro(&db_path, 1, SEED_DARK_CODA, 1).map_err(fail_msg)?.is_some()
             || read_manor_procure_ro(&db_path, 1, CROP_DARK_CODA, 1).map_err(fail_msg)?.is_some()
             || read_manor_state_ro(&db_path, 1).map_err(fail_msg)?.is_some_and(|s| s.2)
         {
             return Err(fail_ev(
-                "evening 20:00..20:06 lockout or pre-lockout static guard failed",
+                "evening 19:55..20:05 lockout or pre-lockout static guard failed",
                 format!("cfg={cfg_lck} ss={lck_ss} sc={lck_sc} ap={lck_ap} bad_seed={bad_seed} bs={lck_bs} bad_src={bad_src} sell={lck_sell}"),
             ));
         }
         lord.logout_graceful(Duration::from_secs(2));
 
-        // Phase 2: day D 20:08:00 UTC (OPEN, outside lockout). Wait for empty D 20:06 turnover first.
+        // Phase 2: day D 20:08:00 UTC (OPEN, outside lockout). Wait for empty D 20:05 turnover first.
         let p2_now = now_epoch_ms();
         let p2_target_ms = day_base + 20 * 3_600_000 + 8 * 60_000;
         let ini_p2 = make_siege_ini(p2_target_ms - p2_now, p2_target_ms + 3_600_000, 1_500_000, 1.0, 0);
         harness.rewrite_ini_and_restart(&ini_p2, Duration::from_secs(45)).map_err(fail_msg)?;
         let mut r0_done = false;
-        let r0_next = day_base + DAY_MS + 20 * 3_600_000 + 6 * 60_000;
+        let r0_next = day_base + DAY_MS + 20 * 3_600_000 + 5 * 60_000;
         let r0_deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < r0_deadline {
             if read_manor_state_ro(&db_path, 1).map_err(fail_msg)?.is_some_and(|s| s.0 >= r0_next) {
@@ -5807,7 +5809,7 @@ fn check_new_3_12_manor_lockout_and_reserve(
             std::thread::sleep(Duration::from_millis(250));
         }
         if !r0_done {
-            return Err(fail_msg("manor initial empty turnover (day D 20:06 UTC) did not advance nextTurnoverMs"));
+            return Err(fail_msg("manor initial empty turnover (day D 20:05 UTC) did not advance nextTurnoverMs"));
         }
         let (mut lord2, _) = login_or_create_char(harness.game_port(), lord_acc, lord_name, 0, t)
             .map_err(fail_msg)?;
@@ -5884,9 +5886,9 @@ fn check_new_3_12_manor_lockout_and_reserve(
         }
         lord2.logout_graceful(Duration::from_secs(2));
 
-        // Phase 3: day D+1 20:06:10 UTC (Rollover #1 promotes period=1 -> period=0 on boot tick 1).
+        // Phase 3: day D+1 20:05:10 UTC (Rollover #1 promotes period=1 -> period=0 on boot tick 1).
         let r1_now = now_epoch_ms();
-        let r1_target_ms = day_base + DAY_MS + 20 * 3_600_000 + 6 * 60_000 + 10_000;
+        let r1_target_ms = day_base + DAY_MS + 20 * 3_600_000 + 5 * 60_000 + 10_000;
         let ini_p3 = make_siege_ini(r1_target_ms - r1_now, r1_target_ms + 3_600_000, 1_500_000, 1.0, 0);
         harness.rewrite_ini_and_restart(&ini_p3, Duration::from_secs(45)).map_err(fail_msg)?;
         let r1_deadline = Instant::now() + Duration::from_secs(15);
@@ -5905,7 +5907,7 @@ fn check_new_3_12_manor_lockout_and_reserve(
             return Err(fail_msg("manor rollover #1 did not promote period=1 -> period=0"));
         }
 
-        // Phase 4: day D+2 06:00:30 UTC (morning [06:00, 06:06) lockout AND 06:00+ reserve 10*300 = 3000).
+        // Phase 4: day D+2 06:00:30 UTC (morning [05:55, 06:05) lockout AND 06:00+ reserve 10*300 = 3000).
         let m_now = now_epoch_ms();
         let m_target_ms = day_base + 2 * DAY_MS + 6 * 3_600_000 + 30_000;
         let ini_p4 = make_siege_ini(m_target_ms - m_now, m_target_ms + 3_600_000, 1_500_000, 1.0, 0);
@@ -5931,10 +5933,10 @@ fn check_new_3_12_manor_lockout_and_reserve(
         let m_sc = send_manor_bypass_drained(&mut m_user, &format!("manor sell_crop {CROP_DARK_CODA} 1"), t).map_err(fail_msg)?;
         expect_manor_public_non_leak(&mut m_user, "manor crop_info", 0x20, "Gludio Crops", t).map_err(fail_msg)?;
         m_user.logout_graceful(Duration::from_secs(2));
-        if !m_bs.contains("6-minute maintenance lockout window.")
-            || !m_sc.contains("6-minute maintenance lockout window.")
+        if !m_bs.contains("10-minute maintenance lockout window.")
+            || !m_sc.contains("10-minute maintenance lockout window.")
         {
-            return Err(fail_ev("morning 06:00..06:06 lockout did not block trade", format!("bs={m_bs} sc={m_sc}")));
+            return Err(fail_ev("morning 05:55..06:05 lockout did not block trade", format!("bs={m_bs} sc={m_sc}")));
         }
 
         // Phase 5: day D+2 08:00:00 UTC (outside lockout, reserved == 3000).
@@ -6029,16 +6031,16 @@ fn check_new_3_12_manor_lockout_and_reserve(
         }
         farm.logout_graceful(Duration::from_secs(2));
 
-        // Phase 6: day D+2 20:06:10 UTC (Rollover #2 settles refund 3000-900=2100 and floor(3*90/100)=2 mature crops).
+        // Phase 6: day D+2 20:05:10 UTC (Rollover #2 settles refund 3000-900=2100 and floor(3*90/100)=2 mature crops).
         let r2_now = now_epoch_ms();
-        let r2_target_ms = day_base + 2 * DAY_MS + 20 * 3_600_000 + 6 * 60_000 + 10_000;
+        let r2_target_ms = day_base + 2 * DAY_MS + 20 * 3_600_000 + 5 * 60_000 + 10_000;
         let ini_p6 = make_siege_ini(r2_target_ms - r2_now, r2_target_ms + 3_600_000, 1_500_000, 1.0, 0);
         harness.rewrite_ini_and_restart(&ini_p6, Duration::from_secs(45)).map_err(fail_msg)?;
         let r2_deadline = Instant::now() + Duration::from_secs(15);
         let mut rolled2 = false;
         while Instant::now() < r2_deadline {
             if let Some((_, last_ms, _, res_b, spent_b)) = read_manor_state_ro(&db_path, 1).map_err(fail_msg)?
-                && last_ms >= day_base + 2 * DAY_MS + 20 * 3_600_000 + 6 * 60_000
+                && last_ms >= day_base + 2 * DAY_MS + 20 * 3_600_000 + 5 * 60_000
                 && res_b == 0
                 && spent_b == 0
             {
@@ -6048,7 +6050,7 @@ fn check_new_3_12_manor_lockout_and_reserve(
             std::thread::sleep(Duration::from_millis(250));
         }
         if !rolled2 {
-            return Err(fail_msg("manor rollover #2 did not settle at D+2 20:06:10"));
+            return Err(fail_msg("manor rollover #2 did not settle at D+2 20:05:10"));
         }
         let tr_final = read_castle_treasury_ro(&db_path, 1).map_err(fail_msg)?;
         let mature_wh = read_clan_wh_item_qty_ro(&db_path, clan_id, MATURE_DARK_CODA).map_err(fail_msg)?;
@@ -11561,7 +11563,7 @@ pub(super) fn check_d7_manor_full_loop(config: &OracleConfig) -> Result<String, 
     let _slot = config.acquire_server_slot();
     let real_now = now_epoch_ms();
     let day_base = real_now.div_euclid(DAY_MS) * DAY_MS;
-    // Phase 1: virtual day D 12:00:00 UTC (config window CLOSED, outside [06:00,06:06)/[20:00,20:06) lockouts,
+    // Phase 1: virtual day D 12:00:00 UTC (config window CLOSED, outside [05:55,06:05)/[19:55,20:05) lockouts,
     // with an 8h margin before 20:00 UTC so slow runs never drift into the open window).
     let closed_target_ms = day_base + 12 * 3_600_000;
     if is_manor_config_window_open(closed_target_ms) {

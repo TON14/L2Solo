@@ -8966,9 +8966,12 @@ fn assert_party_invite_error(
             p.opcode == Some(0x64)
                 && decode_system_message(&p.body).is_ok_and(|m| {
                     m.message_id == expected_sysmsg
-                        && expected_name.is_none_or(|name| {
-                            matches!(m.params.first(), Some(SysMsgParam::Text(t)) if t == name)
-                        })
+                        && match expected_name {
+                            Some(name) => {
+                                matches!(m.params.first(), Some(SysMsgParam::Text(t)) if t == name)
+                            }
+                            None => m.params.is_empty(),
+                        }
                 })
         })
         .is_ok();
