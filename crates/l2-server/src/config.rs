@@ -444,7 +444,7 @@ impl Default for SiegesConfig {
             registration_lead_minutes: 1440.0,
             duration_minutes: 120.0,
             castle_first_start_at: BTreeMap::new(),
-            door_hp_scale: 1.0,
+            door_hp_scale: l2_siege_core::rules::DEFAULT_SIEGE_DOOR_HP_SCALE,
             seal_cast_ms: 0,
         }
     }

@@ -105,7 +105,7 @@ pub fn monday_start_utc(now_ms: i64, change_hour: u8) -> i64 {
 /// Next competition/validation end timestamp from `start_ms`.
 pub fn next_week_ms(start_ms: i64, phase_minutes: u32, change_hour: u8) -> i64 {
     if phase_minutes > 0 {
-        return start_ms + i64::from(phase_minutes) * MINUTE_MS;
+        return start_ms + week_ms(phase_minutes);
     }
     let day = utc_day(start_ms);
     let dow = day_of_week(start_ms);
@@ -1027,45 +1027,6 @@ pub fn check_diamond_exchange(
     }
 }
 
-/// Verifies conservation across a non-empty batch of diamond-to-scroll exchanges.
-/// Returns `None` when `cases` is empty.
-pub fn check_diamond_conservation(cases: &[(i64, i64, i64, i64, i64)]) -> Option<(bool, bool, Option<i64>)> {
-    if cases.is_empty() {
-        return None;
-    }
-    let mut all_conserved = true;
-    let mut no_negative = true;
-    let mut common_reward: Option<i64> = None;
-    let mut uniform_reward = true;
-    for &(cost, before_d, after_d, before_s, after_s) in cases {
-        if after_d < 0 {
-            no_negative = false;
-        }
-        let Some(delta_d) = before_d.checked_sub(after_d) else {
-            all_conserved = false;
-            continue;
-        };
-        let Some(delta_s) = after_s.checked_sub(before_s) else {
-            all_conserved = false;
-            uniform_reward = false;
-            continue;
-        };
-        if cost <= 0 || delta_d != cost || delta_s != 1 {
-            all_conserved = false;
-        }
-        match common_reward {
-            None => common_reward = Some(delta_s),
-            Some(prev) if prev != delta_s => uniform_reward = false,
-            Some(_) => {}
-        }
-    }
-    Some((
-        all_conserved,
-        no_negative,
-        if uniform_reward { common_reward } else { None },
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1089,11 +1050,6 @@ mod tests {
         assert!(!check_diamond_exchange(true, true, false, 4, 5, true, true, true, 0, 0, 1000).ok);
         assert!(!check_diamond_exchange(true, true, false, 5, 5, true, true, true, i64::MAX, 1, i64::MAX).ok);
         assert!(!check_diamond_exchange(true, true, false, 5, 5, true, true, true, 10, -1, 1000).ok);
-        assert_eq!(check_diamond_conservation(&[]), None);
-        assert_eq!(
-            check_diamond_conservation(&[(5, 8, 3, 0, 1), (5, 8, 3, 0, 2)]),
-            Some((false, true, None))
-        );
         assert!(!check_record_buy(100, -1, true).ok);
         let conv = evaluate_stone_exchange(
             SSQ_VALIDATE,

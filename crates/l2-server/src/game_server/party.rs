@@ -39,7 +39,8 @@ use l2_party_core::command_channel::{
 use l2_party_core::{
     evaluate_party_decline, party_dismiss_packet_order,
     party_invite_error_sysmsg, should_send_party_position_update, DismissOutcome, LeaveOutcome,
-    PartyInviteRejectReason, PartyRoster, PARTY_DISMISS_OPCODE, PARTY_POSITION_UPDATE_DISTANCE,
+    OustOutcome, PartyInviteRejectReason, PartyRoster, PARTY_DISMISS_OPCODE,
+    PARTY_POSITION_UPDATE_DISTANCE,
     PARTY_REWARD_RADIUS, SYSMSG_BECAME_PARTY_LEADER, SYSMSG_EXPELLED_FROM_PARTY,
     SYSMSG_INVITED_WRONG_TARGET, SYSMSG_JOINED_PARTY, SYSMSG_LEFT_PARTY,
     SYSMSG_WAITING_FOR_ANOTHER_REPLY,
@@ -886,6 +887,123 @@ fn disband_party_members(
     }
 }
 
+fn finalize_member_removed(
+    state: &mut WorldState,
+    group_id: u64,
+    removed: i64,
+    removed_name: &str,
+    remaining: &[i64],
+    reason: PartyRemovalReason,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let removal_msg_id = match reason {
+        PartyRemovalReason::Left => SYSMSG_LEFT_PARTY,
+        PartyRemovalReason::Expelled => SYSMSG_EXPELLED_FROM_PARTY,
+    };
+    release_bot_companion(state, removed);
+    super::seven_signs::on_festival_member_exit(state, removed, outbound);
+    clear_pending_invites_for_char(state, removed);
+    if let Some(&conn_id) = state.char_to_conn.get(&removed) {
+        if let Some(session) = state.sessions.get_mut(&conn_id) {
+            if session.party_id == Some(group_id) {
+                session.party_id = None;
+            }
+        }
+    }
+    let del_all = encode_party_small_window_delete_all();
+    send_to_char(state, removed, &del_all, outbound);
+    let del = encode_party_small_window_delete(removed as i32, removed_name);
+    let msg = (!removed_name.is_empty())
+        .then(|| encode_console_text(removal_msg_id, &[ConsoleParam::Text(removed_name)]));
+    for &member in remaining {
+        send_to_char(state, member, &del, outbound);
+        if let Some(pkt) = msg.as_ref() {
+            send_to_char(state, member, pkt, outbound);
+        }
+    }
+    if !remaining.iter().any(|id| state.char_to_conn.contains_key(id)) {
+        for &member in remaining {
+            release_bot_companion(state, member);
+        }
+        remove_disbanded_party_from_mpcc(
+            state,
+            group_id,
+            std::iter::once(removed).chain(remaining.iter().copied()),
+            outbound,
+        );
+        state.sim.parties.groups.remove(&group_id);
+        super::rift::on_party_member_removed(state, group_id, removed, remaining, true, outbound);
+        super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
+        return true;
+    }
+    if let Some(group) = state.sim.parties.groups.get_mut(&group_id) {
+        group.names.remove(&removed);
+        group.last_hud.remove(&removed);
+        group.last_hud_ms.remove(&removed);
+        group.last_pos.remove(&removed);
+    }
+    super::rift::on_party_member_removed(state, group_id, removed, remaining, false, outbound);
+    super::sepulchers::on_party_member_removed(state, group_id, removed, false, outbound);
+    false
+}
+
+fn finalize_party_disbanded(
+    state: &mut WorldState,
+    group_id: u64,
+    removed: i64,
+    removed_name: &str,
+    remaining_members: &[i64],
+    reason: PartyRemovalReason,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let removal_msg_id = match reason {
+        PartyRemovalReason::Left => SYSMSG_LEFT_PARTY,
+        PartyRemovalReason::Expelled => SYSMSG_EXPELLED_FROM_PARTY,
+    };
+    release_bot_companion(state, removed);
+    for &member in remaining_members {
+        release_bot_companion(state, member);
+    }
+    super::seven_signs::on_festival_member_exit(state, removed, outbound);
+    for &member in remaining_members {
+        super::seven_signs::on_festival_member_exit(state, member, outbound);
+    }
+    clear_pending_invites_for_char(state, removed);
+    let del_all = encode_party_small_window_delete_all();
+    send_to_char(state, removed, &del_all, outbound);
+    if !removed_name.is_empty() {
+        let del = encode_party_small_window_delete(removed as i32, removed_name);
+        let msg = encode_console_text(removal_msg_id, &[ConsoleParam::Text(removed_name)]);
+        for &member in remaining_members {
+            send_to_char(state, member, &del, outbound);
+            send_to_char(state, member, &msg, outbound);
+        }
+    }
+    for &member in remaining_members {
+        send_to_char(state, member, &del_all, outbound);
+        clear_pending_invites_for_char(state, member);
+    }
+    for member in std::iter::once(removed).chain(remaining_members.iter().copied()) {
+        if let Some(&conn_id) = state.char_to_conn.get(&member) {
+            if let Some(session) = state.sessions.get_mut(&conn_id) {
+                if session.party_id == Some(group_id) {
+                    session.party_id = None;
+                }
+            }
+        }
+    }
+    remove_disbanded_party_from_mpcc(
+        state,
+        group_id,
+        std::iter::once(removed).chain(remaining_members.iter().copied()),
+        outbound,
+    );
+    state.sim.parties.groups.remove(&group_id);
+    super::rift::on_party_member_removed(state, group_id, removed, remaining_members, true, outbound);
+    super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
+    true
+}
+
 /// Removes `member_char` from `group_id`, emits the C4 removal/leader-change
 /// packets and system messages (`108` left, `201` expelled, `1384` new leader),
 /// and drops the group when the party ends. Returns `true` when the group was removed.
@@ -922,51 +1040,7 @@ pub(super) fn remove_member_from_party(
             false
         }
         LeaveOutcome::MemberRemoved { removed, .. } => {
-            release_bot_companion(state, removed);
-            super::seven_signs::on_festival_member_exit(state, removed, outbound);
-            clear_pending_invites_for_char(state, removed);
-            if let Some(&conn_id) = state.char_to_conn.get(&removed) {
-                if let Some(session) = state.sessions.get_mut(&conn_id) {
-                    if session.party_id == Some(group_id) {
-                        session.party_id = None;
-                    }
-                }
-            }
-            let del_all = encode_party_small_window_delete_all();
-            send_to_char(state, removed, &del_all, outbound);
-            let del = encode_party_small_window_delete(removed as i32, &removed_name);
-            let msg = (!removed_name.is_empty())
-                .then(|| encode_console_text(removal_msg_id, &[ConsoleParam::Text(&removed_name)]));
-            for &member in &remaining {
-                send_to_char(state, member, &del, outbound);
-                if let Some(pkt) = msg.as_ref() {
-                    send_to_char(state, member, pkt, outbound);
-                }
-            }
-            if !remaining.iter().any(|id| state.char_to_conn.contains_key(id)) {
-                for &member in &remaining {
-                    release_bot_companion(state, member);
-                }
-                remove_disbanded_party_from_mpcc(
-                    state,
-                    group_id,
-                    std::iter::once(removed).chain(remaining.iter().copied()),
-                    outbound,
-                );
-                state.sim.parties.groups.remove(&group_id);
-                super::rift::on_party_member_removed(state, group_id, removed, &remaining, true, outbound);
-                super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
-                return true;
-            }
-            if let Some(group) = state.sim.parties.groups.get_mut(&group_id) {
-                group.names.remove(&removed);
-                group.last_hud.remove(&removed);
-                group.last_hud_ms.remove(&removed);
-                group.last_pos.remove(&removed);
-            }
-            super::rift::on_party_member_removed(state, group_id, removed, &remaining, false, outbound);
-            super::sepulchers::on_party_member_removed(state, group_id, removed, false, outbound);
-            false
+            finalize_member_removed(state, group_id, removed, &removed_name, &remaining, reason, outbound)
         }
         LeaveOutcome::LeaderChanged { removed, new_leader, .. } => {
             super::seven_signs::on_festival_member_exit(state, removed, outbound);
@@ -1063,48 +1137,15 @@ pub(super) fn remove_member_from_party(
             false
         }
         LeaveOutcome::Disbanded { removed, remaining_members } => {
-            release_bot_companion(state, removed);
-            for &member in &remaining_members {
-                release_bot_companion(state, member);
-            }
-            super::seven_signs::on_festival_member_exit(state, removed, outbound);
-            for &member in &remaining_members {
-                super::seven_signs::on_festival_member_exit(state, member, outbound);
-            }
-            clear_pending_invites_for_char(state, removed);
-            let del_all = encode_party_small_window_delete_all();
-            send_to_char(state, removed, &del_all, outbound);
-            if !removed_name.is_empty() {
-                let del = encode_party_small_window_delete(removed as i32, &removed_name);
-                let msg = encode_console_text(removal_msg_id, &[ConsoleParam::Text(&removed_name)]);
-                for &member in &remaining_members {
-                    send_to_char(state, member, &del, outbound);
-                    send_to_char(state, member, &msg, outbound);
-                }
-            }
-            for &member in &remaining_members {
-                send_to_char(state, member, &del_all, outbound);
-                clear_pending_invites_for_char(state, member);
-            }
-            for member in std::iter::once(removed).chain(remaining_members.iter().copied()) {
-                if let Some(&conn_id) = state.char_to_conn.get(&member) {
-                    if let Some(session) = state.sessions.get_mut(&conn_id) {
-                        if session.party_id == Some(group_id) {
-                            session.party_id = None;
-                        }
-                    }
-                }
-            }
-            remove_disbanded_party_from_mpcc(
+            finalize_party_disbanded(
                 state,
                 group_id,
-                std::iter::once(removed).chain(remaining_members.iter().copied()),
+                removed,
+                &removed_name,
+                &remaining_members,
+                reason,
                 outbound,
-            );
-            state.sim.parties.groups.remove(&group_id);
-            super::rift::on_party_member_removed(state, group_id, removed, &remaining_members, true, outbound);
-            super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
-            true
+            )
         }
     }
 }
@@ -2809,28 +2850,51 @@ impl GameRuntime {
             return;
         };
         let target_name = name.trim();
-        let target = state.sim.parties.groups.get(&party_id).and_then(|group| {
-            if !group.roster.is_leader(char_id) {
-                return None;
-            }
-            if target_name.is_empty() {
-                return None;
-            }
-            group.names.iter().find_map(|(&member, member_name)| {
-                (member != char_id && member_name.eq_ignore_ascii_case(target_name)).then_some(member)
+        let oust_result = if target_name.is_empty() {
+            None
+        } else {
+            state.sim.parties.groups.get_mut(&party_id).and_then(|group| {
+                let target = group.names.iter().find_map(|(&member, member_name)| {
+                    member_name.eq_ignore_ascii_case(target_name).then_some(member)
+                })?;
+                let removed_name = group.names.get(&target).cloned().unwrap_or_default();
+                let outcome = group.roster.oust(char_id, target);
+                let remaining = group.roster.members().to_vec();
+                Some((outcome, removed_name, remaining))
             })
-        });
-        let Some(target) = target else {
-            send_action_failed(state, conn_id, outbound);
-            return;
         };
-        remove_member_from_party(
-            state,
-            party_id,
-            target,
-            PartyRemovalReason::Expelled,
-            outbound,
-        );
+        match oust_result {
+            Some((OustOutcome::MemberRemoved { removed, .. }, removed_name, remaining)) => {
+                finalize_member_removed(
+                    state,
+                    party_id,
+                    removed,
+                    &removed_name,
+                    &remaining,
+                    PartyRemovalReason::Expelled,
+                    outbound,
+                );
+            }
+            Some((
+                OustOutcome::Disbanded {
+                    removed,
+                    remaining_members,
+                },
+                removed_name,
+                _,
+            )) => {
+                finalize_party_disbanded(
+                    state,
+                    party_id,
+                    removed,
+                    &removed_name,
+                    &remaining_members,
+                    PartyRemovalReason::Expelled,
+                    outbound,
+                );
+            }
+            _ => send_action_failed(state, conn_id, outbound),
+        }
     }
 
     /// Handles `ChangePartyLeader` (`0xd0:0x0004`, `ReplyHandOverPartyMaster`): only the

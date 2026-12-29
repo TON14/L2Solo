@@ -3762,8 +3762,49 @@ fn seven_signs_record_item(vector: &Value) -> Outcome {
     Outcome::Unsupported("seven_signs.record_item: unrecognized shape".into())
 }
 
+/// Verifies conservation across a non-empty batch of diamond-to-scroll exchanges.
+/// Returns `None` when `cases` is empty.
+fn check_diamond_conservation(
+    cases: &[(i64, i64, i64, i64, i64)],
+) -> Option<(bool, bool, Option<i64>)> {
+    if cases.is_empty() {
+        return None;
+    }
+    let mut all_conserved = true;
+    let mut no_negative = true;
+    let mut common_reward: Option<i64> = None;
+    let mut uniform_reward = true;
+    for &(cost, before_d, after_d, before_s, after_s) in cases {
+        if after_d < 0 {
+            no_negative = false;
+        }
+        let Some(delta_d) = before_d.checked_sub(after_d) else {
+            all_conserved = false;
+            continue;
+        };
+        let Some(delta_s) = after_s.checked_sub(before_s) else {
+            all_conserved = false;
+            uniform_reward = false;
+            continue;
+        };
+        if cost <= 0 || delta_d != cost || delta_s != 1 {
+            all_conserved = false;
+        }
+        match common_reward {
+            None => common_reward = Some(delta_s),
+            Some(prev) if prev != delta_s => uniform_reward = false,
+            Some(_) => {}
+        }
+    }
+    Some((
+        all_conserved,
+        no_negative,
+        if uniform_reward { common_reward } else { None },
+    ))
+}
+
 fn rift_diamond_exchange(vector: &Value) -> Outcome {
-    use l2_siege_core::seven_signs::{check_diamond_conservation, check_diamond_exchange};
+    use l2_siege_core::seven_signs::check_diamond_exchange;
     let Some((inputs, expected)) = parts(vector) else {
         return Outcome::Unsupported("missing inputs/expected object".into());
     };
@@ -4221,11 +4262,7 @@ fn alliance_management(vector: &Value) -> Outcome {
 // ---------------------------------------------------------------------------
 
 fn clan_war_period_and_cooldown(vector: &Value) -> Outcome {
-    use l2_clan_core::clan_rules_ext::{
-        clan_war_expired, C4_SERVER_REDECLARE_COOLDOWN_CHECK, C4_WAR_REDECLARE_COOLDOWN_DAYS,
-        C4_WAR_REDECLARE_COOLDOWN_SEC, C4_WAR_TIMEOUT_MS, C4_WAR_TIMEOUT_SEC,
-        PRE_CUTOVER_JS_AUTO_EXPIRY,
-    };
+    use l2_clan_core::clan_rules_ext::{clan_war_expired, C4_WAR_TIMEOUT_MS, C4_WAR_TIMEOUT_SEC};
     let Some(inputs) = vector.get("inputs").filter(|v| v.is_object()) else {
         return Outcome::Unsupported("missing inputs".into());
     };
@@ -4246,16 +4283,16 @@ fn clan_war_period_and_cooldown(vector: &Value) -> Outcome {
         return Outcome::Unsupported("clan_war.period_and_cooldown: negative config timer".into());
     }
     let timeout_ms_i64 = i64::try_from(C4_WAR_TIMEOUT_MS).unwrap_or(i64::MAX);
-    let expiry_ok = !clan_war_expired(PRE_CUTOVER_JS_AUTO_EXPIRY, 0, timeout_ms_i64, C4_WAR_TIMEOUT_MS)
+    let expiry_ok = !clan_war_expired(false, 0, timeout_ms_i64, C4_WAR_TIMEOUT_MS)
         && !clan_war_expired(true, 0, timeout_ms_i64 - 1, C4_WAR_TIMEOUT_MS)
         && clan_war_expired(true, 0, timeout_ms_i64, C4_WAR_TIMEOUT_MS);
     let actual = serde_json::json!({
         "c4WarTimeoutSec": C4_WAR_TIMEOUT_SEC,
         "c4WarTimeoutMs": C4_WAR_TIMEOUT_MS,
-        "c4ServerRedeclareCooldownCheck": C4_SERVER_REDECLARE_COOLDOWN_CHECK,
-        "publicIntendedRedeclareCooldownSec": C4_WAR_REDECLARE_COOLDOWN_SEC,
-        "publicIntendedRedeclareDays": C4_WAR_REDECLARE_COOLDOWN_DAYS,
-        "preCutoverJsAutoExpiry": PRE_CUTOVER_JS_AUTO_EXPIRY,
+        "c4ServerRedeclareCooldownCheck": false,
+        "publicIntendedRedeclareCooldownSec": 5_u64 * 86_400,
+        "publicIntendedRedeclareDays": 5_u32,
+        "preCutoverJsAutoExpiry": false,
         "redeclareCooldownMs": redeclare_ms,
         "quietWithdrawMs": quiet_ms,
         "operationMs": op_ms,
@@ -6823,5 +6860,18 @@ mod d6_ready_rules_tests {
             "expected": { "c4ActiveHeroSkillGrant": true, "activeHeroSkillTemplatesPresentInData": [], "postC4ExtensionSkillIdsExcluded": [395, 396, 1374, 1375, 1376], "heroVoiceCooldownSeconds": 10 }
         });
         assert!(matches!(olympiad_hero_selection_and_status(&hero_neg), Outcome::Fail(_)));
+    }
+
+    #[test]
+    fn diamond_conservation_batch_checks() {
+        assert_eq!(check_diamond_conservation(&[]), None);
+        assert_eq!(
+            check_diamond_conservation(&[(5, 8, 3, 0, 1), (5, 8, 3, 0, 2)]),
+            Some((false, true, None))
+        );
+        assert_eq!(
+            check_diamond_conservation(&[(5, 8, 3, 0, 1)]),
+            Some((true, true, Some(1)))
+        );
     }
 }

@@ -61,12 +61,6 @@ pub fn display_price_at_rate(base_price: i64, rate_pct: i64) -> i64 {
     base_price.saturating_add(tax_quote_at_rate(base_price, rate_pct))
 }
 
-/// Displayed buy-list price: per-item floor tax added to the base price.
-#[inline]
-pub fn display_price(base_price: i64, tax_pct: i64, tax_limit_pct: i64) -> i64 {
-    display_price_at_rate(base_price, effective_tax_pct(tax_pct, tax_limit_pct))
-}
-
 /// Aggregate taxed purchase charge: `subtotal + floor(subtotal * rate / 100)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PurchaseCharge {
@@ -383,8 +377,8 @@ mod tests {
     #[test]
     fn display_tax_is_per_item_while_charge_tax_is_aggregate() {
         // Two 33-Adena items at 15%: displayed 37 + 37 = 74, charged 66 + floor(9.9) = 75.
-        assert_eq!(display_price(33, 15, 15), 37);
-        let display_sum = display_price(33, 15, 15) * 2;
+        assert_eq!(display_price_at_rate(33, effective_tax_pct(15, 15)), 37);
+        let display_sum = display_price_at_rate(33, effective_tax_pct(15, 15)) * 2;
         let charge = purchase_charge(66, 15, 15).unwrap();
         assert_eq!(display_sum, 74);
         assert_eq!(charge, PurchaseCharge { tax: 9, charge: 75 });
