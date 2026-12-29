@@ -78,6 +78,7 @@ const BASE_NOBLE_ELVEN_BOW_ID: i32 = 285;
 const SA_CHEAP_SHOT_BOW_ID: i32 = 4818;
 const BASE_DE_LONG_BOW_ID: i32 = 284;
 const SA_MISER_BOW_ID: i32 = 4827;
+// Innate on-crit chance: 100 bleed weapon (3005-1); <100% SA trigger gating is covered by oncast 7711->1035 (chance: 50).
 const ONCRIT_CURSED_MAINGAUCHE_ID: i32 = 1660;
 const C_ARROW_ID: i32 = 1342;
 const B_ARROW_ID: i32 = 1343;
@@ -3295,10 +3296,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     killer.bypass("admin-set-level 5")?;
                     killer.wait_packet(s_lv, timeout, |p| p.opcode == Some(0x58))?;
                 }
-                // Reset any leftover engagement from posture_regen_check by kiting > NPC_CHASE_GIVEUP_RANGE (4000u) first.
+                // Reset any leftover engagement from posture_regen_check by kiting well past NPC_CHASE_GIVEUP_RANGE (4000u) first.
                 teleport_and_appear(&mut killer, HOSTILE_MOB_SPOT.0, HOSTILE_MOB_SPOT.1, HOSTILE_MOB_SPOT.2, timeout)?;
                 let mob = wait_for_mob(&mut killer, HOSTILE_MOB_ID, true, &killed_ids, 2500.0, timeout)?;
-                let kite_x = mob.x.saturating_add(4_200);
+                let kite_x = mob.x.saturating_add(4_700);
                 let _ = teleport_and_appear(&mut killer, kite_x, mob.y, mob.z, timeout)?;
                 killer.pump(Duration::from_millis(1_000));
 
@@ -3324,7 +3325,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 if !auto_aggroed {
                     return Err(format!("mob {HOSTILE_MOB_ID} (obj={}, aggro=500) did not auto-aggro player at 250u", mob.object_id));
                 }
-                // Chase-range leash: kite 4200u (> NPC_CHASE_GIVEUP_RANGE 4000, < view radius 6000) and confirm disengage.
+                // Chase-range leash: kite 4700u (> NPC_CHASE_GIVEUP_RANGE 4000 with wander/chase margin, < view radius 6000) and confirm disengage.
                 let seq_kite = teleport_and_appear(&mut killer, kite_x, mob.y, mob.z, timeout)?;
                 killer.pump(Duration::from_millis(2_500));
                 let still_engaged = killer.packets_from(seq_kite).any(|p| {
@@ -3332,7 +3333,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                         || decode_move_to_pawn_ids(&p.body) == Some((mob.object_id, kid))
                 });
                 if still_engaged {
-                    return Err(format!("hostile mob {HOSTILE_MOB_ID} stayed engaged beyond leash distance (4200)"));
+                    return Err(format!("hostile mob {HOSTILE_MOB_ID} stayed engaged beyond leash distance (4700)"));
                 }
 
                 // Dedicated isolated client for social assist, casting, and raid-boss territory leash.
@@ -3375,8 +3376,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                             ant_a.npc_id, ant_a.object_id, ant_b.npc_id, ant_b.object_id
                         ));
                     }
-                    // Disengage Ant pack cleanly (> NPC_CHASE_GIVEUP_RANGE 4000u).
-                    teleport_and_appear(&mut ai_cli, ant_a.x.saturating_add(4_200), ant_a.y, ant_a.z, timeout)?;
+                    // Disengage Ant pack cleanly (> NPC_CHASE_GIVEUP_RANGE 4000u with wander/chase margin).
+                    teleport_and_appear(&mut ai_cli, ant_a.x.saturating_add(4_700), ant_a.y, ant_a.z, timeout)?;
                     ai_cli.pump(Duration::from_millis(600));
 
                     // (b2) Mandatory all-time clanned social-assist negative controls at Ruins of Despair (-17702, 147444, -3752):
@@ -3428,7 +3429,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     if far_clan_assisted {
                         return Err(format!("out-of-radius same-clan Shield Skeleton ({SHIELD_SKELETON_ID}, obj={}) at {far_dist:.0}u (>300u) falsely assisted obj={}", shield_far.object_id, skel_near.object_id));
                     }
-                    teleport_and_appear(&mut ai_cli, skel_near.x.saturating_add(4_200), skel_near.y, skel_near.z, timeout)?;
+                    teleport_and_appear(&mut ai_cli, skel_near.x.saturating_add(4_700), skel_near.y, skel_near.z, timeout)?;
                     ai_cli.pump(Duration::from_millis(600));
 
                     // (c) Mob active skill casting: Evil Eye (426, skills 4151/4160).
@@ -3517,7 +3518,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 let _ = ai_cli.logout_and_close_ack(timeout);
                 let sub_msg = ai_sub_res?;
                 Ok(format!(
-                    "npc_ai core_vecs={exec_n}; mob {HOSTILE_MOB_ID} aggro(750u=none,250u=auto)+leash(4200u); {sub_msg}"
+                    "npc_ai core_vecs={exec_n}; mob {HOSTILE_MOB_ID} aggro(750u=none,250u=auto)+leash(4700u); {sub_msg}"
                 ))
             })();
             match ai_res {
@@ -5240,10 +5241,11 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                 ));
                             }
 
-                            // On-Crit Bleed: Cursed Maingauche (1660, 100% on crit -> 3005 lv1 Bloody Weapon Bleed,
-                            // baseLandRate=50, magicLevel=40). Under C4 calc_skill_effect_success_rate (base + 30 - CON),
-                            // Bloody Orchid (5616 -> 3054 lv1, baseLandRate=12) evaluates to 0% against all CON>=42 mobs;
-                            // Blade Stakato (794, lv 41, CON=43, 3186 HP) gives lv_diff=0 and 37% land rate per crit.
+                            // On-Crit Bleed: Cursed Maingauche (1660, innate on-crit chance: 100 -> 3005 lv1 Bloody Weapon Bleed,
+                            // baseLandRate=50, magicLevel=40; <100% SA trigger gating is covered by oncast 7711->1035 at chance: 50).
+                            // Under C4 calc_skill_effect_success_rate (base + 30 - CON), Bloody Orchid (5616 -> 3054 lv1,
+                            // baseLandRate=12) evaluates to 0% against all CON>=42 mobs; Blade Stakato (794, lv 41, CON=43, 3186 HP)
+                            // gives lv_diff=0 and 37% land rate per crit. Two fixed 794 spawns sit within 2500u of BLEED_STAKATO_SPOT.
                             equip_item_by_self_id(&mut ar, &db_path, CHAR_SA_ARCHER, ONCRIT_CURSED_MAINGAUCHE_ID, timeout)?;
                             let mut bleed_hit = false;
                             let mut oc_attacks = 0usize;
@@ -5251,7 +5253,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                             let mut last_pot_at = Instant::now() - Duration::from_secs(16);
                             let mut bleed_killed: HashSet<i32> = HashSet::new();
                             let deadline = Instant::now() + Duration::from_secs(90);
-                            'bleed_outer: while Instant::now() < deadline && bleed_killed.len() < 8 {
+                            'bleed_outer: while Instant::now() < deadline && bleed_killed.len() < 2 {
                                 teleport_and_appear(&mut ar, BLEED_STAKATO_SPOT.0, BLEED_STAKATO_SPOT.1, BLEED_STAKATO_SPOT.2, timeout)?;
                                 let target_mob = wait_for_mob(&mut ar, BLADE_STAKATO_ID, true, &bleed_killed, 2500.0, timeout)?;
                                 if ar.packet_log().iter().rev().any(|p| {
