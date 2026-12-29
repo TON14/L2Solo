@@ -9,7 +9,7 @@
 //! and line-of-sight vertical clearance.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
@@ -238,6 +238,7 @@ impl Hasher for FxHasher {
 }
 
 type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+type FxHashSet<K> = HashSet<K, BuildHasherDefault<FxHasher>>;
 
 #[inline]
 fn js_to_i32(v: f64) -> i32 {
@@ -891,6 +892,10 @@ impl StaticWaterBox {
 pub struct GeodataWorld {
     region_slots: Vec<Arc<RegionData>>,
     region_map: FxHashMap<u64, usize>,
+    /// Regions explicitly confirmed missing on disk; stored outside `region_slots`
+    /// so empty world cells never consume the `MAX_REGIONS` loaded-region budget
+    /// or allocate `Arc<RegionData>`.
+    missing_regions: FxHashSet<u64>,
     obstacles_by_region: FxHashMap<u64, Vec<ObstacleShape>>,
     siege_castles: Vec<CastleBarriers>,
     clan_hall_barriers: Vec<CastleBarriers>,
@@ -918,6 +923,7 @@ impl GeodataWorld {
         Self {
             region_slots: Vec::new(),
             region_map: FxHashMap::default(),
+            missing_regions: FxHashSet::default(),
             obstacles_by_region: FxHashMap::default(),
             siege_castles: Vec::new(),
             clan_hall_barriers: Vec::new(),
@@ -980,6 +986,7 @@ impl GeodataWorld {
         self.shrink_search_buffers();
         self.region_slots.clear();
         self.region_map.clear();
+        self.missing_regions.clear();
     }
 
     pub fn register_shared_region(
@@ -991,6 +998,7 @@ impl GeodataWorld {
         let key = pack_region_key(rx, ry);
         if let Some(&slot) = self.region_map.get(&key) {
             self.region_slots[slot] = region;
+            self.missing_regions.remove(&key);
             return Ok(());
         }
         if self.region_slots.len() >= MAX_REGIONS {
@@ -999,6 +1007,7 @@ impl GeodataWorld {
         let slot = self.region_slots.len();
         self.region_slots.push(region);
         self.region_map.insert(key, slot);
+        self.missing_regions.remove(&key);
         Ok(())
     }
 
@@ -1014,12 +1023,15 @@ impl GeodataWorld {
     }
 
     pub fn register_missing_region(&mut self, rx: i32, ry: i32) -> Result<(), &'static str> {
-        let region = Arc::new(RegionData::missing_region());
-        self.register_shared_region(rx, ry, region)
+        let key = pack_region_key(rx, ry);
+        self.region_map.remove(&key);
+        self.missing_regions.insert(key);
+        Ok(())
     }
 
     pub fn has_region_entry(&self, rx: i32, ry: i32) -> bool {
-        self.region_map.contains_key(&pack_region_key(rx, ry))
+        let key = pack_region_key(rx, ry);
+        self.region_map.contains_key(&key) || self.missing_regions.contains(&key)
     }
 
     /// Returns `true` iff the geodata region covering world `(x, y)` is
@@ -1487,6 +1499,9 @@ impl GeodataWorld {
         let rx = region_x_of(x);
         let ry = region_y_of(y);
         let key = pack_region_key(rx, ry);
+        if self.missing_regions.contains(&key) {
+            return false;
+        }
         match self.region_map.get(&key) {
             Some(&slot) => !self.region_slots[slot].missing,
             None => unloaded_hint,
@@ -1509,6 +1524,9 @@ impl GeodataWorld {
         let rkey = pack_region_key(rx, ry);
         if self.check_virtual_obstacles(x as f64, y as f64, rkey) {
             return Ok((z, fallback_cell(0, true).1));
+        }
+        if self.missing_regions.contains(&rkey) {
+            return Ok((z, fallback_cell(0, self.fail_closed_missing_regions).1));
         }
         let r_idx = self.resolve_region(rx, ry, memo)?;
         let region = &self.region_slots[r_idx];
@@ -1537,6 +1555,12 @@ impl GeodataWorld {
         let rx = region_x_of(x);
         let ry = region_y_of(y);
         let rkey = pack_region_key(rx, ry);
+        if self.missing_regions.contains(&rkey) {
+            slot.closed = self.check_virtual_obstacles(x as f64, y as f64, rkey)
+                || self.fail_closed_missing_regions;
+            slot.n = 0;
+            return Ok(());
+        }
         let r_idx = self.resolve_region(rx, ry, memo)?;
         slot.closed = self.check_virtual_obstacles(x as f64, y as f64, rkey);
         slot.n = 0;
@@ -3986,6 +4010,65 @@ mod tests {
             world.walk_straight_floating(83_400.0, 147_943.0, -3_400.0, 83_600.0, 147_943.0, -3_400.0, Some(-3_200.0), barriers),
             WalkStraightOutcome::Result { reached: false, .. }
         ));
+    }
+
+    #[test]
+    fn registering_600_missing_regions_does_not_exhaust_region_slots() {
+        let mut world = GeodataWorld::new();
+        for i in 0..600i32 {
+            let rx = i % 40;
+            let ry = i / 40;
+            world.register_missing_region(rx, ry).expect("missing region must not consume slots");
+            assert!(world.has_region_entry(rx, ry));
+        }
+        assert!(!world.has_loaded_region(100, 100));
+        assert_eq!(world.floor_z(100, 100, -3_000), None);
+        // Real region (20, 18) overrides its prior missing mark and loads normally.
+        let zb = (-3_000i16).to_le_bytes();
+        world
+            .register_region(20, 18, vec![0i32; 65_536], vec![0u8, zb[0], zb[1]])
+            .expect("real region must still fit after 600 missing regions");
+        assert!(world.has_loaded_region(100, 100));
+        assert_eq!(world.floor_z(100, 100, -3_000), Some(-3_000));
+        // Overwriting a loaded region with missing removes it from loaded queries.
+        world.register_missing_region(20, 18).unwrap();
+        assert!(world.has_region_entry(20, 18));
+        assert!(!world.has_loaded_region(100, 100));
+        assert_eq!(world.floor_z(100, 100, -3_000), None);
+        // Missing middle region between loaded (19, 18) and (21, 18) honors fail_closed_missing_regions.
+        let barriers = DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+        let mut mid = GeodataWorld::new();
+        let flat = || (vec![0i32; 65_536], vec![0u8, zb[0], zb[1]]);
+        let (idx_a, bytes_a) = flat();
+        let (idx_b, bytes_b) = flat();
+        mid.register_region(19, 18, idx_a, bytes_a).unwrap();
+        mid.register_missing_region(20, 18).unwrap();
+        mid.register_region(21, 18, idx_b, bytes_b).unwrap();
+        // Boundary: x=-16 is in region 19, x=16 is in missing region 20 (mid-Y to avoid ry=17/19).
+        let fx = -16.0;
+        let tx = 16.0;
+        let my = 16_384.0;
+        assert_eq!(mid.has_line_of_sight(fx, my, -3_000.0, tx, my, -3_000.0, barriers), LosOutcome::Result(true));
+        assert!(matches!(mid.walk_straight(fx, my, -3_000.0, tx, my, -3_000.0, barriers), WalkStraightOutcome::Result { reached: true, .. }));
+        assert!(matches!(mid.walk_straight_floating(fx, my, -3_000.0, tx, my, -3_000.0, Some(-2_800.0), barriers), WalkStraightOutcome::Result { reached: true, .. }));
+        let opts = FindPathOptions {
+            max_nodes: 64,
+            goal_radius: 16.0,
+            goal_z_tolerance: 64.0,
+            heuristic_weight: 1.0,
+            preserve_turns: false,
+        };
+        assert!(matches!(mid.find_path(fx, my, -3_000.0, tx, my, -3_000.0, opts, barriers), FindPathOutcome::Found { .. }));
+        mid.set_fail_closed_missing_regions(true);
+        assert_eq!(mid.has_line_of_sight(fx, my, -3_000.0, tx, my, -3_000.0, barriers), LosOutcome::Result(false));
+        assert!(matches!(mid.walk_straight(fx, my, -3_000.0, tx, my, -3_000.0, barriers), WalkStraightOutcome::Result { reached: false, .. }));
+        assert!(matches!(mid.walk_straight_floating(fx, my, -3_000.0, tx, my, -3_000.0, Some(-2_800.0), barriers), WalkStraightOutcome::Result { reached: false, .. }));
+        let closed_path = mid.find_path(fx, my, -3_000.0, tx, my, -3_000.0, opts, barriers);
+        assert!(matches!(closed_path, FindPathOutcome::NotFound { .. }), "closed_path={closed_path:?}");
     }
 
     #[test]

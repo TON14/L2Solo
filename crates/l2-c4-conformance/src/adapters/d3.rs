@@ -5921,7 +5921,7 @@ fn req_condition_flags(vector: &Value) -> Outcome {
 }
 
 fn skill_toggle_lifecycle(vector: &Value) -> Outcome {
-use l2_c4_rules_core::{should_stop_toggle, toggle_mp_drain};
+    use l2_c4_rules_core::{should_stop_toggle, toggle_mp_drain};
     let (Some(inputs), Some(exp)) = (inputs_of(vector), expected_of(vector)) else {
         return Outcome::Unsupported("skill.toggle_lifecycle: missing inputs/expected".into());
     };
