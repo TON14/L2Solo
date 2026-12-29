@@ -96,7 +96,7 @@ use l2_party_core::shares::{
 };
 use l2_siege_core::rules::evaluate_castle_regen;
 use l2_siege_core::tax::{
-    display_price, effective_tax_pct, purchase_charge, tax_limit_pct, tax_quote,
+    display_price_at_rate, effective_tax_pct, purchase_charge, tax_limit_pct, tax_quote,
 };
 use l2_skills_core::lifecycle::{
     bane_rate, c4_dispel_effect_chance, cancel_rate, select_bane_effects,
@@ -2082,7 +2082,7 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                 0
             };
             let unit_display_price = if taxable {
-                display_price(*base_price, *tax_rate_pct, limit)
+                display_price_at_rate(*base_price, eff_tax)
             } else {
                 *base_price
             };

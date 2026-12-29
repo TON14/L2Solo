@@ -18,11 +18,7 @@ use l2_clan_core::clan_hall::{
     evaluate_clan_hall_item_purchase, evaluate_clan_hall_regen, evaluate_clan_hall_reserve,
     evaluate_clan_hall_teleport,
 };
-use l2_clan_core::clan_rules_ext::{
-    C4_SERVER_REDECLARE_COOLDOWN_CHECK, C4_WAR_REDECLARE_COOLDOWN_DAYS,
-    C4_WAR_REDECLARE_COOLDOWN_SEC, C4_WAR_TIMEOUT_MS, C4_WAR_TIMEOUT_SEC,
-    PRE_CUTOVER_JS_AUTO_EXPIRY,
-};
+use l2_clan_core::clan_rules_ext::{C4_WAR_TIMEOUT_MS, C4_WAR_TIMEOUT_SEC};
 use l2_clan_core::lifecycle::{
     check_clan_level_up, clan_war_relation_bits, evaluate_alliance_cooldowns,
     evaluate_alliance_formation, ALLIANCE_CREATE_AFTER_DISSOLVE_DAYS,
@@ -75,15 +71,14 @@ use l2_siege_core::rules::{
     HEADQUARTERS, SEAL, SIEGE_HQ_BASE_MAX_HP,
 };
 use l2_siege_core::seven_signs::{
-    check_diamond_conservation, check_diamond_exchange, check_dungeon_access, check_record_buy,
-    check_record_use, evaluate_ssq_priest_blessing, monday_start_utc, pause_ms, week_ms,
-    FestivalRecord, SevenSignsCycleState, SsqPlayerRecord, DIAMOND_EXCHANGE_NPCS,
-    RECORD_OF_SEVEN_SIGNS, SSQ_BLESSING_LOSER_FIGHTER, SSQ_BLESSING_LOSER_MAGE,
-    SSQ_BLESSING_WINNER_FIGHTER, SSQ_BLESSING_WINNER_MAGE, SSQ_PRIEST_BLESSING_DURATION_MS,
-    SSQ_PRIEST_BLESSING_RADIUS,
+    check_diamond_exchange, check_dungeon_access, check_record_buy, check_record_use,
+    evaluate_ssq_priest_blessing, monday_start_utc, pause_ms, week_ms, FestivalRecord,
+    SevenSignsCycleState, SsqPlayerRecord, DIAMOND_EXCHANGE_NPCS, RECORD_OF_SEVEN_SIGNS,
+    SSQ_BLESSING_LOSER_FIGHTER, SSQ_BLESSING_LOSER_MAGE, SSQ_BLESSING_WINNER_FIGHTER,
+    SSQ_BLESSING_WINNER_MAGE, SSQ_PRIEST_BLESSING_DURATION_MS, SSQ_PRIEST_BLESSING_RADIUS,
 };
 use l2_siege_core::tax::{
-    compute_castle_tax_report, display_price, display_price_at_rate, distribute_tax,
+    compute_castle_tax_report, display_price_at_rate, distribute_tax, effective_tax_pct,
     purchase_charge, quote_changed, residence_reporter_split, shop_tax_quote, tax_limit_pct,
     tax_quote, CastleFinance,
 };
@@ -1890,7 +1885,11 @@ fn audit_seven_signs_vectors(vectors_dir: &Path) -> Result<SevenSignsAuditCounts
                 let pm = u32::try_from(req_i64(inp, "phaseMinutes", id)?).map_err(|_| format!("{id}: phaseMinutes overflow"))?;
                 let init_v = inp.get("initial").ok_or_else(|| format!("{id}: missing initial"))?;
                 let mut st = parse_ssq_cycle_state(init_v, id)?;
-                st.advance(now, pm, 18);
+                let mut guard = 0usize;
+                while now >= st.next && guard < 10_000 {
+                    guard += 1;
+                    st.advance_step(pm, 18);
+                }
                 check_ssq_state_matches(&st, exp, id)?;
                 cyc_exec += 1;
             }
@@ -2322,13 +2321,41 @@ fn audit_fishing_and_rift_vectors(config: &OracleConfig) -> Result<((usize, usiz
                     req_i64(c, "scrollsAfter", id)?,
                 ));
             }
-            let (all_conserved, no_neg, reward) = check_diamond_conservation(&cases)
-                .ok_or_else(|| format!("{id}: empty conservation cases"))?;
+            if cases.is_empty() {
+                return Err(format!("{id}: empty conservation cases"));
+            }
+            let mut all_conserved = true;
+            let mut no_neg = true;
+            let mut common_reward: Option<i64> = None;
+            let mut uniform_reward = true;
+            for &(cost, before_d, after_d, before_s, after_s) in &cases {
+                if after_d < 0 {
+                    no_neg = false;
+                }
+                let Some(delta_d) = before_d.checked_sub(after_d) else {
+                    all_conserved = false;
+                    continue;
+                };
+                let Some(delta_s) = after_s.checked_sub(before_s) else {
+                    all_conserved = false;
+                    uniform_reward = false;
+                    continue;
+                };
+                if cost <= 0 || delta_d != cost || delta_s != 1 {
+                    all_conserved = false;
+                }
+                match common_reward {
+                    None => common_reward = Some(delta_s),
+                    Some(prev) if prev != delta_s => uniform_reward = false,
+                    Some(_) => {}
+                }
+            }
+            let reward = if uniform_reward { common_reward } else { None };
             if req_bool(exp, "allConserved", id)? != all_conserved
                 || req_bool(exp, "noNegativeDiamonds", id)? != no_neg
                 || reward != Some(req_i64(exp, "rewardCount", id)?)
             {
-                return Err(format!("{id}: check_diamond_conservation=({all_conserved},{no_neg},{reward:?}) != {exp}"));
+                return Err(format!("{id}: diamond_conservation=({all_conserved},{no_neg},{reward:?}) != {exp}"));
             }
             rift_exec += 1;
         } else {
@@ -7236,7 +7263,7 @@ fn audit_shop_tax_vectors(vectors_dir: &Path) -> Result<usize, String> {
             inp.get("taxPct").and_then(Value::as_i64),
             inp.get("taxLimitPct").and_then(Value::as_i64),
         ) {
-            let disp_unit = display_price(base_price, tax_pct, limit_pct);
+            let disp_unit = display_price_at_rate(base_price, effective_tax_pct(tax_pct, limit_pct));
             let disp_sum = disp_unit.checked_mul(count).ok_or_else(|| format!("{id}: displaySum overflow"))?;
             let subtotal = base_price.checked_mul(count).ok_or_else(|| format!("{id}: subtotal overflow"))?;
             let ch = purchase_charge(subtotal, tax_pct, limit_pct)
@@ -7263,7 +7290,7 @@ fn audit_shop_tax_vectors(vectors_dir: &Path) -> Result<usize, String> {
             inp.get("taxLimitPct").and_then(Value::as_i64),
         ) {
             let tax = tax_quote(price, tax_pct, limit_pct);
-            let disp = display_price(price, tax_pct, limit_pct);
+            let disp = display_price_at_rate(price, effective_tax_pct(tax_pct, limit_pct));
             if exp.get("tax").and_then(Value::as_i64) != Some(tax)
                 || exp.get("displayPrice").and_then(Value::as_i64) != Some(disp)
             {
@@ -8375,15 +8402,13 @@ fn audit_clan_war_and_ally_vectors(vectors_dir: &Path) -> Result<(usize, usize),
             if exp.get("c4WarTimeoutSec").and_then(Value::as_u64) != Some(C4_WAR_TIMEOUT_SEC)
                 || exp.get("c4WarTimeoutMs").and_then(Value::as_u64) != Some(C4_WAR_TIMEOUT_MS)
                 || exp.get("c4ServerRedeclareCooldownCheck").and_then(Value::as_bool)
-                    != Some(C4_SERVER_REDECLARE_COOLDOWN_CHECK)
+                    != Some(false)
                 || exp.get("publicIntendedRedeclareCooldownSec").and_then(Value::as_u64)
-                    != Some(C4_WAR_REDECLARE_COOLDOWN_SEC)
-                || exp.get("publicIntendedRedeclareDays").and_then(Value::as_u64)
-                    != Some(u64::from(C4_WAR_REDECLARE_COOLDOWN_DAYS))
-                || exp.get("preCutoverJsAutoExpiry").and_then(Value::as_bool)
-                    != Some(PRE_CUTOVER_JS_AUTO_EXPIRY)
+                    != Some(5 * 86_400)
+                || exp.get("publicIntendedRedeclareDays").and_then(Value::as_u64) != Some(5)
+                || exp.get("preCutoverJsAutoExpiry").and_then(Value::as_bool) != Some(false)
             {
-                return Err(format!("policy-timers mismatch against l2_clan_core::clan_rules_ext constants: {exp}"));
+                return Err(format!("policy-timers mismatch against canonical clan war policy: {exp}"));
             }
             policy_checked = true;
         } else {
@@ -10640,26 +10665,24 @@ fn run_clan_war_full_lifecycle_e2e(
             return Err("clan_wars rows remained after mutual peace withdraw".to_string());
         }
 
-        // Canonical C4 runtime target (`C4_SERVER_REDECLARE_COOLDOWN_CHECK == false`):
-        // immediate re-declaration succeeds without a 5-day block. Leave mutual war
-        // active across restarts to verify live 24h timeout (negative & positive controls).
-        if !C4_SERVER_REDECLARE_COOLDOWN_CHECK {
-            let seq_re = wl1.next_seq();
-            wl1.clan_war_declare(WAR_CLAN_B)?;
-            let re_pkt = wl1.wait_packet(seq_re, timeout, |p| p.opcode == Some(0x4a))?;
-            if decode_speak(&re_pkt.body).map_err(|e| format!("{e:?}"))?.text
-                != format!("Clan war declared against {WAR_CLAN_B}.")
-            {
-                return Err("canonical immediate re-declare after peace failed".to_string());
-            }
-            let seq_re2 = wl2.next_seq();
-            wl2.clan_war_declare(WAR_CLAN_A)?;
-            let re2_pkt = wl2.wait_packet(seq_re2, timeout, |p| p.opcode == Some(0x4a))?;
-            if decode_speak(&re2_pkt.body).map_err(|e| format!("{e:?}"))?.text
-                != format!("Clan war declared against {WAR_CLAN_A}.")
-            {
-                return Err("return mutual re-declare before 24h timeout test failed".to_string());
-            }
+        // Canonical C4 runtime target (no 5-day server redeclare cooldown):
+        // immediate re-declaration succeeds. Leave mutual war active across
+        // restarts to verify live 24h timeout (negative & positive controls).
+        let seq_re = wl1.next_seq();
+        wl1.clan_war_declare(WAR_CLAN_B)?;
+        let re_pkt = wl1.wait_packet(seq_re, timeout, |p| p.opcode == Some(0x4a))?;
+        if decode_speak(&re_pkt.body).map_err(|e| format!("{e:?}"))?.text
+            != format!("Clan war declared against {WAR_CLAN_B}.")
+        {
+            return Err("canonical immediate re-declare after peace failed".to_string());
+        }
+        let seq_re2 = wl2.next_seq();
+        wl2.clan_war_declare(WAR_CLAN_A)?;
+        let re2_pkt = wl2.wait_packet(seq_re2, timeout, |p| p.opcode == Some(0x4a))?;
+        if decode_speak(&re2_pkt.body).map_err(|e| format!("{e:?}"))?.text
+            != format!("Clan war declared against {WAR_CLAN_A}.")
+        {
+            return Err("return mutual re-declare before 24h timeout test failed".to_string());
         }
         wl1.pump(Duration::from_millis(150));
         if count_clan_wars_ro(db_path, clan_a, clan_b)? != 1
@@ -12974,7 +12997,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 let has_timeout =
                     war_wired.contains("C4_WAR_TIMEOUT_MS") && war_wired.contains("clan_war_expired");
                 let wiring_detail = format!(
-                    "has_timeout={has_timeout} wired={war_wired:?} redeclare_cooldown_check={C4_SERVER_REDECLARE_COOLDOWN_CHECK}"
+                    "has_timeout={has_timeout} wired={war_wired:?} redeclare_cooldown_check=false"
                 );
                 Ok((war_n, has_timeout, wiring_detail))
             })();

@@ -285,10 +285,6 @@ pub const WAR_MAX_DECLARATIONS: u32 = 30;
 pub const WAR_CLAN_WAR_PRIVILEGE: u32 = 1024;
 pub const C4_WAR_TIMEOUT_SEC: u64 = 86_400;
 pub const C4_WAR_TIMEOUT_MS: u64 = C4_WAR_TIMEOUT_SEC * 1_000;
-pub const C4_WAR_REDECLARE_COOLDOWN_DAYS: u32 = 5;
-pub const C4_WAR_REDECLARE_COOLDOWN_SEC: u64 = (C4_WAR_REDECLARE_COOLDOWN_DAYS as u64) * 86_400;
-pub const C4_SERVER_REDECLARE_COOLDOWN_CHECK: bool = false;
-pub const PRE_CUTOVER_JS_AUTO_EXPIRY: bool = false;
 
 /// Returns whether an active clan war started at `started_at_ms` has expired at
 /// `now_ms` under `timeout_ms` when automatic expiry is enabled (`C4Spec.Clan.warExpired`).

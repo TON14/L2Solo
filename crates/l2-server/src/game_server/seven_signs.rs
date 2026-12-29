@@ -123,19 +123,6 @@ fn period_name(period: u8) -> &'static str {
     }
 }
 
-fn pause_ms(cfg: &SevenSignsConfig) -> i64 {
-    ssq_core::pause_ms(cfg.phase_minutes)
-}
-
-/// JS `Rules.monday(now, hour)` computed in UTC.
-fn monday_start(now_ms: i64, hour: u8) -> i64 {
-    ssq_core::monday_start_utc(now_ms, hour)
-}
-
-fn next_week(start_ms: i64, cfg: &SevenSignsConfig) -> i64 {
-    ssq_core::next_week_ms(start_ms, cfg.phase_minutes, cfg.change_hour)
-}
-
 impl SevenSignsState {
     /// `SevenSigns.strife()`: the winning cabal (1 = Dusk, 2 = Dawn) when it
     /// controls the Strife seal during seal validation, otherwise 0. The castle
@@ -146,18 +133,18 @@ impl SevenSignsState {
 
     pub(super) fn initialize(&mut self, cfg: &SevenSignsConfig, now_ms: i64) {
         if !self.initialized {
-            let start = if cfg.phase_minutes > 0 {
-                now_ms
-            } else {
-                monday_start(now_ms, cfg.change_hour)
-            };
-            self.cycle = 1;
-            self.period = SSQ_PREPARE;
-            self.start_ms = start;
-            self.next_ms = start + pause_ms(cfg);
-            self.winner = 0;
-            self.owners = [0; 4];
-            self.previous_owners = None;
+            let init = ssq_core::SevenSignsCycleState::initial(
+                now_ms,
+                cfg.phase_minutes,
+                cfg.change_hour,
+            );
+            self.cycle = init.cycle;
+            self.period = init.period;
+            self.start_ms = init.start;
+            self.next_ms = init.next;
+            self.winner = init.winner;
+            self.owners = init.owners;
+            self.previous_owners = init.previous_owners;
             self.initialized = true;
         }
         self.advance(cfg, now_ms);
@@ -167,22 +154,46 @@ impl SevenSignsState {
         let mut guard = 0;
         while now_ms >= self.next_ms && guard < 10_000 {
             guard += 1;
-            if self.period == SSQ_PREPARE || self.period == SSQ_RESULTS {
-                self.period = self.period.saturating_add(1);
-                self.next_ms = next_week(self.start_ms, cfg);
+            let prev_period = self.period;
+            let mut cycle_state = ssq_core::SevenSignsCycleState {
+                cycle: self.cycle,
+                period: self.period,
+                start: self.start_ms,
+                next: self.next_ms,
+                winner: self.winner,
+                owners: self.owners,
+                previous_owners: self.previous_owners,
+                players: if matches!(prev_period, SSQ_COMPETE | SSQ_VALIDATE) {
+                    self.core_records()
+                } else {
+                    std::collections::BTreeMap::new()
+                },
+                records: if prev_period == SSQ_COMPETE {
+                    self.core_festival_records()
+                } else {
+                    std::collections::BTreeMap::new()
+                },
+                // Leave pots empty so `SevenSignsCycleState::advance_step` never credits
+                // winning festival pots into `SsqPlayer::bonus`; runtime prizes are
+                // paid exclusively via `seven_signs_festival_prizes`.
+                pots: std::collections::BTreeMap::new(),
+                certificates: std::collections::BTreeMap::new(),
+                runs: std::collections::BTreeMap::new(),
+                best: None,
+            };
+            cycle_state.advance_step(cfg.phase_minutes, cfg.change_hour);
+            self.cycle = cycle_state.cycle;
+            self.period = cycle_state.period;
+            self.start_ms = cycle_state.start;
+            self.next_ms = cycle_state.next;
+            self.winner = cycle_state.winner;
+            self.owners = cycle_state.owners;
+            self.previous_owners = cycle_state.previous_owners;
+            if prev_period == SSQ_PREPARE || prev_period == SSQ_RESULTS {
                 continue;
             }
-            self.start_ms = self.next_ms;
-            self.next_ms += pause_ms(cfg);
-            if self.period == SSQ_COMPETE {
-                self.period = SSQ_RESULTS;
+            if prev_period == SSQ_COMPETE {
                 self.enqueue_festival_cleanup();
-                let records = self.core_records();
-                let fest_records = self.core_festival_records();
-                let outcome = compute_standings(&records, &fest_records, self.owners);
-                self.winner = outcome.winner;
-                self.previous_owners = Some(self.owners);
-                self.owners = outcome.owners;
                 // Winning-side festival prize pots (including pooled losing/tied
                 // bracket fees weighted by `FESTIVAL_POINTS`) are paid exclusively
                 // through `seven_signs_festival_prizes` (claimed at the Festival Guide)
@@ -208,18 +219,14 @@ impl SevenSignsState {
                     }
                 }
             } else {
-                self.period = SSQ_PREPARE;
-                self.cycle = self.cycle.saturating_add(1);
-                self.winner = 0;
-                self.previous_owners = None;
                 self.enqueue_festival_cleanup();
                 self.festival_scores.clear();
                 self.festival_pots.clear();
                 self.db_hydrated = false;
-                // Carry only players who still have credit/bonus into the new
-                // cycle; their side/seal choices reset like the JS Rules.advance.
-                let carried = ssq_core::carry_over_unclaimed_players(&self.core_records());
-                self.players = carried
+                // Carried players were computed by `SevenSignsCycleState::advance_step`
+                // using `carry_over_unclaimed_players`.
+                self.players = cycle_state
+                    .players
                     .into_iter()
                     .map(|(id, p)| {
                         (
@@ -6330,5 +6337,112 @@ mod tests {
         let (_, p_val, w_val, s_val) = parse_page4(&st.status_packet(0, 4, 0));
         assert_eq!((p_val, w_val), (SSQ_VALIDATE, SIDE_DAWN));
         assert_eq!(s_val, [(1, SIDE_DAWN, 1289), (2, SIDE_DAWN, 1290), (3, 0, 1291)]);
+    }
+
+    #[test]
+    fn advance_lowered_phase_minutes_preserves_festival_prizes_and_cycle_side_effects() {
+        let mut cfg = SevenSignsConfig::default();
+        cfg.phase_minutes = 5;
+        cfg.change_hour = 18;
+
+        for prev_next in [120 * 60_000_i64, 7 * 86_400_000_i64] {
+            // SSQ_PREPARE with skewed/lowered next_ms must still run the SSQ_COMPETE
+            // payout + cleanup hook instead of collapsing PREPARE -> RESULTS in one step.
+            let mut st = SevenSignsState {
+                initialized: true,
+                cycle: 1,
+                period: SSQ_PREPARE,
+                start_ms: 0,
+                next_ms: prev_next,
+                ..SevenSignsState::default()
+            };
+            st.players.insert(
+                42,
+                SsqPlayer {
+                    side: SIDE_DAWN,
+                    seal: 1,
+                    contribution: 100,
+                    ..SsqPlayer::default()
+                },
+            );
+            st.festival_scores.insert(
+                (0, SIDE_DAWN),
+                FestivalScoreEntry {
+                    score: 10,
+                    members: vec![42],
+                },
+            );
+            st.festival_pots.insert(0, 60_000);
+            st.festival_mob_tags.insert(
+                999,
+                ssq_core::FestivalTag {
+                    key: "2-0".to_string(),
+                    start: 0,
+                    delay: 0,
+                    offerings: 1,
+                    counted: false,
+                    respawn: None,
+                },
+            );
+            st.advance(&cfg, prev_next);
+            // Because `prev_next` (120m / 7d) exceeds multiple 5m phases, `advance`
+            // runs multiple single-step transitions until `next_ms > prev_next`;
+            // the critical invariant is that Cycle 1's SSQ_COMPETE -> SSQ_RESULTS
+            // hook ran (recording the prize batch, clearing mob tags, and leaving
+            // `bonus == 0` so player 42 is not carried over).
+            assert!(st.cycle >= 2);
+            assert!(st.festival_mob_tags.is_empty());
+            assert_eq!(st.pending_prize_batches.len(), 1);
+            assert_eq!(st.pending_prize_batches[0].0, 1);
+            assert_eq!(st.pending_prize_batches[0].1, vec![(0, vec![(42, 60_000)])]);
+            assert!(!st.players.contains_key(&42));
+
+            // SSQ_RESULTS with skewed/lowered next_ms must still run the SSQ_VALIDATE
+            // cycle-reset hook (cycle bump, score/pot clear, carry_over_unclaimed_players).
+            let mut st_res = SevenSignsState {
+                initialized: true,
+                cycle: 1,
+                period: SSQ_RESULTS,
+                start_ms: 0,
+                next_ms: prev_next,
+                winner: SIDE_DAWN,
+                owners: [0, SIDE_DAWN, 0, 0],
+                previous_owners: Some([0; 4]),
+                db_hydrated: true,
+                ..SevenSignsState::default()
+            };
+            st_res.players.insert(
+                7,
+                SsqPlayer {
+                    side: SIDE_DAWN,
+                    seal: 1,
+                    credit: 500,
+                    ..SsqPlayer::default()
+                },
+            );
+            st_res.players.insert(
+                8,
+                SsqPlayer {
+                    side: SIDE_DUSK,
+                    seal: 2,
+                    ..SsqPlayer::default()
+                },
+            );
+            st_res.festival_scores.insert(
+                (0, SIDE_DAWN),
+                FestivalScoreEntry {
+                    score: 10,
+                    members: vec![7],
+                },
+            );
+            st_res.festival_pots.insert(0, 60_000);
+            st_res.advance(&cfg, prev_next);
+            assert!(st_res.cycle >= 2);
+            assert!(st_res.festival_scores.is_empty());
+            assert!(st_res.festival_pots.is_empty());
+            assert!(!st_res.db_hydrated);
+            assert!(st_res.players.contains_key(&7));
+            assert!(!st_res.players.contains_key(&8));
+        }
     }
 }

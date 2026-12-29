@@ -5073,8 +5073,7 @@ pub(super) mod tests {
         assert_eq!(relation & 0x18000, 0);
         assert_eq!(auto_atk, 0);
 
-        // Canonical C4 runtime target: no 5-day server redeclare cooldown (`C4_SERVER_REDECLARE_COOLDOWN_CHECK == false`).
-        assert!(!l2_clan_core::clan_rules_ext::C4_SERVER_REDECLARE_COOLDOWN_CHECK);
+        // Canonical C4 runtime target: no 5-day server redeclare cooldown.
         assert!(runtime
             .store
             .lock()

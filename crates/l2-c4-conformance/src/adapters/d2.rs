@@ -47,8 +47,8 @@ use l2_items_core::npc_shop_buy_lists_data::{
     NPC_SHOPS as SHOP_NPC_SHOPS,
 };
 use l2_siege_core::tax::{
-    display_price, distribute_tax, purchase_charge, quote_changed, shop_tax_quote, tax_limit_pct,
-    tax_quote, CastleFinance, ShopTaxQuote,
+    display_price_at_rate, distribute_tax, effective_tax_pct, purchase_charge, quote_changed,
+    shop_tax_quote, tax_limit_pct, tax_quote, CastleFinance, ShopTaxQuote,
 };
 use l2_world_data::{DropGroup, DropItemEntry};
 use serde_json::{json, Value};
@@ -1093,7 +1093,7 @@ fn shop_castle_tax(vector: &Value) -> Outcome {
         let tax_pct = i(vector, "taxPct").unwrap_or(0);
         let limit = i(vector, "taxLimitPct").unwrap_or(0);
         let tax = tax_quote(price, tax_pct, limit);
-        let display = display_price(price, tax_pct, limit);
+        let display = display_price_at_rate(price, effective_tax_pct(tax_pct, limit));
         if let Some(x) = expected.get("tax").and_then(as_i64) {
             cmp_i("tax", x, tax, &mut diffs);
         }
@@ -1107,7 +1107,7 @@ fn shop_castle_tax(vector: &Value) -> Outcome {
         let count = i(vector, "count").unwrap_or(0);
         let tax_pct = i(vector, "taxPct").unwrap_or(0);
         let limit = i(vector, "taxLimitPct").unwrap_or(0);
-        let display_unit = display_price(base, tax_pct, limit);
+        let display_unit = display_price_at_rate(base, effective_tax_pct(tax_pct, limit));
         let display_sum = display_unit.saturating_mul(count);
         let subtotal = base.saturating_mul(count);
         let charge = purchase_charge(subtotal, tax_pct, limit);

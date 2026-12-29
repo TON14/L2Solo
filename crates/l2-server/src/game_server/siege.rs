@@ -1653,11 +1653,12 @@ use l2_economy_verified::siege_mass_teleporter_delay_ms;
 use l2_hot_world_core::{EntitySpec, FLAG_ALIVE, FLAG_NPC, FLAG_SIEGE_GUARD};
 use l2_siege_core::catalog_data::{CatalogArtifactDef, CatalogDoorDef, CatalogTowerDef};
 use l2_siege_core::rules::{
-    castle_door_repair_cost, castle_door_upgrade_spec, check_hq_placement,
+    castle_door_repair_cost, castle_door_upgrade_spec, check_hq_placement, check_seal_of_ruler,
     check_seal_of_ruler_within, check_wyvern_mount, evaluate_artifact_capture,
     evaluate_siege_guard_respawn, scale_siege_door_hp, siege_hq_max_hp, ADVANCED_HEADQUARTERS,
-    HEADQUARTERS, SEAL, SEAL_OF_RULER_EFFECTIVE_RANGE, SIEGE_HQ_NPC_ID, SIEGE_SUMMONS,
-    WYVERN_MOUNT_CRYSTAL_COUNT, WYVERN_MOUNT_CRYSTAL_ID, WYVERN_NPC_ID,
+    HEADQUARTERS, SEAL, SEAL_OF_RULER_EFFECTIVE_RANGE, SEAL_OF_RULER_MAX_DISTANCE,
+    SIEGE_HQ_NPC_ID, SIEGE_SUMMONS, WYVERN_MOUNT_CRYSTAL_COUNT, WYVERN_MOUNT_CRYSTAL_ID,
+    WYVERN_NPC_ID,
 };
 use l2_siege_core::tax::{
     castle_tax_schedule, compute_castle_tax_report, tax_limit_pct, ADEN_CASTLE_ID, MAX_ADENA,
@@ -4069,17 +4070,31 @@ fn validate_siege_skill_target_with_seal_range(
                 .and_then(|oid| state.npc_world.siege_runtime.doors.get(oid))
                 .is_none_or(|d| d.open || d.is_destroyed())
         });
-    if !check_seal_of_ruler_within(
-        true,
-        is_leader,
-        clan_level,
-        distance,
-        max_seal_distance,
-        los,
-        outer_door_open,
-        required_inner_open,
-        already_own_seal,
-    ) {
+    let seal_ok = if max_seal_distance == SEAL_OF_RULER_MAX_DISTANCE {
+        check_seal_of_ruler(
+            true,
+            is_leader,
+            clan_level,
+            distance,
+            los,
+            outer_door_open,
+            required_inner_open,
+            already_own_seal,
+        )
+    } else {
+        check_seal_of_ruler_within(
+            true,
+            is_leader,
+            clan_level,
+            distance,
+            max_seal_distance,
+            los,
+            outer_door_open,
+            required_inner_open,
+            already_own_seal,
+        )
+    };
+    if !seal_ok {
         return Err("Seal of Ruler preconditions not met.");
     }
     Ok((ax, ay, az, 25.0))

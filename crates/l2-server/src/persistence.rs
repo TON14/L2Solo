@@ -685,7 +685,8 @@ fn serialize_macro_commands(commands: &[MacroCommandRecord]) -> String {
 }
 
 use l2_clan_core::lifecycle::{
-    clan_crest_id_from_seed, CLAN_CREST_CLEARED_ID, MAX_CLAN_CREST_ID, MIN_CLAN_CREST_ID,
+    clan_crest_id_from_seed, is_high_range_crest_id, CLAN_CREST_CLEARED_ID, MAX_CLAN_CREST_ID,
+    MIN_CLAN_CREST_ID,
 };
 #[cfg(test)]
 use l2_clan_core::lifecycle::CLAN_CREST_ID_SPAN;
@@ -723,7 +724,7 @@ fn allocate_clan_crest_id(tx: &Transaction<'_>, base_seed: u64) -> io::Result<i3
             )
             .optional()
             .map_err(sql_err)?;
-        if taken.is_none() {
+        if taken.is_none() && is_high_range_crest_id(candidate) {
             return Ok(candidate);
         }
     }
@@ -744,12 +745,15 @@ fn allocate_clan_crest_id(tx: &Transaction<'_>, base_seed: u64) -> io::Result<i3
                 "clan crest id space exhausted",
             )
         })?;
-    i32::try_from(next).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "clan crest id space exhausted",
-        )
-    })
+    i32::try_from(next)
+        .ok()
+        .filter(|&id| is_high_range_crest_id(id))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "clan crest id space exhausted",
+            )
+        })
 }
 
 #[derive(Clone, Debug, Default)]
