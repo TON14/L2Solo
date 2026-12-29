@@ -8139,14 +8139,204 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         ),
     );
 
-    // NEW-4.8: GeodataWorld::default().fail_closed_missing_regions() defaults to false so servers
-    // and tests without .l2j files stay playable; keep honestly false.
-    let geo_fail_closed = l2_geodata_core::GeodataWorld::default().fail_closed_missing_regions();
+    // NEW-4.8: Strict diagonal AND corner blocking, Euclidean 16u/2u walk stepping,
+    // floating/swimming surface clamp + 32u max climb, and dynamic door barriers.
+    // (`fail_closed_missing_regions_default` intentionally remains false to preserve the
+    // `missing-region-treated-clear` contract for servers/tests without `.l2j` files.)
+    let geo_diag_ok = {
+        let empty_b = l2_geodata_core::DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+        let make_diag_world = |blocked_cell: Option<(usize, usize)>| {
+            let mut idx = vec![0i32; 65_536];
+            let z_open = (((-100i16 / 8) << 4) as u16 & 0xFFF0) | 0x0F;
+            let z_closed = (((-100i16 / 8) << 4) as u16) & 0xFFF0;
+            let mut bytes = vec![1u8];
+            for cx in 0..8 {
+                for cy in 0..8 {
+                    let raw = if blocked_cell == Some((cx, cy)) {
+                        z_closed
+                    } else {
+                        z_open
+                    };
+                    bytes.extend_from_slice(&raw.to_le_bytes());
+                }
+            }
+            let flat_off = bytes.len() as i32;
+            bytes.push(0u8);
+            bytes.extend_from_slice(&(-100i16).to_le_bytes());
+            for (i, slot) in idx.iter_mut().enumerate() {
+                *slot = if i == 0 { 0 } else { flat_off };
+            }
+            let mut world = l2_geodata_core::GeodataWorld::new();
+            let registered = world.register_region(20, 18, idx, bytes).is_ok();
+            (world, registered)
+        };
+        let (open_w, r0) = make_diag_world(None);
+        let (bx_w, r1) = make_diag_world(Some((1, 0)));
+        let (by_w, r2) = make_diag_world(Some((0, 1)));
+        r0 && r1
+            && r2
+            && matches!(
+                open_w.walk_straight(8.0, 8.0, -100.0, 24.0, 24.0, -100.0, empty_b),
+                l2_geodata_core::WalkStraightOutcome::Result { reached: true, .. }
+            )
+            && matches!(
+                bx_w.walk_straight(8.0, 8.0, -100.0, 24.0, 24.0, -100.0, empty_b),
+                l2_geodata_core::WalkStraightOutcome::Result { reached: false, stop_cx: 0, stop_cy: 0, .. }
+            )
+            && matches!(
+                by_w.walk_straight(8.0, 8.0, -100.0, 24.0, 24.0, -100.0, empty_b),
+                l2_geodata_core::WalkStraightOutcome::Result { reached: false, stop_cx: 0, stop_cy: 0, .. }
+            )
+    };
+    let geo_euclid_16_2_ok = {
+        let empty_b = l2_geodata_core::DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+        let mut idx = vec![0i32; 65_536];
+        let z_open = (((-100i16 / 8) << 4) as u16 & 0xFFF0) | 0x0F;
+        let z_closed = (((-100i16 / 8) << 4) as u16) & 0xFFF0;
+        let mut bytes = vec![1u8];
+        for cx in 0..8 {
+            for cy in 0..8 {
+                let raw = if cx == 0 && cy == 1 { z_closed } else { z_open };
+                bytes.extend_from_slice(&raw.to_le_bytes());
+            }
+        }
+        let flat_off = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-100i16).to_le_bytes());
+        for (i, slot) in idx.iter_mut().enumerate() {
+            *slot = if i == 0 { 0 } else { flat_off };
+        }
+        let mut world = l2_geodata_core::GeodataWorld::new();
+        world.register_region(20, 18, idx, bytes).is_ok()
+            && matches!(
+                world.walk_straight(15.0, 14.0, -100.0, 24.0, 20.0, -100.0, empty_b),
+                l2_geodata_core::WalkStraightOutcome::Result { reached: true, stop_cx: 1, stop_cy: 1, .. }
+            )
+            && matches!(
+                world.walk_straight(8.0, 8.0, -100.0, 24.0, 24.0, -100.0, empty_b),
+                l2_geodata_core::WalkStraightOutcome::Result { reached: false, stop_cx: 0, stop_cy: 0, .. }
+            )
+    };
+    let geo_floating_ok = {
+        let empty_b = l2_geodata_core::DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+        let mut idx = vec![0i32; 65_536];
+        let mut bytes = vec![0u8];
+        bytes.extend_from_slice(&(-200i16).to_le_bytes());
+        let off_32 = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-168i16).to_le_bytes());
+        let off_33 = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-167i16).to_le_bytes());
+        idx[256] = off_32; // block (1, 0): x=128..255 (+32u)
+        idx[512] = off_33; // block (2, 0): x=256..383 (+33u)
+        let mut world = l2_geodata_core::GeodataWorld::new();
+        let registered = world.register_region(20, 18, idx, bytes).is_ok();
+        let climb_32_water = matches!(
+            world.walk_straight_floating(120.0, 40.0, -200.0, 136.0, 40.0, -168.0, Some(-100.0), empty_b),
+            l2_geodata_core::WalkStraightOutcome::Result { reached: true, .. }
+        );
+        let climb_32_dry = matches!(
+            world.walk_straight_floating(120.0, 40.0, -200.0, 136.0, 40.0, -168.0, None, empty_b),
+            l2_geodata_core::WalkStraightOutcome::Result { reached: false, .. }
+        );
+        let clamp_surface = matches!(
+            world.walk_straight_floating(120.0, 40.0, -200.0, 136.0, 40.0, -120.0, Some(-180.0), empty_b),
+            l2_geodata_core::WalkStraightOutcome::Result { reached: true, stop_cz, .. }
+                if (stop_cz - (-180.0)).abs() < 1e-6
+        );
+        let mut idx_33 = vec![0i32; 65_536];
+        let mut bytes_33 = vec![0u8];
+        bytes_33.extend_from_slice(&(-200i16).to_le_bytes());
+        let off_167 = bytes_33.len() as i32;
+        bytes_33.push(0u8);
+        bytes_33.extend_from_slice(&(-167i16).to_le_bytes());
+        idx_33[256] = off_167;
+        let mut w33 = l2_geodata_core::GeodataWorld::new();
+        let reg33 = w33.register_region(20, 18, idx_33, bytes_33).is_ok();
+        let climb_33_blocked = matches!(
+            w33.walk_straight_floating(120.0, 40.0, -200.0, 136.0, 40.0, -167.0, Some(-100.0), empty_b),
+            l2_geodata_core::WalkStraightOutcome::Result { reached: false, .. }
+        );
+        registered
+            && reg33
+            && (l2_geodata_core::FLOATING_MAX_CLIMB - 32.0).abs() < 1e-6
+            && climb_32_water
+            && climb_32_dry
+            && clamp_surface
+            && climb_33_blocked
+    };
+    let geo_barrier_ok = {
+        let idx = vec![0i32; 65_536];
+        let mut bytes = vec![0u8];
+        bytes.extend_from_slice(&(-3000i16).to_le_bytes());
+        let mut world = l2_geodata_core::GeodataWorld::new();
+        let reg = world.register_region(20, 18, idx, bytes).is_ok();
+        let door_set = world
+            .set_siege_castles(vec![l2_geodata_core::CastleBarriers {
+                bounds: [1000.0, 900.0, -3200.0, 1160.0, 1100.0, -2800.0],
+                doors: vec![l2_geodata_core::CastleDoorPlane {
+                    pos_x: 1080.0,
+                    pos_y: 1000.0,
+                    pos_z: -3000.0,
+                    tx: 0.0,
+                    ty: 1.0,
+                    nx: -1.0,
+                    ny: 0.0,
+                    min_z: -3200.0,
+                    max_z: -2800.0,
+                    min_along: 900.0,
+                    max_along: 1100.0,
+                    plane: -1080.0,
+                }],
+            }])
+            .is_ok();
+        let closed_b = l2_geodata_core::DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[1],
+            clan_hall_closed_mask: 0,
+        };
+        let open_b = l2_geodata_core::DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[0],
+            clan_hall_closed_mask: 0,
+        };
+        reg && door_set
+            && matches!(
+                world.walk_straight(1000.0, 1000.0, -3000.0, 1160.0, 1000.0, -3000.0, closed_b),
+                l2_geodata_core::WalkStraightOutcome::Result { reached: false, .. }
+            )
+            && matches!(
+                world.walk_straight(1000.0, 1000.0, -3000.0, 1160.0, 1000.0, -3000.0, open_b),
+                l2_geodata_core::WalkStraightOutcome::Result { reached: true, .. }
+            )
+            && matches!(
+                world.walk_straight_floating(1000.0, 1000.0, -3000.0, 1160.0, 1000.0, -3000.0, Some(-2900.0), closed_b),
+                l2_geodata_core::WalkStraightOutcome::Result { reached: false, .. }
+            )
+            && matches!(
+                world.walk_straight_floating(1000.0, 1000.0, -3000.0, 1160.0, 1000.0, -3000.0, Some(-2900.0), open_b),
+                l2_geodata_core::WalkStraightOutcome::Result { reached: true, .. }
+            )
+    };
+    let n48_ok = geo_diag_ok && geo_euclid_16_2_ok && geo_floating_ok && geo_barrier_ok;
     record(
         "NEW-4.8",
-        geo_fail_closed,
+        n48_ok,
         format!(
-            "fail_closed_missing_regions_default={geo_fail_closed} (expected true); diagonal LOS slope threshold=64 (expected 26/32/48)"
+            "diag_and={geo_diag_ok} euclid_16_2={geo_euclid_16_2_ok} floating_clamp_32={geo_floating_ok} dynamic_barriers={geo_barrier_ok}"
         ),
     );
 
@@ -9997,16 +10187,12 @@ const BOAT_DEFS: &[BoatDef] = &[
 
         let skills = load_skills(&data_dir).expect("load_skills");
         let probes = load_ledger_probes(&skills);
-        for id in ["NEW-4.8"] {
-            let p = probes.get(id).unwrap_or_else(|| panic!("missing honest-false probe {id}"));
-            assert!(!p.passed, "blocked conflict item {id} must honestly report false on current HEAD");
-        }
         for id in [
             "P1-10", "P1-11", "P1-16", "P1-M01", "NEW-1.1", "NEW-1.5", "NEW-1.6", "NEW-1.8",
             "NEW-1.11", "NEW-1.12", "NEW-1.13b", "NEW-1.13c", "NEW-2.4", "NEW-2.5", "NEW-2.6",
             "NEW-2.7", "NEW-2.9", "NEW-2.11", "NEW-2.12", "NEW-2.13", "NEW-2.14", "NEW-3.1",
             "NEW-3.4", "NEW-3.10", "NEW-3.11", "NEW-4.1", "NEW-4.2", "NEW-4.3", "NEW-4.4",
-            "NEW-4.5", "NEW-4.6", "NEW-4.7", "NEW-4.9",
+            "NEW-4.5", "NEW-4.6", "NEW-4.7", "NEW-4.8", "NEW-4.9",
         ] {
             let p = probes.get(id).unwrap_or_else(|| panic!("missing fixed probe {id}"));
             assert!(p.passed, "fixed probe {id} failed: {}", p.detail);

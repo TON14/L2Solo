@@ -970,11 +970,31 @@ pub(super) fn start_player_move_to(
     // (C4 water volumes routinely exceed 128 units depth) while still
     // rejecting closed wall cells (`nswe == 0`) and virtual obstacles; dry-land
     // destinations always enforce the 128-unit Z-delta even if `session.in_water`.
-    let start_in_water_zone = !is_flying
-        && l2_world_data::zones::point_in_water_zones(water_zones, cur_x, cur_y, cur_z);
-    let in_water_zone = !is_flying
-        && l2_world_data::zones::point_in_water_zones(water_zones, dst_x, dst_y, dst_z);
+    let water_surface_height = |x: i32, y: i32, z: i32| -> Option<f64> {
+        water_zones
+            .iter()
+            .filter(|zone| l2_world_data::zones::water_zone_contains(zone, x, y, z))
+            .map(|zone| f64::from(zone.max_z))
+            .reduce(f64::max)
+    };
+    let start_water_surface = if is_flying {
+        None
+    } else {
+        water_surface_height(cur_x, cur_y, cur_z)
+    };
+    let end_water_surface = if is_flying {
+        None
+    } else {
+        water_surface_height(dst_x, dst_y, dst_z)
+    };
+    let start_in_water_zone = start_water_surface.is_some();
+    let in_water_zone = end_water_surface.is_some();
     let both_in_water = start_in_water_zone && in_water_zone;
+    let swim_surface_height = if both_in_water {
+        end_water_surface
+    } else {
+        None
+    };
     let max_z_diff = if in_water_zone { u32::MAX } else { 128 };
     if !is_flying
         && (state.geodata.is_in_virtual_obstacle(dst_x, dst_y)
@@ -988,9 +1008,17 @@ pub(super) fn start_player_move_to(
         return false;
     }
     let (can_walk_straight, clamped_end) = if has_geo_from && has_geo_to {
-        state
-            .geodata
-            .walk_straight_end((cur_x, cur_y, start_cell_z), (dst_x, dst_y, end_cell_z))
+        if both_in_water {
+            state.geodata.walk_straight_floating_end(
+                (cur_x, cur_y, cur_z),
+                (dst_x, dst_y, dst_z),
+                swim_surface_height,
+            )
+        } else {
+            state
+                .geodata
+                .walk_straight_end((cur_x, cur_y, start_cell_z), (dst_x, dst_y, end_cell_z))
+        }
     } else {
         (true, (dst_x, dst_y, dst_z))
     };
@@ -1003,8 +1031,12 @@ pub(super) fn start_player_move_to(
             to_y: dst_y,
             dst_z: f64::from(dst_z),
             // Only apply collision-height offset when geodata is loaded to snap back to floor_z;
-            // without `.l2j` regions, adding `actor.size` unconditionally floats characters upward.
-            size: if has_geo_from && has_geo_to { actor_size } else { 0.0 },
+            // without `.l2j` regions or while swimming, adding `actor.size` floats actors upward.
+            size: if has_geo_from && has_geo_to && !both_in_water {
+                actor_size
+            } else {
+                0.0
+            },
             has_geo_from,
             has_geo_to,
             start_cell_z,
@@ -1012,14 +1044,15 @@ pub(super) fn start_player_move_to(
             can_walk_straight,
             flying: is_flying,
             state_water: false,
-            in_water: false,
+            in_water: both_in_water,
             boat: false,
             boat_id: 0,
         },
     );
-    // Clamp non-underwater movement (including dry-land-to-water transitions)
-    // across solid geodata walls/cliffs to the last walkable cell.
-    if has_geo_from && has_geo_to && !both_in_water && !can_walk_straight {
+    // Clamp movement (dry-land/coastal `walk_straight_end` and underwater
+    // `walk_straight_floating_end`) across solid geodata walls, closed doors, and
+    // cliffs to the last valid cell.
+    if has_geo_from && has_geo_to && !can_walk_straight {
         let (sx, sy, sz) = clamped_end;
         let step_dist = (f64::from(sx) - f64::from(cur_x)).hypot(f64::from(sy) - f64::from(cur_y));
         if step_dist < 16.0 || state.geodata.is_in_virtual_obstacle(sx, sy) {
@@ -1032,7 +1065,6 @@ pub(super) fn start_player_move_to(
         dst_z = sz;
     } else if !is_flying
         && !within_geo_cap
-        && !both_in_water
         && move_dist.is_finite()
         && move_dist > 0.0
         && state.geodata.has_region_for(cur_x, cur_y)
@@ -1044,10 +1076,20 @@ pub(super) fn start_player_move_to(
             cur_x.saturating_add(f64_to_i32((f64::from(dst_x) - f64::from(cur_x)) * scale));
         let probe_y =
             cur_y.saturating_add(f64_to_i32((f64::from(dst_y) - f64::from(cur_y)) * scale));
+        let probe_z =
+            cur_z.saturating_add(f64_to_i32((f64::from(dst_z) - f64::from(cur_z)) * scale));
+        let probe_water_surface = water_surface_height(probe_x, probe_y, probe_z);
         let scz = state.geodata.floor_z(cur_x, cur_y, cur_z).unwrap_or(cur_z);
         let pcz = state.geodata.floor_z(probe_x, probe_y, cur_z).unwrap_or(cur_z);
-        let (reached, (sx, sy, sz)) =
-            state.geodata.walk_straight_end((cur_x, cur_y, scz), (probe_x, probe_y, pcz));
+        let (reached, (sx, sy, sz)) = if start_in_water_zone && probe_water_surface.is_some() {
+            state.geodata.walk_straight_floating_end(
+                (cur_x, cur_y, cur_z),
+                (probe_x, probe_y, probe_z),
+                probe_water_surface,
+            )
+        } else {
+            state.geodata.walk_straight_end((cur_x, cur_y, scz), (probe_x, probe_y, pcz))
+        };
         if !reached {
             let step_dist =
                 (f64::from(sx) - f64::from(cur_x)).hypot(f64::from(sy) - f64::from(cur_y));
@@ -1063,6 +1105,12 @@ pub(super) fn start_player_move_to(
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return false;
+        } else if start_in_water_zone && probe_water_surface.is_some() {
+            dst_x = probe_x;
+            dst_y = probe_y;
+            dst_z = probe_water_surface
+                .map(|sh| probe_z.min(f64_to_i32(sh)))
+                .unwrap_or(probe_z);
         } else {
             dst_x = probe_x;
             dst_y = probe_y;
@@ -2154,6 +2202,220 @@ mod tests {
             }),
             "long move must clamp outside obelisk boundary, got {dest_probe_obs:?}"
         );
+    }
+
+    #[test]
+    fn start_player_move_to_swimming_enforces_climb_wall_surface_and_door_barriers() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data =
+            Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load real data dir"));
+        let temp = super::super::tests::TempDirGuard::new("move_swim_guard");
+        let (mut store, _) = WorldStore::open(&temp.path.join("world.sqlite")).unwrap();
+        store.set_world_data(Arc::clone(&world_data));
+        store.ensure_account("headless_sw1", "test").unwrap();
+        let ch = store
+            .create_character(NewCharacterSpec {
+                username: "headless_sw1".to_string(),
+                name: "HeadlessSwim1".to_string(),
+                class_id: 0,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 20,
+                hp: 80.0,
+                max_hp: 80.0,
+                mp: 30.0,
+                max_mp: 30.0,
+                cp: 32.0,
+                max_cp: 32.0,
+                loc_x: 64,
+                loc_y: 40,
+                loc_z: -200,
+                starter_items: vec![],
+                starter_skills: vec![],
+                starter_shortcuts: vec![],
+            })
+            .unwrap();
+        let char_id = ch.id;
+        let (_, view) = build_user_info_and_view(&ch, &world_data, 0);
+
+        let wall_clock = WallClock::new();
+        let start_ms = wall_clock.now_ms();
+        let mut state = WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::new(),
+            char_to_conn: HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: NpcWorld::new(start_ms),
+            ground_items: GroundItemWorld::new(),
+            geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(start_ms),
+            wall_clock,
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: start_ms,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let conn_id = 78u64;
+        let mut sess = ConnSession::new([0u8; 8]);
+        sess.phase = ConnPhase::InWorld;
+        sess.username = Some("headless_sw1".to_string());
+        sess.selected_char_id = Some(char_id);
+        sess.actor = Some(view);
+        state.sessions.insert(conn_id, sess);
+        state.char_to_conn.insert(char_id, conn_id);
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: char_id as u32,
+            flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+            hp: 80.0,
+            max_hp: 80.0,
+            mp: 30.0,
+            max_mp: 30.0,
+            cp: 32.0,
+            max_cp: 32.0,
+            hp_regen: 2.0,
+            mp_regen: 1.0,
+            cp_regen: 1.0,
+            x: 64.0,
+            y: 40.0,
+            z: -200.0,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+
+        // Region (20, 18) layout (block index = (bx << 8) + by):
+        // - default blocks: flat z = -200
+        // - block (1, 0) [x=128..255, y=0..127]: flat z = -168 (+32u climb)
+        // - block (1, 1) [x=128..255, y=128..255]: flat z = -167 (+33u climb)
+        // - block (1, 2) [x=128..255, y=256..383]: complex closed wall (nswe = 0, z = -200)
+        // - block (0, 3) [x=0..127, y=384..511]: flat z = -120
+        // - block (1, 3) [x=128..255, y=384..511]: flat z = -50 (above surface -100)
+        let mut idx = vec![0i32; 256 * 256];
+        let mut bytes = vec![0u8];
+        bytes.extend_from_slice(&(-200i16).to_le_bytes());
+        let off_32 = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-168i16).to_le_bytes());
+        let off_33 = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-167i16).to_le_bytes());
+        let off_closed = bytes.len() as i32;
+        bytes.push(1u8);
+        let raw_closed = (((-200i16) << 1) as u16) & 0xfff0;
+        for _ in 0..64 {
+            bytes.extend_from_slice(&raw_closed.to_le_bytes());
+        }
+        let off_120 = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-120i16).to_le_bytes());
+        let off_50 = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-50i16).to_le_bytes());
+        idx[1 << 8] = off_32;
+        idx[(1 << 8) + 1] = off_33;
+        idx[(1 << 8) + 2] = off_closed;
+        idx[3] = off_120;
+        idx[(1 << 8) + 3] = off_50;
+        state.geodata.register_test_region(20, 18, idx, bytes).unwrap();
+
+        let water = [l2_world_data::zones::WaterZone {
+            id: 77,
+            shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+            min_x: 0,
+            max_x: 1000,
+            min_y: 0,
+            max_y: 1000,
+            min_z: -500,
+            max_z: -100,
+        }];
+        let move_dest = |cmds: &[OutboundCmd]| -> Option<(i32, i32, i32)> {
+            cmds.iter().find_map(|cmd| {
+                let OutboundCmd::Send(_, frame) = cmd else { return None };
+                let body = unframe_body(frame).ok()?;
+                (body.first() == Some(&0x01) && body.len() >= 17).then(|| {
+                    (
+                        i32::from_le_bytes([body[5], body[6], body[7], body[8]]),
+                        i32::from_le_bytes([body[9], body[10], body[11], body[12]]),
+                        i32::from_le_bytes([body[13], body[14], body[15], body[16]]),
+                    )
+                })
+            })
+        };
+        let has_action_failed = |cmds: &[OutboundCmd]| -> bool {
+            cmds.iter().any(|cmd| {
+                matches!(cmd, OutboundCmd::Send(_, frame)
+                    if unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x25))
+            })
+        };
+
+        // 1. Positive control: +32u seabed climb succeeds underwater.
+        let mut out = Vec::new();
+        assert!(start_player_move_to(&mut state, conn_id, 160, 40, -168, &water, &mut out));
+        assert_eq!(move_dest(&out), Some((160, 40, -168)));
+
+        // 2. Negative control: +33u seabed climb clamps before x=128.
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 160.0, -200.0);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 160, 160, -167, &water, &mut out));
+        assert!(
+            move_dest(&out).is_some_and(|(x, _, z)| x > 64 && x < 128 && z <= -100),
+            "+33u underwater climb must clamp before x=128, got {:?}",
+            move_dest(&out)
+        );
+
+        // 3. Underwater closed wall block (nswe == 0) clamps before x=128.
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 300.0, -200.0);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 300, 300, -200, &water, &mut out));
+        assert!(
+            move_dest(&out).is_some_and(|(x, _, z)| x > 64 && x < 128 && z <= -100),
+            "underwater closed wall must clamp before x=128, got {:?}",
+            move_dest(&out)
+        );
+
+        // 4. Water-surface clamping: seabed rises to -50 above surface -100 from -120 (+20u clamped).
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 420.0, -120.0);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 160, 420, -100, &water, &mut out));
+        assert_eq!(move_dest(&out), Some((160, 420, -100)));
+
+        // 5. Mid-water swim depth preserved (not snapped down to seabed -200 or shifted by actor.size).
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 40.0, -150.0);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 100, 40, -120, &water, &mut out));
+        assert_eq!(move_dest(&out), Some((100, 40, -120)));
+
+        // 6. Closed dynamic door underwater blocks swim; opening door permits swim.
+        state.geodata.hydrate_garden_of_eva_barriers(
+            vec![[100.0, 560.0, -500.0, 102.0, 680.0, 0.0]],
+            true,
+        );
+        let _ = state.hot_world.set_position(char_id as u32, 64.0, 620.0, -200.0);
+        out.clear();
+        assert!(!start_player_move_to(&mut state, conn_id, 200, 620, -200, &water, &mut out));
+        assert!(has_action_failed(&out), "closed underwater door must emit ActionFailed");
+        state.geodata.set_garden_closed(false);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 200, 620, -200, &water, &mut out));
+        assert_eq!(move_dest(&out), Some((200, 620, -200)));
     }
 
     #[test]
