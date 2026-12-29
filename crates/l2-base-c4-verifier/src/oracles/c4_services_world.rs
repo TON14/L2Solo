@@ -4941,6 +4941,19 @@ fn check_4_19_escape_soe_bsoe_unstuck(
     Ok("SoE (2013/20s), BSoE (2036/200ms), /unstuck (2099/300s), dead guard, and karma PK-point recall verified".to_string())
 }
 
+fn merge_sub_ctx(ctx: &mut OracleCtx, mut sub: OracleCtx) {
+    ctx.checks.append(&mut sub.checks);
+    if let Some(tail) = sub.server_log_tail {
+        match &mut ctx.server_log_tail {
+            Some(existing) => {
+                existing.push_str("\n---\n");
+                existing.push_str(&tail);
+            }
+            None => ctx.server_log_tail = Some(tail),
+        }
+    }
+}
+
 pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let start = Instant::now();
     let mut ctx = OracleCtx::new(GROUP);
@@ -4990,6 +5003,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let need_eval_rec = config.matches_check("c4_services_world::evaluate_recommend");
     let need_chat_all = config.matches_check("c4_services_world::chat_channels_all");
     let need_ch_doors = config.matches_check("c4_services_world::clan_hall_doors_and_catalog");
+    let need_skill_trainer = config.matches_check("c4_services_world::skill_trainer_learning");
+    let need_quest_e2e = config.matches_check("c4_services_world::quest_playthroughs_e2e");
+    let need_class_sub = config.matches_check("c4_services_world::class_transfers_1_2_3")
+        || config.matches_check("c4_services_world::subclass_system");
     let need_main_harness = all_ids
         .iter()
         .copied()
@@ -4999,226 +5016,336 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 && id != "c4_services_world::evaluate_recommend"
                 && id != "c4_services_world::chat_channels_all"
                 && id != "c4_services_world::clan_hall_doors_and_catalog"
+                && id != "c4_services_world::skill_trainer_learning"
+                && id != "c4_services_world::quest_playthroughs_e2e"
+                && id != "c4_services_world::class_transfers_1_2_3"
+                && id != "c4_services_world::subclass_system"
         })
         .any(|id| config.matches_check(id));
 
-    let _slot = config.acquire_server_slot();
-    if need_main_harness {
-    let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-services-", false) {
-        Ok(pair) => pair,
-        Err(err) => {
-            record_check(&mut ctx, "c4_services_world::harness_ready", GROUP, Err(fail_msg(err)));
-            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return ctx.into_result(&[GROUP], elapsed);
-        }
-    };
-
-    let need_shared_pair = [
-        "c4_services_world::quest_limit_16",
-        "c4_services_world::quest_registry_completeness",
-        "c4_services_world::consumable_skill_integrity",
-        "c4_services_world::skill_books_and_catalog",
-        "c4_services_world::karma_npc_refusal",
-    ]
-    .iter()
-    .any(|id| config.matches_check(id));
-
-    let db_path = harness.db_path().to_path_buf();
-    if need_shared_pair {
-        let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
-            Ok((c, _)) => c,
-            Err(err) => {
-                record_check(&mut ctx, "c4_services_world::login_char1", GROUP, Err(fail_msg(err)));
-                finalize_harness(&mut ctx, harness);
-                let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                return ctx.into_result(&[GROUP], elapsed);
+    let shard_results: Vec<(&'static str, Result<OracleCtx, ()>)> = std::thread::scope(|s| {
+        let h_main = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !need_main_harness {
+                return sub;
             }
-        };
-        let mut c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
-            Ok((c, _)) => c,
-            Err(err) => {
-                record_check(&mut ctx, "c4_services_world::login_char2", GROUP, Err(fail_msg(err)));
-                c1.close_now();
-                finalize_harness(&mut ctx, harness);
-                let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                return ctx.into_result(&[GROUP], elapsed);
+            let _slot = config.acquire_server_slot();
+            let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-services-", false) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    record_check(&mut sub, "c4_services_world::harness_ready", GROUP, Err(fail_msg(err)));
+                    return sub;
+                }
+            };
+
+            let need_shared_pair = [
+                "c4_services_world::quest_limit_16",
+                "c4_services_world::quest_registry_completeness",
+                "c4_services_world::consumable_skill_integrity",
+                "c4_services_world::skill_books_and_catalog",
+                "c4_services_world::karma_npc_refusal",
+            ]
+            .iter()
+            .any(|id| config.matches_check(id));
+
+            let db_path = harness.db_path().to_path_buf();
+            if need_shared_pair {
+                let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
+                    Ok((c, _)) => c,
+                    Err(err) => {
+                        record_check(&mut sub, "c4_services_world::login_char1", GROUP, Err(fail_msg(err)));
+                        finalize_harness(&mut sub, harness);
+                        return sub;
+                    }
+                };
+                let mut c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
+                    Ok((c, _)) => c,
+                    Err(err) => {
+                        record_check(&mut sub, "c4_services_world::login_char2", GROUP, Err(fail_msg(err)));
+                        c1.close_now();
+                        finalize_harness(&mut sub, harness);
+                        return sub;
+                    }
+                };
+
+                // Give starter adena and equip a weapon for PK/arena checks.
+                let _ = admin_give_adena(&mut c1, CHAR_1, 500_000, timeout); // best-effort setup; individual checks fail cleanly if lacking
+                if let Ok(items) = admin_shop_buy(&mut c1, "weapon-none", 1, 1, timeout)
+                    && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
+                {
+                    let _ = c1.use_item(wpn.object_id); // best-effort equip starter weapon
+                    c1.pump(Duration::from_millis(120));
+                }
+
+                // Run non-PK checks first while c1 has karma == 0.
+                if config.matches_check("c4_services_world::quest_limit_16") {
+                    let r_4_3 = check_4_3_quest_limit_16(&mut c1, timeout);
+                    record_check(&mut sub, "c4_services_world::quest_limit_16", GROUP, r_4_3);
+                }
+                if config.matches_check("c4_services_world::quest_registry_completeness") {
+                    let r_4_4 = check_4_4_quest_registry_completeness(game_port, &mut c1, &db_path, &config.data_dir, timeout);
+                    record_check(&mut sub, "c4_services_world::quest_registry_completeness", GROUP, r_4_4);
+                }
+                if config.matches_check("c4_services_world::consumable_skill_integrity") {
+                    let r_4_12 = check_4_12_consumable_skill_integrity(game_port, &mut c1, &mut c2, &db_path, &config.data_dir, timeout);
+                    record_check(&mut sub, "c4_services_world::consumable_skill_integrity", GROUP, r_4_12);
+                }
+                if config.matches_check("c4_services_world::skill_books_and_catalog") {
+                    let r_4_13 = check_4_13_skill_books_and_catalog(game_port, &mut c1, &db_path, &config.data_dir, timeout);
+                    record_check(&mut sub, "c4_services_world::skill_books_and_catalog", GROUP, r_4_13);
+                }
+                c1.logout_graceful(Duration::from_secs(3));
+                c2.logout_graceful(Duration::from_secs(3));
             }
-        };
 
-        // Give starter adena and equip a weapon for PK/arena checks.
-        let _ = admin_give_adena(&mut c1, CHAR_1, 500_000, timeout); // best-effort setup; individual checks fail cleanly if lacking
-        if let Ok(items) = admin_shop_buy(&mut c1, "weapon-none", 1, 1, timeout)
-            && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
-        {
-            let _ = c1.use_item(wpn.object_id); // best-effort equip starter weapon
-            c1.pump(Duration::from_millis(120));
-        }
-
-        // Run non-PK checks first while c1 has karma == 0.
-        if config.matches_check("c4_services_world::quest_limit_16") {
-            let r_4_3 = check_4_3_quest_limit_16(&mut c1, timeout);
-            record_check(&mut ctx, "c4_services_world::quest_limit_16", GROUP, r_4_3);
-        }
-        if config.matches_check("c4_services_world::quest_registry_completeness") {
-            let r_4_4 = check_4_4_quest_registry_completeness(game_port, &mut c1, &db_path, &config.data_dir, timeout);
-            record_check(&mut ctx, "c4_services_world::quest_registry_completeness", GROUP, r_4_4);
-        }
-        if config.matches_check("c4_services_world::consumable_skill_integrity") {
-            let r_4_12 = check_4_12_consumable_skill_integrity(game_port, &mut c1, &mut c2, &db_path, &config.data_dir, timeout);
-            record_check(&mut ctx, "c4_services_world::consumable_skill_integrity", GROUP, r_4_12);
-        }
-        if config.matches_check("c4_services_world::skill_books_and_catalog") {
-            let r_4_13 = check_4_13_skill_books_and_catalog(game_port, &mut c1, &db_path, &config.data_dir, timeout);
-            record_check(&mut ctx, "c4_services_world::skill_books_and_catalog", GROUP, r_4_13);
-        }
-        c1.logout_graceful(Duration::from_secs(3));
-        c2.logout_graceful(Duration::from_secs(3));
-    }
-
-    // Isolated D6 quest playthrough E2E check uses a dedicated synthetic account so it never taints c1/c2.
-    if config.matches_check("c4_services_world::quest_playthroughs_e2e") {
-        let r_d6 = check_d6_quest_playthroughs_e2e(game_port, &db_path, timeout);
-        record_check(&mut ctx, "c4_services_world::quest_playthroughs_e2e", GROUP, r_d6);
-    }
-
-    // Isolated D9 checks use dedicated synthetic accounts so they never taint c1/c2 or each other.
-    if config.matches_check("c4_services_world::walk_run_toggle") {
-        let r = check_d9_walk_run_toggle(game_port, timeout);
-        record_check(&mut ctx, "c4_services_world::walk_run_toggle", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::social_emotes") {
-        let r = check_d9_social_emotes(game_port, timeout);
-        record_check(&mut ctx, "c4_services_world::social_emotes", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::block_list") {
-        let r = check_d9_block_list(game_port, timeout);
-        record_check(&mut ctx, "c4_services_world::block_list", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::friend_list") {
-        let r = check_d9_friend_list(game_port, timeout);
-        record_check(&mut ctx, "c4_services_world::friend_list", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::shortcut_execution") {
-        let r = check_d9_shortcut_execution(game_port, timeout);
-        record_check(&mut ctx, "c4_services_world::shortcut_execution", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::macro_overwrite_and_cap_48") {
-        let r = check_d9_macro_overwrite_and_cap_48(game_port, timeout);
-        record_check(&mut ctx, "c4_services_world::macro_overwrite_and_cap_48", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::community_board") {
-        let r = check_d9_community_board(game_port, timeout);
-        record_check(&mut ctx, "c4_services_world::community_board", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::petitions_gm") {
-        let r = check_d9_petitions_gm(game_port, timeout);
-        record_check(&mut ctx, "c4_services_world::petitions_gm", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::boats_vehicles") {
-        let r = check_d4_boats_vehicles(game_port, &db_path, timeout);
-        record_check(&mut ctx, "c4_services_world::boats_vehicles", GROUP, r);
-    }
-    // Isolated D1 economy/stat checks use dedicated synthetic accounts (zero SQL writes).
-    if config.matches_check("c4_services_world::item_destroy") {
-        let r = check_d1_item_destroy(game_port, &db_path, timeout);
-        record_check(&mut ctx, "c4_services_world::item_destroy", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::weight_penalties") {
-        let r = check_d1_weight_penalties(game_port, timeout);
-        record_check(&mut ctx, "c4_services_world::weight_penalties", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::grade_penalties") {
-        let r = check_d1_grade_penalties(game_port, timeout);
-        record_check(&mut ctx, "c4_services_world::grade_penalties", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::inventory_warehouse_slot_limits") {
-        let r = check_d1_inventory_warehouse_slot_limits(game_port, &db_path, timeout);
-        record_check(
-            &mut ctx,
-            "c4_services_world::inventory_warehouse_slot_limits",
-            GROUP,
-            r,
-        );
-    }
-    if config.matches_check("c4_services_world::freight_delivery") {
-        let r = check_d1_freight_delivery(game_port, &db_path, timeout);
-        record_check(&mut ctx, "c4_services_world::freight_delivery", GROUP, r);
-    }
-    // Arena check runs on isolated characters and never taints c1/c2.
-    if config.matches_check("c4_services_world::environmental_zones_and_arenas") {
-        let r_4_17 = check_4_17_environmental_zones_and_arenas(game_port, &db_path, &config.data_dir, timeout);
-        record_check(&mut ctx, "c4_services_world::environmental_zones_and_arenas", GROUP, r_4_17);
-    }
-    if config.matches_check("c4_services_world::gatekeeper_teleport_execution") {
-        let r_4_18 = check_4_18_gatekeeper_teleport_execution(game_port, &db_path, timeout);
-        record_check(&mut ctx, "c4_services_world::gatekeeper_teleport_execution", GROUP, r_4_18);
-    }
-    if config.matches_check("c4_services_world::escape_soe_bsoe_unstuck") {
-        let r_4_19 = check_4_19_escape_soe_bsoe_unstuck(game_port, &db_path, timeout);
-        record_check(&mut ctx, "c4_services_world::escape_soe_bsoe_unstuck", GROUP, r_4_19);
-    }
-    // Run karma refusal on a dedicated fresh karma==0 pair (c5/c6) so full-module
-    // execution is isolated from c1's arena/PK state in check_4_17.
-    if config.matches_check("c4_services_world::karma_npc_refusal") {
-        let r_4_1 = match (
-            login_or_create_char(game_port, ACCOUNT_5, CHAR_5, 0, timeout),
-            login_or_create_char(game_port, ACCOUNT_6, CHAR_6, 0, timeout),
-        ) {
-            (Ok((mut c5, _)), Ok((mut c6, _))) => {
-                let _ = admin_give_adena(&mut c5, CHAR_5, 500_000, timeout);
-                let res = check_4_1_karma_npc_refusal(&mut c5, CHAR_5, &mut c6, CHAR_6, &db_path, timeout);
-                c5.logout_graceful(Duration::from_secs(3));
-                c6.logout_graceful(Duration::from_secs(3));
-                res
+            // Isolated D9 checks use dedicated synthetic accounts so they never taint c1/c2 or each other.
+            if config.matches_check("c4_services_world::walk_run_toggle") {
+                let r = check_d9_walk_run_toggle(game_port, timeout);
+                record_check(&mut sub, "c4_services_world::walk_run_toggle", GROUP, r);
             }
-            (Err(e), _) => Err(fail_ev("karma_npc_refusal login CHAR_5 failed", e)),
-            (Ok((mut c5, _)), Err(e)) => {
-                c5.close_now();
-                Err(fail_ev("karma_npc_refusal login CHAR_6 failed", e))
+            if config.matches_check("c4_services_world::social_emotes") {
+                let r = check_d9_social_emotes(game_port, timeout);
+                record_check(&mut sub, "c4_services_world::social_emotes", GROUP, r);
             }
-        };
-        record_check(&mut ctx, "c4_services_world::karma_npc_refusal", GROUP, r_4_1);
-    }
+            if config.matches_check("c4_services_world::block_list") {
+                let r = check_d9_block_list(game_port, timeout);
+                record_check(&mut sub, "c4_services_world::block_list", GROUP, r);
+            }
+            if config.matches_check("c4_services_world::friend_list") {
+                let r = check_d9_friend_list(game_port, timeout);
+                record_check(&mut sub, "c4_services_world::friend_list", GROUP, r);
+            }
+            if config.matches_check("c4_services_world::shortcut_execution") {
+                let r = check_d9_shortcut_execution(game_port, timeout);
+                record_check(&mut sub, "c4_services_world::shortcut_execution", GROUP, r);
+            }
+            if config.matches_check("c4_services_world::macro_overwrite_and_cap_48") {
+                let r = check_d9_macro_overwrite_and_cap_48(game_port, timeout);
+                record_check(&mut sub, "c4_services_world::macro_overwrite_and_cap_48", GROUP, r);
+            }
+            if config.matches_check("c4_services_world::community_board") {
+                let r = check_d9_community_board(game_port, timeout);
+                record_check(&mut sub, "c4_services_world::community_board", GROUP, r);
+            }
+            if config.matches_check("c4_services_world::petitions_gm") {
+                let r = check_d9_petitions_gm(game_port, timeout);
+                record_check(&mut sub, "c4_services_world::petitions_gm", GROUP, r);
+            }
+            if config.matches_check("c4_services_world::boats_vehicles") {
+                let r = check_d4_boats_vehicles(game_port, &db_path, timeout);
+                record_check(&mut sub, "c4_services_world::boats_vehicles", GROUP, r);
+            }
+            // Isolated D1 economy/stat checks use dedicated synthetic accounts (zero SQL writes).
+            if config.matches_check("c4_services_world::item_destroy") {
+                let r = check_d1_item_destroy(game_port, &db_path, timeout);
+                record_check(&mut sub, "c4_services_world::item_destroy", GROUP, r);
+            }
+            if config.matches_check("c4_services_world::weight_penalties") {
+                let r = check_d1_weight_penalties(game_port, timeout);
+                record_check(&mut sub, "c4_services_world::weight_penalties", GROUP, r);
+            }
+            if config.matches_check("c4_services_world::grade_penalties") {
+                let r = check_d1_grade_penalties(game_port, timeout);
+                record_check(&mut sub, "c4_services_world::grade_penalties", GROUP, r);
+            }
+            if config.matches_check("c4_services_world::inventory_warehouse_slot_limits") {
+                let r = check_d1_inventory_warehouse_slot_limits(game_port, &db_path, timeout);
+                record_check(
+                    &mut sub,
+                    "c4_services_world::inventory_warehouse_slot_limits",
+                    GROUP,
+                    r,
+                );
+            }
+            if config.matches_check("c4_services_world::freight_delivery") {
+                let r = check_d1_freight_delivery(game_port, &db_path, timeout);
+                record_check(&mut sub, "c4_services_world::freight_delivery", GROUP, r);
+            }
+            // Arena check runs on isolated characters and never taints c1/c2.
+            if config.matches_check("c4_services_world::environmental_zones_and_arenas") {
+                let r_4_17 = check_4_17_environmental_zones_and_arenas(game_port, &db_path, &config.data_dir, timeout);
+                record_check(&mut sub, "c4_services_world::environmental_zones_and_arenas", GROUP, r_4_17);
+            }
+            if config.matches_check("c4_services_world::gatekeeper_teleport_execution") {
+                let r_4_18 = check_4_18_gatekeeper_teleport_execution(game_port, &db_path, timeout);
+                record_check(&mut sub, "c4_services_world::gatekeeper_teleport_execution", GROUP, r_4_18);
+            }
+            if config.matches_check("c4_services_world::escape_soe_bsoe_unstuck") {
+                let r_4_19 = check_4_19_escape_soe_bsoe_unstuck(game_port, &db_path, timeout);
+                record_check(&mut sub, "c4_services_world::escape_soe_bsoe_unstuck", GROUP, r_4_19);
+            }
+            // Run karma refusal on a dedicated fresh karma==0 pair (c5/c6) so full-module
+            // execution is isolated from c1's arena/PK state in check_4_17.
+            if config.matches_check("c4_services_world::karma_npc_refusal") {
+                let r_4_1 = match (
+                    login_or_create_char(game_port, ACCOUNT_5, CHAR_5, 0, timeout),
+                    login_or_create_char(game_port, ACCOUNT_6, CHAR_6, 0, timeout),
+                ) {
+                    (Ok((mut c5, _)), Ok((mut c6, _))) => {
+                        let _ = admin_give_adena(&mut c5, CHAR_5, 500_000, timeout);
+                        let res = check_4_1_karma_npc_refusal(&mut c5, CHAR_5, &mut c6, CHAR_6, &db_path, timeout);
+                        c5.logout_graceful(Duration::from_secs(3));
+                        c6.logout_graceful(Duration::from_secs(3));
+                        res
+                    }
+                    (Err(e), _) => Err(fail_ev("karma_npc_refusal login CHAR_5 failed", e)),
+                    (Ok((mut c5, _)), Err(e)) => {
+                        c5.close_now();
+                        Err(fail_ev("karma_npc_refusal login CHAR_6 failed", e))
+                    }
+                };
+                record_check(&mut sub, "c4_services_world::karma_npc_refusal", GROUP, r_4_1);
+            }
 
-    if config.matches_check("c4_services_world::class_transfers_1_2_3") {
-        let r = check_d6_class_transfers_1_2_3(game_port, &db_path, &config.data_dir, timeout);
-        record_check(&mut ctx, "c4_services_world::class_transfers_1_2_3", GROUP, r);
-    }
-    if config.matches_check("c4_services_world::subclass_system") {
-        let r = check_d6_subclass_system(game_port, &db_path, timeout);
-        record_check(&mut ctx, "c4_services_world::subclass_system", GROUP, r);
-    }
+            finalize_harness(&mut sub, harness);
+            sub
+        });
 
-    finalize_harness(&mut ctx, harness);
-    }
-    if need_ms_tax {
-        let r = check_4_2_multisell_list_tax_enchant(config, &mut ctx, timeout);
-        record_check(&mut ctx, "c4_services_world::multisell_list_tax_enchant", GROUP, r);
-    }
-    if need_tax_live {
-        let r = check_d1_castle_shop_tax_live(config, &mut ctx, timeout);
-        record_check(&mut ctx, "c4_services_world::castle_shop_tax_live", GROUP, r);
-    }
-    if need_eval_rec {
-        let r = check_d9_evaluate_recommend(config, timeout);
-        record_check(&mut ctx, "c4_services_world::evaluate_recommend", GROUP, r);
-    }
-    if need_chat_all {
-        let r = check_d9_chat_channels_all(config, timeout);
-        record_check(&mut ctx, "c4_services_world::chat_channels_all", GROUP, r);
-    }
-    if need_ch_doors {
-        let r = check_4_16_clan_hall_doors_and_catalog(config, timeout);
-        record_check(&mut ctx, "c4_services_world::clan_hall_doors_and_catalog", GROUP, r);
-    }
+        let h_quest_e2e = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !need_quest_e2e {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-quest-e2e-", false) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    record_check(&mut sub, "c4_services_world::quest_playthroughs_e2e", GROUP, Err(fail_msg(err)));
+                    return sub;
+                }
+            };
+            let db_path = harness.db_path().to_path_buf();
+            let r_d6 = check_d6_quest_playthroughs_e2e(game_port, &db_path, timeout);
+            record_check(&mut sub, "c4_services_world::quest_playthroughs_e2e", GROUP, r_d6);
+            finalize_harness(&mut sub, harness);
+            sub
+        });
 
+        let h_class_sub = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !need_class_sub {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-class-sub-", false) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    for id in [
+                        "c4_services_world::class_transfers_1_2_3",
+                        "c4_services_world::subclass_system",
+                    ] {
+                        if config.matches_check(id) {
+                            record_check(&mut sub, id, GROUP, Err(fail_msg(err.clone())));
+                        }
+                    }
+                    return sub;
+                }
+            };
+            let db_path = harness.db_path().to_path_buf();
+            if config.matches_check("c4_services_world::class_transfers_1_2_3") {
+                let r = check_d6_class_transfers_1_2_3(game_port, &db_path, &config.data_dir, timeout);
+                record_check(&mut sub, "c4_services_world::class_transfers_1_2_3", GROUP, r);
+            }
+            if config.matches_check("c4_services_world::subclass_system") {
+                let r = check_d6_subclass_system(game_port, &db_path, timeout);
+                record_check(&mut sub, "c4_services_world::subclass_system", GROUP, r);
+            }
+            finalize_harness(&mut sub, harness);
+            sub
+        });
 
-    // Skill trainer check uses its own isolated ServerHarness with elevated spRate so
-    // real monster kills earn authentic SP quickly while keeping autoLearnSkills=false
-    // and autoClassMaster=false.
-    if config.matches_check("c4_services_world::skill_trainer_learning") {
-        let r = check_d6_skill_trainer_learning(config, timeout, &mut ctx);
-        record_check(&mut ctx, "c4_services_world::skill_trainer_learning", GROUP, r);
+        let h_ms_tax = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if need_ms_tax {
+                let _slot = config.acquire_server_slot();
+                let r = check_4_2_multisell_list_tax_enchant(config, &mut sub, timeout);
+                record_check(&mut sub, "c4_services_world::multisell_list_tax_enchant", GROUP, r);
+            }
+            sub
+        });
+
+        let h_tax_live = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if need_tax_live {
+                let _slot = config.acquire_server_slot();
+                let r = check_d1_castle_shop_tax_live(config, &mut sub, timeout);
+                record_check(&mut sub, "c4_services_world::castle_shop_tax_live", GROUP, r);
+            }
+            sub
+        });
+
+        let h_eval_rec = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if need_eval_rec {
+                let _slot = config.acquire_server_slot();
+                let r = check_d9_evaluate_recommend(config, timeout);
+                record_check(&mut sub, "c4_services_world::evaluate_recommend", GROUP, r);
+            }
+            sub
+        });
+
+        let h_chat_all = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if need_chat_all {
+                let _slot = config.acquire_server_slot();
+                let r = check_d9_chat_channels_all(config, timeout);
+                record_check(&mut sub, "c4_services_world::chat_channels_all", GROUP, r);
+            }
+            sub
+        });
+
+        let h_ch_doors = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if need_ch_doors {
+                let _slot = config.acquire_server_slot();
+                let r = check_4_16_clan_hall_doors_and_catalog(config, timeout);
+                record_check(&mut sub, "c4_services_world::clan_hall_doors_and_catalog", GROUP, r);
+            }
+            sub
+        });
+
+        let h_skill_trainer = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if need_skill_trainer {
+                let _slot = config.acquire_server_slot();
+                let r = check_d6_skill_trainer_learning(config, timeout, &mut sub);
+                record_check(&mut sub, "c4_services_world::skill_trainer_learning", GROUP, r);
+            }
+            sub
+        });
+
+        vec![
+            ("main_services_shard", h_main.join().map_err(|_| ())),
+            ("quest_playthroughs_e2e", h_quest_e2e.join().map_err(|_| ())),
+            ("class_transfers_and_subclass", h_class_sub.join().map_err(|_| ())),
+            ("multisell_list_tax_enchant", h_ms_tax.join().map_err(|_| ())),
+            ("castle_shop_tax_live", h_tax_live.join().map_err(|_| ())),
+            ("evaluate_recommend", h_eval_rec.join().map_err(|_| ())),
+            ("chat_channels_all", h_chat_all.join().map_err(|_| ())),
+            ("clan_hall_doors_and_catalog", h_ch_doors.join().map_err(|_| ())),
+            ("skill_trainer_learning", h_skill_trainer.join().map_err(|_| ())),
+        ]
+    });
+
+    for (label, res) in shard_results {
+        match res {
+            Ok(sub) => merge_sub_ctx(&mut ctx, sub),
+            Err(()) => record_check(
+                &mut ctx,
+                &format!("c4_services_world::{label}_panicked"),
+                GROUP,
+                Err(fail_msg(format!("c4_services_world shard `{label}` panicked unexpectedly"))),
+            ),
+        }
     }
 
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);

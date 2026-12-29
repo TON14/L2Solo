@@ -13998,67 +13998,31 @@ fn check_d7_clan_hall_teleport_item_banish(
     res
 }
 
-pub fn run(config: &OracleConfig) -> OracleModuleResult {
-    let start = Instant::now();
+fn merge_sub_ctx(ctx: &mut OracleCtx, mut sub: OracleCtx) {
+    ctx.checks.append(&mut sub.checks);
+    if let Some(tail) = sub.server_log_tail {
+        match &mut ctx.server_log_tail {
+            Some(existing) => {
+                existing.push_str("\n---\n");
+                existing.push_str(&tail);
+            }
+            None => ctx.server_log_tail = Some(tail),
+        }
+    }
+}
+
+fn run_shared_endgame_live_shard(
+    config: &OracleConfig,
+    timeout: Duration,
+    live_ids: &[&str],
+) -> OracleCtx {
     let mut ctx = OracleCtx::new(GROUP);
     ctx.set_progress(config.progress);
-    let timeout = config.timeout.max(Duration::from_secs(6));
-
-    // Pure core & catalog checks run immediately.
-    // clan_hall_function_billing_and_regen_mul runs as an independent live E2E loop below.
-    if config.matches_check("c4_endgame_systems::seven_signs_festival_50_50_weighting") {
-        record_check(&mut ctx, "c4_endgame_systems::seven_signs_festival_50_50_weighting", GROUP, check_new_3_8_seven_signs_festival_50_50(config, timeout));
-    }
-    if config.matches_check("c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5") {
-        record_check(&mut ctx, "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5", GROUP, check_new_3_13_ssq_0xf5_and_rounding(config, timeout));
-    }
-    if config.matches_check("c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets") {
-        record_check(&mut ctx, "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets", GROUP, check_new_3_9_olympiad_min5_and_bonus(config, timeout));
-    }
-    if config.matches_check("c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator") {
-        record_check(&mut ctx, "c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator", GROUP, check_new_3_14_olympiad_ceil_points_and_timings(config, timeout));
-    }
-
-    let live_ids = [
-        "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
-        "c4_endgame_systems::crystallize_live",
-        "c4_endgame_systems::dwarven_craft_live",
-        "c4_endgame_systems::private_manufacture_store",
-        "c4_endgame_systems::fishing_full_catch_loop",
-        "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege",
-    ];
-    if config.matches_check("c4_endgame_systems::seven_signs_full_live_cycle") {
-        let _slot = config.acquire_server_slot();
-        record_check(&mut ctx, "c4_endgame_systems::seven_signs_full_live_cycle", GROUP, check_d8_seven_signs_full_live_cycle(config, timeout));
-    }
-    if config.matches_check("c4_endgame_systems::dimensional_rift_full_run") {
-        let _slot = config.acquire_server_slot();
-        record_check(&mut ctx, "c4_endgame_systems::dimensional_rift_full_run", GROUP, check_d8_dimensional_rift_full_run(config, timeout));
-    }
-    if config.matches_check("c4_endgame_systems::olympiad_live_1v1_match") {
-        let _slot = config.acquire_server_slot();
-        record_check(&mut ctx, "c4_endgame_systems::olympiad_live_1v1_match", GROUP, check_d8_olympiad_live_1v1_match(config, timeout));
-    }
-    if config.matches_check("c4_endgame_systems::noblesse_full_live_flow") {
-        let _slot = config.acquire_server_slot();
-        record_check(&mut ctx, "c4_endgame_systems::noblesse_full_live_flow", GROUP, check_d8_noblesse_full_live_flow(config, timeout));
-    }
-    if config.matches_check("c4_endgame_systems::hero_full_live_flow") {
-        let _slot = config.acquire_server_slot();
-        record_check(&mut ctx, "c4_endgame_systems::hero_full_live_flow", GROUP, check_d8_hero_full_live_flow(config, timeout));
-    }
-    if config.matches_check("c4_endgame_systems::grand_epic_bosses_live") {
-        let _slot = config.acquire_server_slot();
-        record_check(&mut ctx, "c4_endgame_systems::grand_epic_bosses_live", GROUP, check_d8_grand_epic_bosses_live(config, timeout));
-    }
-
     if !live_ids.iter().any(|id| config.matches_check(id)) {
-        run_independent_d7_loops(config, timeout, &mut ctx);
-        let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        return ctx.into_result(&[GROUP], elapsed);
+        return ctx;
     }
 
-    let shared_slot = config.acquire_server_slot();
+    let _shared_slot = config.acquire_server_slot();
     // Isolated spRate = 25000 so 1 real Young Keltir kill earns >= 50,000 SP (fishing + clan Lv0->1).
     let endgame_ini = format!("{}\n[General]\nspRate = 25000\n", oracle_base_ini_content());
     let endgame_opts = HarnessOptions {
@@ -14080,15 +14044,12 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             (h, p)
         }
         Err(err) => {
-            drop(shared_slot);
-            for id in live_ids {
+            for &id in live_ids {
                 if config.matches_check(id) {
                     record_check(&mut ctx, id, GROUP, Err(fail_msg(err.clone())));
                 }
             }
-            run_independent_d7_loops(config, timeout, &mut ctx);
-            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return ctx.into_result(&[GROUP], elapsed);
+            return ctx;
         }
     };
 
@@ -14106,10 +14067,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
 
     if !need_clients && !want_crystallize && !want_craft && !want_manufacture && !want_fishing_full {
         finalize_harness(&mut ctx, harness);
-        drop(shared_slot);
-        run_independent_d7_loops(config, timeout, &mut ctx);
-        let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        return ctx.into_result(&[GROUP], elapsed);
+        return ctx;
     }
 
     // Isolated Dwarf client (`headless_3` / `HeadlessChar3`) for Crystallize.
@@ -14158,10 +14116,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
 
     if !need_clients {
         finalize_harness(&mut ctx, harness);
-        drop(shared_slot);
-        run_independent_d7_loops(config, timeout, &mut ctx);
-        let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        return ctx.into_result(&[GROUP], elapsed);
+        return ctx;
     }
 
     let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
@@ -14169,10 +14124,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         Err(err) => {
             record_check(&mut ctx, "c4_endgame_systems::login_char1", GROUP, Err(fail_msg(err)));
             finalize_harness(&mut ctx, harness);
-            drop(shared_slot);
-            run_independent_d7_loops(config, timeout, &mut ctx);
-            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return ctx.into_result(&[GROUP], elapsed);
+            return ctx;
         }
     };
     let c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
@@ -14181,10 +14133,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             record_check(&mut ctx, "c4_endgame_systems::login_char2", GROUP, Err(fail_msg(err)));
             c1.logout_graceful(Duration::from_secs(2));
             finalize_harness(&mut ctx, harness);
-            drop(shared_slot);
-            run_independent_d7_loops(config, timeout, &mut ctx);
-            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return ctx.into_result(&[GROUP], elapsed);
+            return ctx;
         }
     };
 
@@ -14212,17 +14161,245 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         }
     }
 
-    // 5. Castle tax/siege/chamberlain, Manor, Olympiad, and Seven Signs live NPC probes.
-    // Castle tax/siege/chamberlain and Manor checks run as independent live E2E loops below.
-
     if let Some(mut c2_live) = relogged_c2 {
         c2_live.logout_graceful(Duration::from_secs(2));
     }
     c1.logout_graceful(Duration::from_secs(3));
     finalize_harness(&mut ctx, harness);
-    // Release shared slot before acquiring slots inside independent checks (prevents --jobs 1 self-deadlock).
-    drop(shared_slot);
-    run_independent_d7_loops(config, timeout, &mut ctx);
+    ctx
+}
+
+/// Runs all independent isolated-server endgame checks concurrently via `std::thread::scope`,
+/// each gated by `config.acquire_server_slot()`, while preserving exact deterministic check order.
+pub fn run(config: &OracleConfig) -> OracleModuleResult {
+    let start = Instant::now();
+    let mut ctx = OracleCtx::new(GROUP);
+    ctx.set_progress(config.progress);
+    let timeout = config.timeout.max(Duration::from_secs(6));
+
+    let live_ids = [
+        "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
+        "c4_endgame_systems::crystallize_live",
+        "c4_endgame_systems::dwarven_craft_live",
+        "c4_endgame_systems::private_manufacture_store",
+        "c4_endgame_systems::fishing_full_catch_loop",
+        "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege",
+    ];
+
+    // Each entry runs an already-isolated ServerHarness loop gated by `config.server_slots`.
+    // Ordering of `joined` matches the original sequential order 1:1.
+    enum UnitKind {
+        Single {
+            id: &'static str,
+            acquires_slot_internally: bool,
+            run_fn: fn(&OracleConfig, Duration) -> Result<String, (String, Option<String>)>,
+        },
+        SharedLive,
+    }
+
+    let units: Vec<UnitKind> = vec![
+        UnitKind::Single {
+            id: "c4_endgame_systems::seven_signs_festival_50_50_weighting",
+            acquires_slot_internally: true,
+            run_fn: check_new_3_8_seven_signs_festival_50_50,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5",
+            acquires_slot_internally: true,
+            run_fn: check_new_3_13_ssq_0xf5_and_rounding,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets",
+            acquires_slot_internally: true,
+            run_fn: check_new_3_9_olympiad_min5_and_bonus,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator",
+            acquires_slot_internally: true,
+            run_fn: check_new_3_14_olympiad_ceil_points_and_timings,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::seven_signs_full_live_cycle",
+            acquires_slot_internally: false,
+            run_fn: check_d8_seven_signs_full_live_cycle,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::dimensional_rift_full_run",
+            acquires_slot_internally: false,
+            run_fn: check_d8_dimensional_rift_full_run,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::olympiad_live_1v1_match",
+            acquires_slot_internally: false,
+            run_fn: check_d8_olympiad_live_1v1_match,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::noblesse_full_live_flow",
+            acquires_slot_internally: false,
+            run_fn: check_d8_noblesse_full_live_flow,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::hero_full_live_flow",
+            acquires_slot_internally: false,
+            run_fn: check_d8_hero_full_live_flow,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::grand_epic_bosses_live",
+            acquires_slot_internally: false,
+            run_fn: check_d8_grand_epic_bosses_live,
+        },
+        UnitKind::SharedLive,
+        UnitKind::Single {
+            id: "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets",
+            acquires_slot_internally: true,
+            run_fn: check_new_3_7_manor_5pct_seller_fee,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2",
+            acquires_slot_internally: true,
+            run_fn: check_new_3_12_manor_lockout_and_reserve,
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::castle_siege_full_loop",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_castle_siege_full_loop(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_siege_limits_ally_attacker_14d_cycle_chamberlain(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::manor_full_loop",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_manor_full_loop(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::clan_war_full_combat",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_clan_war_full_combat(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::clan_hall_auction_and_functions",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_clan_hall_auction_and_functions(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::clan_hall_function_billing_and_regen_mul",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_new_3_4_clan_hall_billing_and_regen(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::clan_hall_teleport_item_banish",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_clan_hall_teleport_item_banish(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::castle_sales_tax_sysget_and_aden_tribute",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_new_3_5_castle_sales_tax_and_tribute(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::chamberlain_prices_and_siege_hq_hp",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_new_3_6_chamberlain_and_siege_hq(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::clan_lv3_to_5_skills_notices",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_clan_lv3_to_5_skills_notices(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::alliance_full_lifecycle",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_alliance_full_lifecycle(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::alliance_oust_24h_penalty",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_alliance_oust_24h_live(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_crest_war_multibid_live(c),
+        },
+        UnitKind::Single {
+            id: "c4_endgame_systems::clan_penalties_5d_7d_10d",
+            acquires_slot_internally: true,
+            run_fn: |c, _| check_d7_clan_penalties_5d_7d_10d_live(c),
+        },
+    ];
+
+    let live_ids_ref = &live_ids[..];
+    let results: Vec<(Option<&'static str>, Result<OracleCtx, ()>)> = std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        for unit in units {
+            match unit {
+                UnitKind::Single {
+                    id,
+                    acquires_slot_internally,
+                    run_fn,
+                } => {
+                    if !config.matches_check(id) {
+                        continue;
+                    }
+                    let handle = s.spawn(move || {
+                        let mut sub = OracleCtx::new(GROUP);
+                        sub.set_progress(config.progress);
+                        let _slot = if acquires_slot_internally {
+                            None
+                        } else {
+                            Some(config.acquire_server_slot())
+                        };
+                        record_check(&mut sub, id, GROUP, run_fn(config, timeout));
+                        sub
+                    });
+                    handles.push((Some(id), handle));
+                }
+                UnitKind::SharedLive => {
+                    if !live_ids_ref.iter().any(|id| config.matches_check(id)) {
+                        continue;
+                    }
+                    let handle =
+                        s.spawn(move || run_shared_endgame_live_shard(config, timeout, live_ids_ref));
+                    handles.push((None, handle));
+                }
+            }
+        }
+        handles
+            .into_iter()
+            .map(|(id, h)| (id, h.join().map_err(|_| ())))
+            .collect()
+    });
+
+    for (single_id, res) in results {
+        match res {
+            Ok(sub) => merge_sub_ctx(&mut ctx, sub),
+            Err(()) => {
+                if let Some(id) = single_id {
+                    record_check(
+                        &mut ctx,
+                        id,
+                        GROUP,
+                        Err(fail_msg("c4_endgame_systems worker thread panicked")),
+                    );
+                } else {
+                    for id in live_ids {
+                        if config.matches_check(id) {
+                            record_check(
+                                &mut ctx,
+                                id,
+                                GROUP,
+                                Err(fail_msg("c4_endgame_systems shared live shard worker panicked")),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     ctx.into_result(&[GROUP], elapsed)
 }
@@ -17348,133 +17525,3 @@ fn check_d7_siege_limits_ally_attacker_14d_cycle_chamberlain(
     }
 }
 
-fn run_independent_d7_loops(config: &OracleConfig, timeout: Duration, ctx: &mut OracleCtx) {
-    if config.matches_check("c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets",
-            GROUP,
-            check_new_3_7_manor_5pct_seller_fee(config, timeout),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2",
-            GROUP,
-            check_new_3_12_manor_lockout_and_reserve(config, timeout),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::castle_siege_full_loop") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::castle_siege_full_loop",
-            GROUP,
-            check_d7_castle_siege_full_loop(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain",
-            GROUP,
-            check_d7_siege_limits_ally_attacker_14d_cycle_chamberlain(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::manor_full_loop") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::manor_full_loop",
-            GROUP,
-            check_d7_manor_full_loop(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::clan_war_full_combat") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::clan_war_full_combat",
-            GROUP,
-            check_d7_clan_war_full_combat(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::clan_hall_auction_and_functions") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::clan_hall_auction_and_functions",
-            GROUP,
-            check_d7_clan_hall_auction_and_functions(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::clan_hall_function_billing_and_regen_mul") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::clan_hall_function_billing_and_regen_mul",
-            GROUP,
-            check_new_3_4_clan_hall_billing_and_regen(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::clan_hall_teleport_item_banish") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::clan_hall_teleport_item_banish",
-            GROUP,
-            check_d7_clan_hall_teleport_item_banish(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::castle_sales_tax_sysget_and_aden_tribute") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::castle_sales_tax_sysget_and_aden_tribute",
-            GROUP,
-            check_new_3_5_castle_sales_tax_and_tribute(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::chamberlain_prices_and_siege_hq_hp") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::chamberlain_prices_and_siege_hq_hp",
-            GROUP,
-            check_new_3_6_chamberlain_and_siege_hq(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::clan_lv3_to_5_skills_notices") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::clan_lv3_to_5_skills_notices",
-            GROUP,
-            check_d7_clan_lv3_to_5_skills_notices(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::alliance_full_lifecycle") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::alliance_full_lifecycle",
-            GROUP,
-            check_d7_alliance_full_lifecycle(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::alliance_oust_24h_penalty") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::alliance_oust_24h_penalty",
-            GROUP,
-            check_d7_alliance_oust_24h_live(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs",
-            GROUP,
-            check_d7_crest_war_multibid_live(config),
-        );
-    }
-    if config.matches_check("c4_endgame_systems::clan_penalties_5d_7d_10d") {
-        record_check(
-            ctx,
-            "c4_endgame_systems::clan_penalties_5d_7d_10d",
-            GROUP,
-            check_d7_clan_penalties_5d_7d_10d_live(config),
-        );
-    }
-}

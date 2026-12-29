@@ -14190,368 +14190,512 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
 
     let run_raid_bal = config.check_filter.is_none()
         || config.matches_check("clans_economy_endgame::raid_entity_balance_audit");
-    if run_raid_bal {
-        let final_res: Result<String, String> = (|| match raid_bal_true_res {
-            Some(Ok((true_msg, catalog, raw_hps))) => {
-                let raw_msg = run_raid_boss_balance_raw_default_control(config, &catalog, raw_hps, timeout)?;
-                Ok(format!("{true_msg}; {raw_msg}"))
-            }
-            Some(Err(err)) => Err(err),
-            None => Err("raid_entity_balance_audit did not execute inside live session".to_string()),
-        })();
-        match final_res {
-            Ok(msg) => ctx.pass_with_rule(
-                "clans_economy_endgame::raid_entity_balance_audit",
-                GROUP_ENDGAME,
-                "npc.raid_entity_balance",
-                msg,
-            ),
-            Err(err) => ctx.fail(
-                "clans_economy_endgame::raid_entity_balance_audit",
-                GROUP_ENDGAME,
-                None,
-                Some("npc.raid_entity_balance"),
-                "Raid entity balance vector, live 0.75x scaling/AI, or raw default control failed",
-                Some(err),
-            ),
-        }
-    }
-
-    if config.check_filter.is_none()
-        || config.matches_check("clans_economy_endgame::clan_war_lifecycle")
-    {
-        match (deferred_war_base_res, run_isolated_clan_war_lifecycle_e2e(config, timeout)) {
-            (Some(Ok((war_n, true, wiring_detail))), Ok(full_war_msg)) => ctx.pass_with_rule(
-                "clans_economy_endgame::clan_war_lifecycle",
-                GROUP_CLAN,
-                "clan_war.period_and_cooldown",
-                format!("clan_war_vecs={war_n}; unknown+level-2 refused; {full_war_msg}; {wiring_detail}"),
-            ),
-            (Some(Ok((_, false, wiring_detail))), _) => ctx.fail(
-                "clans_economy_endgame::clan_war_lifecycle",
-                GROUP_CLAN,
-                Some("TON14/L2Solo#364"),
-                Some("clan_war.period_and_cooldown"),
-                "Layer-1 server does not wire C4 clan-war timeout/re-declare cooldown rules",
-                Some(wiring_detail),
-            ),
-            (base, iso) => ctx.fail(
-                "clans_economy_endgame::clan_war_lifecycle",
-                GROUP_CLAN,
-                Some("TON14/L2Solo#364"),
-                Some("clan_war.period_and_cooldown"),
-                "Clan war vector audit, live lifecycle, or 24h timeout check failed",
-                Some(format!("base={base:?} iso={iso:?}")),
-            ),
-        }
-    }
-
-    let run_siege_checks = config.check_filter.is_none()
-        || config.matches_check("clans_economy_endgame::siege_herald_clanless_rejected")
+    let run_clan_war = config.check_filter.is_none()
+        || config.matches_check("clans_economy_endgame::clan_war_lifecycle");
+    let run_siege_herald = config.check_filter.is_none()
+        || config.matches_check("clans_economy_endgame::siege_herald_clanless_rejected");
+    let run_siege_db = config.check_filter.is_none()
         || config.matches_check("clans_economy_endgame::siege_db_clean");
-    if run_siege_checks {
-        let iso_siege = run_isolated_siege_lifecycle_e2e(config, timeout);
-        if config.check_filter.is_none()
-            || config.matches_check("clans_economy_endgame::siege_herald_clanless_rejected")
-        {
-            match (&deferred_herald_base_res, &iso_siege) {
-                (Some(Ok(())), Ok((herald_msg, _))) => ctx.pass_with_rule(
-                    "clans_economy_endgame::siege_herald_clanless_rejected",
-                    GROUP_CLAN,
-                    "siege.artifacts_and_capture",
-                    format!("main clanless refusal OK; {herald_msg}"),
-                ),
-                (base, iso) => ctx.fail(
-                    "clans_economy_endgame::siege_herald_clanless_rejected",
-                    GROUP_CLAN,
-                    None,
-                    Some("siege.artifacts_and_capture"),
-                    "Gludio Siege Herald registration/capture lifecycle check failed",
-                    Some(format!("base={base:?} iso={iso:?}")),
-                ),
-            }
-        }
-        if config.check_filter.is_none()
-            || config.matches_check("clans_economy_endgame::siege_db_clean")
-        {
-            match (&deferred_siege_db_zero_res, &iso_siege) {
-                (Some(Ok(0)), Ok((_, db_msg))) => ctx.pass_with_rule(
-                    "clans_economy_endgame::siege_db_clean",
-                    GROUP_CLAN,
-                    "siege.artifacts_and_capture",
-                    format!("main fresh DB=0 rows; {db_msg}"),
-                ),
-                (base, iso) => ctx.fail(
-                    "clans_economy_endgame::siege_db_clean",
-                    GROUP_CLAN,
-                    None,
-                    Some("siege.artifacts_and_capture"),
-                    "castle_sieges clean boot or state transition check failed",
-                    Some(format!("base={base:?} iso={iso:?}")),
-                ),
-            }
-        }
-    }
-
-    if config.matches_check("clans_economy_endgame::shop_castle_tax") {
-        let combined = match deferred_shop_tax_ownerless_outer {
-            Some(Ok(ownerless_msg)) => verify_helvetia_positive_castle_tax_live(config, &mut ctx, timeout)
-                .map(|pos_msg| format!("{ownerless_msg}; {pos_msg}")),
-            Some(Err(err)) => Err(err),
-            None => Err("clans_economy_endgame::shop_castle_tax ownerless phase did not execute".to_string()),
-        };
-        match combined {
-            Ok(msg) => ctx.pass_with_rule(
-                "clans_economy_endgame::shop_castle_tax",
-                GROUP_ECON,
-                "shop.castle_tax",
-                msg,
-            ),
-            Err(err) => ctx.fail(
-                "clans_economy_endgame::shop_castle_tax",
-                GROUP_ECON,
-                Some("TON14/L2Solo#359"),
-                Some("shop.castle_tax"),
-                "Castle tax vector audit or live NPC shop tax check failed",
-                Some(err),
-            ),
-        }
-    }
-
-    if config.matches_check("clans_economy_endgame::siege_artifacts_capture") {
-        let combined = match deferred_siege_art_smoke {
-            Some(Ok(smoke_msg)) => run_live_siege_artifacts_capture_e2e(config, timeout)
-                .map(|e2e_msg| format!("{smoke_msg}; {e2e_msg}")),
-            Some(Err(err)) => Err(err),
-            None => Err("clans_economy_endgame::siege_artifacts_capture inline phase did not execute".to_string()),
-        };
-        match combined {
-            Ok(msg) => ctx.pass_with_rule(
-                "clans_economy_endgame::siege_artifacts_capture",
-                GROUP_CLAN,
-                "siege.artifacts_and_capture",
-                msg,
-            ),
-            Err(err) => ctx.fail(
-                "clans_economy_endgame::siege_artifacts_capture",
-                GROUP_CLAN,
-                None,
-                Some("siege.artifacts_and_capture"),
-                "Siege artifact capture live E2E or prerequisite check failed",
-                Some(err),
-            ),
-        }
-    }
-
-    if config.matches_check("clans_economy_endgame::siege_hq_and_skills") {
-        let combined = match deferred_siege_hq_smoke {
-            Some(Ok(smoke_msg)) => run_live_siege_hq_and_skills_e2e(config, timeout)
-                .map(|e2e_msg| format!("{smoke_msg}; {e2e_msg}")),
-            Some(Err(err)) => Err(err),
-            None => Err("clans_economy_endgame::siege_hq_and_skills inline phase did not execute".to_string()),
-        };
-        match combined {
-            Ok(msg) => ctx.pass_with_rule(
-                "clans_economy_endgame::siege_hq_and_skills",
-                GROUP_CLAN,
-                "siege.headquarters_and_siege_skills",
-                msg,
-            ),
-            Err(err) => ctx.fail(
-                "clans_economy_endgame::siege_hq_and_skills",
-                GROUP_CLAN,
-                None,
-                Some("siege.headquarters_and_siege_skills"),
-                "Siege HQ/skills live E2E or prerequisite check failed",
-                Some(err),
-            ),
-        }
-    }
-
-    if config.matches_check("clans_economy_endgame::clan_hall_functions") {
-        let combined = match (
-            deferred_ch_base_res,
-            super::c4_endgame_systems::check_d7_clan_hall_auction_and_functions(config),
-        ) {
-            (Some(Ok(base_msg)), Ok(full_msg)) => Ok(format!("{base_msg}; {full_msg}")),
-            (base, full) => Err(format!("base={base:?} full={full:?}")),
-        };
-        match combined {
-            Ok(msg) => ctx.pass_with_rule(
-                "clans_economy_endgame::clan_hall_functions",
-                GROUP_CLAN,
-                "clan_hall.functions",
-                msg,
-            ),
-            Err(err) => ctx.fail(
-                "clans_economy_endgame::clan_hall_functions",
-                GROUP_CLAN,
-                Some("TON14/L2Solo#212"),
-                Some("clan_hall.functions"),
-                "Clan Hall function audit, live Auctioneer smoke, or full auction/rent/buff/regen E2E failed",
-                Some(err),
-            ),
-        }
-    }
-
-    if config.matches_check("clans_economy_endgame::manor_order_and_trade") {
-        let combined = match (
-            deferred_manor_base_res,
-            super::c4_endgame_systems::check_d7_manor_full_loop(config),
-        ) {
-            (Some(Ok(base_msg)), Ok(full_msg)) => Ok(format!("{base_msg}; {full_msg}")),
-            (base, full) => Err(format!("base={base:?} full={full:?}")),
-        };
-        match combined {
-            Ok(msg) => ctx.pass_with_rule(
-                "clans_economy_endgame::manor_order_and_trade",
-                GROUP_ECON,
-                "manor.order_and_trade",
-                msg,
-            ),
-            Err(err) => ctx.fail(
-                "clans_economy_endgame::manor_order_and_trade",
-                GROUP_ECON,
-                None,
-                Some("manor.order_and_trade"),
-                "Manor vector audit, live Manor Manager dialog, or full manor E2E loop failed",
-                Some(err),
-            ),
-        }
-    }
-
+    let run_siege_checks = run_siege_herald || run_siege_db;
+    let run_shop_tax = config.matches_check("clans_economy_endgame::shop_castle_tax");
+    let run_siege_art = config.matches_check("clans_economy_endgame::siege_artifacts_capture");
+    let run_siege_hq = config.matches_check("clans_economy_endgame::siege_hq_and_skills");
+    let run_ch_funcs = config.matches_check("clans_economy_endgame::clan_hall_functions");
+    let run_manor = config.matches_check("clans_economy_endgame::manor_order_and_trade");
     let want_ssq_status = config.matches_check("clans_economy_endgame::ssq_status_response");
     let want_ssq_cycle = config.matches_check("clans_economy_endgame::seven_signs_cycle");
-    if want_ssq_status || want_ssq_cycle {
-        let ssq_live_res = run_live_ssq_cycle_and_status_probe(config, timeout);
-        if want_ssq_status {
-            let res: Result<String, String> = ssq_live_res
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|ev| ev.verify_status_contract());
-            match res {
-                Ok(msg) => ctx.pass_with_rule(
-                    "clans_economy_endgame::ssq_status_response",
-                    GROUP_ENDGAME,
-                    "seven_signs.cycle_periods",
-                    msg,
-                ),
-                Err(err) => ctx.fail(
-                    "clans_economy_endgame::ssq_status_response",
-                    GROUP_ENDGAME,
-                    None,
-                    Some("seven_signs.cycle_periods"),
-                    "Live SSQStatus (0xf5) pages 1..=4 failed across Prepare/Compete/Validation",
-                    Some(err),
-                ),
-            }
-        }
-        if want_ssq_cycle {
-            let res: Result<String, String> = (|| {
-                let ((cyc_n, _), _, _, _) = ssq_vec_res.as_ref().map_err(Clone::clone)?;
-                let syms = ["compute_standings", "strife_owner"];
-                let wired = layer1_server_uses_crate_symbols(&config.repo_root, "l2_siege_core", &syms)?;
-                if wired.len() != syms.len() {
-                    return Err(format!("missing l2_siege_core seven_signs kernels: {wired:?}"));
-                }
-                let ev = ssq_live_res.as_ref().map_err(Clone::clone)?;
-                let cycle_msg = ev.verify_cycle_contract()?;
-                Ok(format!(
-                    "ssq_cycle_vecs={cyc_n}; wired={}/{}; {cycle_msg}",
-                    wired.len(),
-                    syms.len()
-                ))
-            })();
-            match res {
-                Ok(msg) => ctx.pass_with_rule(
-                    "clans_economy_endgame::seven_signs_cycle",
-                    GROUP_ENDGAME,
-                    "seven_signs.cycle_periods",
-                    msg,
-                ),
-                Err(err) => ctx.fail(
-                    "clans_economy_endgame::seven_signs_cycle",
-                    GROUP_ENDGAME,
-                    None,
-                    Some("seven_signs.cycle_periods"),
-                    "Seven Signs cycle vectors or live period/seal-stone/festival/Mammon probe failed",
-                    Some(err),
-                ),
-            }
-        }
-    }
-
     let want_ssq_dungeon = config.matches_check("clans_economy_endgame::seven_signs_dungeon_access");
     let want_ssq_blessing = config.matches_check("clans_economy_endgame::seven_signs_priest_blessing");
-    if want_ssq_dungeon || want_ssq_blessing {
-        let gnosis_res = run_live_ssq_gnosis_dungeon_and_blessing_probe(config, timeout);
-        if want_ssq_dungeon {
-            let res: Result<String, String> = (|| {
-                let (_, (dung_n, _), _, _) = ssq_vec_res.as_ref().map_err(Clone::clone)?;
-                let wired = layer1_server_uses_crate_symbols(
-                    &config.repo_root,
-                    "l2_siege_core",
-                    &["check_dungeon_access"],
-                )?;
-                if !wired.contains("check_dungeon_access") {
-                    return Err(format!("vecs={dung_n} check_dungeon_access not wired in Layer-1 server"));
+
+    // Run all 10 independent isolated-server deferred checks concurrently via `std::thread::scope`,
+    // each properly gated by `config.acquire_server_slot()`, joining in exact deterministic order.
+    let ssq_vec_ref = &ssq_vec_res;
+    let deferred_results: Vec<(&'static str, &'static str, Result<OracleCtx, ()>)> =
+        std::thread::scope(|s| {
+            let h_raid = s.spawn(move || -> OracleCtx {
+                let mut sub = OracleCtx::new("clans_economy_endgame");
+                sub.set_progress(config.progress);
+                if !run_raid_bal {
+                    return sub;
                 }
-                let ev = gnosis_res.as_ref().map_err(Clone::clone)?;
-                Ok(format!(
-                    "seven_signs.dungeon_access vecs={dung_n}; wired=1/1; {}",
-                    ev.dungeon_summary
-                ))
-            })();
-            match res {
-                Ok(msg) => ctx.pass_with_rule(
-                    "clans_economy_endgame::seven_signs_dungeon_access",
-                    GROUP_ENDGAME,
-                    "seven_signs.dungeon_access",
-                    msg,
-                ),
-                Err(err) => ctx.fail(
-                    "clans_economy_endgame::seven_signs_dungeon_access",
-                    GROUP_ENDGAME,
-                    None,
-                    Some("seven_signs.dungeon_access"),
-                    "Live unseeded Seven Signs dungeon access, Catacomb mobs, or Blacksmith of Mammon check failed",
-                    Some(err),
-                ),
-            }
-        }
-        if want_ssq_blessing {
-            let res: Result<String, String> = (|| {
-                let (_, _, (bless_n, _), _) = ssq_vec_res.as_ref().map_err(Clone::clone)?;
-                let wired = layer1_server_uses_crate_symbols(
-                    &config.repo_root,
-                    "l2_siege_core",
-                    &["evaluate_ssq_priest_blessing"],
-                )?;
-                if !wired.contains("evaluate_ssq_priest_blessing") {
-                    return Err(format!("vecs={bless_n} evaluate_ssq_priest_blessing not wired in Layer-1 server"));
+                let final_res: Result<String, String> = (|| match raid_bal_true_res {
+                    Some(Ok((true_msg, catalog, raw_hps))) => {
+                        let raw_msg = run_raid_boss_balance_raw_default_control(
+                            config, &catalog, raw_hps, timeout,
+                        )?;
+                        Ok(format!("{true_msg}; {raw_msg}"))
+                    }
+                    Some(Err(err)) => Err(err),
+                    None => Err(
+                        "raid_entity_balance_audit did not execute inside live session".to_string(),
+                    ),
+                })();
+                match final_res {
+                    Ok(msg) => sub.pass_with_rule(
+                        "clans_economy_endgame::raid_entity_balance_audit",
+                        GROUP_ENDGAME,
+                        "npc.raid_entity_balance",
+                        msg,
+                    ),
+                    Err(err) => sub.fail(
+                        "clans_economy_endgame::raid_entity_balance_audit",
+                        GROUP_ENDGAME,
+                        None,
+                        Some("npc.raid_entity_balance"),
+                        "Raid entity balance vector, live 0.75x scaling/AI, or raw default control failed",
+                        Some(err),
+                    ),
                 }
-                let ev = gnosis_res.as_ref().map_err(Clone::clone)?;
-                Ok(format!(
-                    "seven_signs.priest_blessing vecs={bless_n}; wired=1/1; {}",
-                    ev.blessing_summary
-                ))
-            })();
-            match res {
-                Ok(msg) => ctx.pass_with_rule(
-                    "clans_economy_endgame::seven_signs_priest_blessing",
-                    GROUP_ENDGAME,
-                    "seven_signs.priest_blessing",
-                    msg,
-                ),
-                Err(err) => ctx.fail(
-                    "clans_economy_endgame::seven_signs_priest_blessing",
-                    GROUP_ENDGAME,
-                    None,
-                    Some("seven_signs.priest_blessing"),
-                    "Live unseeded Seven Signs Preacher(8093)/Orator(8094) spawn, dialog, or proximity buff/curse check failed",
-                    Some(err),
-                ),
+                sub
+            });
+
+            let h_war = s.spawn(move || -> OracleCtx {
+                let mut sub = OracleCtx::new("clans_economy_endgame");
+                sub.set_progress(config.progress);
+                if !run_clan_war {
+                    return sub;
+                }
+                let _war_slot = config.acquire_server_slot();
+                match (
+                    deferred_war_base_res,
+                    run_isolated_clan_war_lifecycle_e2e(config, timeout),
+                ) {
+                    (Some(Ok((war_n, true, wiring_detail))), Ok(full_war_msg)) => sub
+                        .pass_with_rule(
+                            "clans_economy_endgame::clan_war_lifecycle",
+                            GROUP_CLAN,
+                            "clan_war.period_and_cooldown",
+                            format!(
+                                "clan_war_vecs={war_n}; unknown+level-2 refused; {full_war_msg}; {wiring_detail}"
+                            ),
+                        ),
+                    (Some(Ok((_, false, wiring_detail))), _) => sub.fail(
+                        "clans_economy_endgame::clan_war_lifecycle",
+                        GROUP_CLAN,
+                        Some("TON14/L2Solo#364"),
+                        Some("clan_war.period_and_cooldown"),
+                        "Layer-1 server does not wire C4 clan-war timeout/re-declare cooldown rules",
+                        Some(wiring_detail),
+                    ),
+                    (base, iso) => sub.fail(
+                        "clans_economy_endgame::clan_war_lifecycle",
+                        GROUP_CLAN,
+                        Some("TON14/L2Solo#364"),
+                        Some("clan_war.period_and_cooldown"),
+                        "Clan war vector audit, live lifecycle, or 24h timeout check failed",
+                        Some(format!("base={base:?} iso={iso:?}")),
+                    ),
+                }
+                sub
+            });
+
+            let h_siege = s.spawn(move || -> OracleCtx {
+                let mut sub = OracleCtx::new("clans_economy_endgame");
+                sub.set_progress(config.progress);
+                if !run_siege_checks {
+                    return sub;
+                }
+                let _siege_slot = config.acquire_server_slot();
+                let iso_siege = run_isolated_siege_lifecycle_e2e(config, timeout);
+                if run_siege_herald {
+                    match (&deferred_herald_base_res, &iso_siege) {
+                        (Some(Ok(())), Ok((herald_msg, _))) => sub.pass_with_rule(
+                            "clans_economy_endgame::siege_herald_clanless_rejected",
+                            GROUP_CLAN,
+                            "siege.artifacts_and_capture",
+                            format!("main clanless refusal OK; {herald_msg}"),
+                        ),
+                        (base, iso) => sub.fail(
+                            "clans_economy_endgame::siege_herald_clanless_rejected",
+                            GROUP_CLAN,
+                            None,
+                            Some("siege.artifacts_and_capture"),
+                            "Gludio Siege Herald registration/capture lifecycle check failed",
+                            Some(format!("base={base:?} iso={iso:?}")),
+                        ),
+                    }
+                }
+                if run_siege_db {
+                    match (&deferred_siege_db_zero_res, &iso_siege) {
+                        (Some(Ok(0)), Ok((_, db_msg))) => sub.pass_with_rule(
+                            "clans_economy_endgame::siege_db_clean",
+                            GROUP_CLAN,
+                            "siege.artifacts_and_capture",
+                            format!("main fresh DB=0 rows; {db_msg}"),
+                        ),
+                        (base, iso) => sub.fail(
+                            "clans_economy_endgame::siege_db_clean",
+                            GROUP_CLAN,
+                            None,
+                            Some("siege.artifacts_and_capture"),
+                            "castle_sieges clean boot or state transition check failed",
+                            Some(format!("base={base:?} iso={iso:?}")),
+                        ),
+                    }
+                }
+                sub
+            });
+
+            let h_tax = s.spawn(move || -> OracleCtx {
+                let mut sub = OracleCtx::new("clans_economy_endgame");
+                sub.set_progress(config.progress);
+                if !run_shop_tax {
+                    return sub;
+                }
+                let combined = match deferred_shop_tax_ownerless_outer {
+                    Some(Ok(ownerless_msg)) => {
+                        verify_helvetia_positive_castle_tax_live(config, &mut sub, timeout)
+                            .map(|pos_msg| format!("{ownerless_msg}; {pos_msg}"))
+                    }
+                    Some(Err(err)) => Err(err),
+                    None => Err(
+                        "clans_economy_endgame::shop_castle_tax ownerless phase did not execute"
+                            .to_string(),
+                    ),
+                };
+                match combined {
+                    Ok(msg) => sub.pass_with_rule(
+                        "clans_economy_endgame::shop_castle_tax",
+                        GROUP_ECON,
+                        "shop.castle_tax",
+                        msg,
+                    ),
+                    Err(err) => sub.fail(
+                        "clans_economy_endgame::shop_castle_tax",
+                        GROUP_ECON,
+                        Some("TON14/L2Solo#359"),
+                        Some("shop.castle_tax"),
+                        "Castle tax vector audit or live NPC shop tax check failed",
+                        Some(err),
+                    ),
+                }
+                sub
+            });
+
+            let h_siege_art = s.spawn(move || -> OracleCtx {
+                let mut sub = OracleCtx::new("clans_economy_endgame");
+                sub.set_progress(config.progress);
+                if !run_siege_art {
+                    return sub;
+                }
+                let _art_slot = config.acquire_server_slot();
+                let combined = match deferred_siege_art_smoke {
+                    Some(Ok(smoke_msg)) => run_live_siege_artifacts_capture_e2e(config, timeout)
+                        .map(|e2e_msg| format!("{smoke_msg}; {e2e_msg}")),
+                    Some(Err(err)) => Err(err),
+                    None => Err(
+                        "clans_economy_endgame::siege_artifacts_capture inline phase did not execute"
+                            .to_string(),
+                    ),
+                };
+                match combined {
+                    Ok(msg) => sub.pass_with_rule(
+                        "clans_economy_endgame::siege_artifacts_capture",
+                        GROUP_CLAN,
+                        "siege.artifacts_and_capture",
+                        msg,
+                    ),
+                    Err(err) => sub.fail(
+                        "clans_economy_endgame::siege_artifacts_capture",
+                        GROUP_CLAN,
+                        None,
+                        Some("siege.artifacts_and_capture"),
+                        "Siege artifact capture live E2E or prerequisite check failed",
+                        Some(err),
+                    ),
+                }
+                sub
+            });
+
+            let h_siege_hq = s.spawn(move || -> OracleCtx {
+                let mut sub = OracleCtx::new("clans_economy_endgame");
+                sub.set_progress(config.progress);
+                if !run_siege_hq {
+                    return sub;
+                }
+                let _hq_slot = config.acquire_server_slot();
+                let combined = match deferred_siege_hq_smoke {
+                    Some(Ok(smoke_msg)) => run_live_siege_hq_and_skills_e2e(config, timeout)
+                        .map(|e2e_msg| format!("{smoke_msg}; {e2e_msg}")),
+                    Some(Err(err)) => Err(err),
+                    None => Err(
+                        "clans_economy_endgame::siege_hq_and_skills inline phase did not execute"
+                            .to_string(),
+                    ),
+                };
+                match combined {
+                    Ok(msg) => sub.pass_with_rule(
+                        "clans_economy_endgame::siege_hq_and_skills",
+                        GROUP_CLAN,
+                        "siege.headquarters_and_siege_skills",
+                        msg,
+                    ),
+                    Err(err) => sub.fail(
+                        "clans_economy_endgame::siege_hq_and_skills",
+                        GROUP_CLAN,
+                        None,
+                        Some("siege.headquarters_and_siege_skills"),
+                        "Siege HQ/skills live E2E or prerequisite check failed",
+                        Some(err),
+                    ),
+                }
+                sub
+            });
+
+            let h_ch = s.spawn(move || -> OracleCtx {
+                let mut sub = OracleCtx::new("clans_economy_endgame");
+                sub.set_progress(config.progress);
+                if !run_ch_funcs {
+                    return sub;
+                }
+                let combined = match (
+                    deferred_ch_base_res,
+                    super::c4_endgame_systems::check_d7_clan_hall_auction_and_functions(config),
+                ) {
+                    (Some(Ok(base_msg)), Ok(full_msg)) => Ok(format!("{base_msg}; {full_msg}")),
+                    (base, full) => Err(format!("base={base:?} full={full:?}")),
+                };
+                match combined {
+                    Ok(msg) => sub.pass_with_rule(
+                        "clans_economy_endgame::clan_hall_functions",
+                        GROUP_CLAN,
+                        "clan_hall.functions",
+                        msg,
+                    ),
+                    Err(err) => sub.fail(
+                        "clans_economy_endgame::clan_hall_functions",
+                        GROUP_CLAN,
+                        Some("TON14/L2Solo#212"),
+                        Some("clan_hall.functions"),
+                        "Clan Hall function audit, live Auctioneer smoke, or full auction/rent/buff/regen E2E failed",
+                        Some(err),
+                    ),
+                }
+                sub
+            });
+
+            let h_manor = s.spawn(move || -> OracleCtx {
+                let mut sub = OracleCtx::new("clans_economy_endgame");
+                sub.set_progress(config.progress);
+                if !run_manor {
+                    return sub;
+                }
+                let combined = match (
+                    deferred_manor_base_res,
+                    super::c4_endgame_systems::check_d7_manor_full_loop(config),
+                ) {
+                    (Some(Ok(base_msg)), Ok(full_msg)) => Ok(format!("{base_msg}; {full_msg}")),
+                    (base, full) => Err(format!("base={base:?} full={full:?}")),
+                };
+                match combined {
+                    Ok(msg) => sub.pass_with_rule(
+                        "clans_economy_endgame::manor_order_and_trade",
+                        GROUP_ECON,
+                        "manor.order_and_trade",
+                        msg,
+                    ),
+                    Err(err) => sub.fail(
+                        "clans_economy_endgame::manor_order_and_trade",
+                        GROUP_ECON,
+                        None,
+                        Some("manor.order_and_trade"),
+                        "Manor vector audit, live Manor Manager dialog, or full manor E2E loop failed",
+                        Some(err),
+                    ),
+                }
+                sub
+            });
+
+            let h_ssq = s.spawn(move || -> OracleCtx {
+                let mut sub = OracleCtx::new("clans_economy_endgame");
+                sub.set_progress(config.progress);
+                if !(want_ssq_status || want_ssq_cycle) {
+                    return sub;
+                }
+                let ssq_live_res = run_live_ssq_cycle_and_status_probe(config, timeout);
+                if want_ssq_status {
+                    let res: Result<String, String> = ssq_live_res
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|ev| ev.verify_status_contract());
+                    match res {
+                        Ok(msg) => sub.pass_with_rule(
+                            "clans_economy_endgame::ssq_status_response",
+                            GROUP_ENDGAME,
+                            "seven_signs.cycle_periods",
+                            msg,
+                        ),
+                        Err(err) => sub.fail(
+                            "clans_economy_endgame::ssq_status_response",
+                            GROUP_ENDGAME,
+                            None,
+                            Some("seven_signs.cycle_periods"),
+                            "Live SSQStatus (0xf5) pages 1..=4 failed across Prepare/Compete/Validation",
+                            Some(err),
+                        ),
+                    }
+                }
+                if want_ssq_cycle {
+                    let res: Result<String, String> = (|| {
+                        let ((cyc_n, _), _, _, _) = ssq_vec_ref.as_ref().map_err(Clone::clone)?;
+                        let syms = ["compute_standings", "strife_owner"];
+                        let wired = layer1_server_uses_crate_symbols(
+                            &config.repo_root,
+                            "l2_siege_core",
+                            &syms,
+                        )?;
+                        if wired.len() != syms.len() {
+                            return Err(format!(
+                                "missing l2_siege_core seven_signs kernels: {wired:?}"
+                            ));
+                        }
+                        let ev = ssq_live_res.as_ref().map_err(Clone::clone)?;
+                        let cycle_msg = ev.verify_cycle_contract()?;
+                        Ok(format!(
+                            "ssq_cycle_vecs={cyc_n}; wired={}/{}; {cycle_msg}",
+                            wired.len(),
+                            syms.len()
+                        ))
+                    })();
+                    match res {
+                        Ok(msg) => sub.pass_with_rule(
+                            "clans_economy_endgame::seven_signs_cycle",
+                            GROUP_ENDGAME,
+                            "seven_signs.cycle_periods",
+                            msg,
+                        ),
+                        Err(err) => sub.fail(
+                            "clans_economy_endgame::seven_signs_cycle",
+                            GROUP_ENDGAME,
+                            None,
+                            Some("seven_signs.cycle_periods"),
+                            "Seven Signs cycle vectors or live period/seal-stone/festival/Mammon probe failed",
+                            Some(err),
+                        ),
+                    }
+                }
+                sub
+            });
+
+            let h_gnosis = s.spawn(move || -> OracleCtx {
+                let mut sub = OracleCtx::new("clans_economy_endgame");
+                sub.set_progress(config.progress);
+                if !(want_ssq_dungeon || want_ssq_blessing) {
+                    return sub;
+                }
+                let gnosis_res = run_live_ssq_gnosis_dungeon_and_blessing_probe(config, timeout);
+                if want_ssq_dungeon {
+                    let res: Result<String, String> = (|| {
+                        let (_, (dung_n, _), _, _) = ssq_vec_ref.as_ref().map_err(Clone::clone)?;
+                        let wired = layer1_server_uses_crate_symbols(
+                            &config.repo_root,
+                            "l2_siege_core",
+                            &["check_dungeon_access"],
+                        )?;
+                        if !wired.contains("check_dungeon_access") {
+                            return Err(format!(
+                                "vecs={dung_n} check_dungeon_access not wired in Layer-1 server"
+                            ));
+                        }
+                        let ev = gnosis_res.as_ref().map_err(Clone::clone)?;
+                        Ok(format!(
+                            "seven_signs.dungeon_access vecs={dung_n}; wired=1/1; {}",
+                            ev.dungeon_summary
+                        ))
+                    })();
+                    match res {
+                        Ok(msg) => sub.pass_with_rule(
+                            "clans_economy_endgame::seven_signs_dungeon_access",
+                            GROUP_ENDGAME,
+                            "seven_signs.dungeon_access",
+                            msg,
+                        ),
+                        Err(err) => sub.fail(
+                            "clans_economy_endgame::seven_signs_dungeon_access",
+                            GROUP_ENDGAME,
+                            None,
+                            Some("seven_signs.dungeon_access"),
+                            "Live unseeded Seven Signs dungeon access, Catacomb mobs, or Blacksmith of Mammon check failed",
+                            Some(err),
+                        ),
+                    }
+                }
+                if want_ssq_blessing {
+                    let res: Result<String, String> = (|| {
+                        let (_, _, (bless_n, _), _) =
+                            ssq_vec_ref.as_ref().map_err(Clone::clone)?;
+                        let wired = layer1_server_uses_crate_symbols(
+                            &config.repo_root,
+                            "l2_siege_core",
+                            &["evaluate_ssq_priest_blessing"],
+                        )?;
+                        if !wired.contains("evaluate_ssq_priest_blessing") {
+                            return Err(format!(
+                                "vecs={bless_n} evaluate_ssq_priest_blessing not wired in Layer-1 server"
+                            ));
+                        }
+                        let ev = gnosis_res.as_ref().map_err(Clone::clone)?;
+                        Ok(format!(
+                            "seven_signs.priest_blessing vecs={bless_n}; wired=1/1; {}",
+                            ev.blessing_summary
+                        ))
+                    })();
+                    match res {
+                        Ok(msg) => sub.pass_with_rule(
+                            "clans_economy_endgame::seven_signs_priest_blessing",
+                            GROUP_ENDGAME,
+                            "seven_signs.priest_blessing",
+                            msg,
+                        ),
+                        Err(err) => sub.fail(
+                            "clans_economy_endgame::seven_signs_priest_blessing",
+                            GROUP_ENDGAME,
+                            None,
+                            Some("seven_signs.priest_blessing"),
+                            "Live unseeded Seven Signs Preacher(8093)/Orator(8094) spawn, dialog, or proximity buff/curse check failed",
+                            Some(err),
+                        ),
+                    }
+                }
+                sub
+            });
+
+            vec![
+                ("raid_entity_balance_audit", GROUP_ENDGAME, h_raid.join().map_err(|_| ())),
+                ("clan_war_lifecycle", GROUP_CLAN, h_war.join().map_err(|_| ())),
+                ("siege_lifecycle", GROUP_CLAN, h_siege.join().map_err(|_| ())),
+                ("shop_castle_tax", GROUP_ECON, h_tax.join().map_err(|_| ())),
+                ("siege_artifacts_capture", GROUP_CLAN, h_siege_art.join().map_err(|_| ())),
+                ("siege_hq_and_skills", GROUP_CLAN, h_siege_hq.join().map_err(|_| ())),
+                ("clan_hall_functions", GROUP_CLAN, h_ch.join().map_err(|_| ())),
+                ("manor_order_and_trade", GROUP_ECON, h_manor.join().map_err(|_| ())),
+                ("seven_signs_cycle_and_status", GROUP_ENDGAME, h_ssq.join().map_err(|_| ())),
+                ("seven_signs_gnosis", GROUP_ENDGAME, h_gnosis.join().map_err(|_| ())),
+            ]
+        });
+
+    for (label, group, res) in deferred_results {
+        match res {
+            Ok(mut sub) => {
+                ctx.checks.append(&mut sub.checks);
+                if let Some(tail) = sub.server_log_tail {
+                    match &mut ctx.server_log_tail {
+                        Some(existing) => {
+                            existing.push_str("\n---\n");
+                            existing.push_str(&tail);
+                        }
+                        None => ctx.server_log_tail = Some(tail),
+                    }
+                }
             }
+            Err(()) => ctx.fail(
+                format!("clans_economy_endgame::{label}_panicked"),
+                group,
+                None,
+                None,
+                format!("Deferred oracle worker `{label}` panicked unexpectedly"),
+                None,
+            ),
         }
     }
 
