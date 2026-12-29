@@ -643,6 +643,40 @@ impl HotWorldEngine {
     /// `dt_sec * period_for_tier(lod_tier)` interval so all tiers converge identically.
     /// Computes in `f64` and guards `regen > 0.0` so huge `dt_sec` never produces `0 * Inf = NaN`.
     pub fn step_vitals(&mut self, dt_sec: f32, respect_multi_rate: bool) -> Vec<u32> {
+        self.step_vitals_inner(dt_sec, respect_multi_rate, true)
+    }
+
+    /// Single-pass AoSoA-16 vitals regeneration across all alive entities except
+    /// real players (`FLAG_REAL_PLAYER`), so game servers can apply player regen on
+    /// C4's discrete 3-second interval matching `StatusUpdate (0x0e)`.
+    pub fn step_non_player_vitals(&mut self, dt_sec: f32, respect_multi_rate: bool) -> Vec<u32> {
+        self.step_vitals_inner(dt_sec, respect_multi_rate, false)
+    }
+
+    /// Advances vitals regeneration for a single alive entity by `dt_sec` seconds,
+    /// returning `true` when HP, MP, or CP changed.
+    pub fn step_entity_vitals(&mut self, entity_id: u32, dt_sec: f32) -> bool {
+        if !dt_sec.is_finite() || dt_sec <= 0.0 {
+            return false;
+        }
+        let Some(&slot) = self.id_to_slot.get(&entity_id) else {
+            return false;
+        };
+        let bi = slot / LANES;
+        let l = slot % LANES;
+        let blk = &mut self.blocks[bi];
+        if (blk.flags[l] & FLAG_ALIVE) == 0 {
+            return false;
+        }
+        Self::step_lane_vitals(blk, l, dt_sec as f64, 1.0)
+    }
+
+    fn step_vitals_inner(
+        &mut self,
+        dt_sec: f32,
+        respect_multi_rate: bool,
+        include_real_players: bool,
+    ) -> Vec<u32> {
         if !dt_sec.is_finite() || dt_sec <= 0.0 || self.len == 0 {
             return Vec::new();
         }
@@ -658,6 +692,9 @@ impl HotWorldEngine {
                 if (flags & FLAG_ALIVE) == 0 {
                     continue;
                 }
+                if !include_real_players && (flags & FLAG_REAL_PLAYER) != 0 {
+                    continue;
+                }
                 let tier_mul = if respect_multi_rate {
                     if !is_tier_due(tick, blk.lod_tier[l], blk.phase[l]) {
                         continue;
@@ -666,48 +703,58 @@ impl HotWorldEngine {
                 } else {
                     1.0
                 };
-                // Canonical C4 regeneration posture multiplier:
-                // characters regenerate x1.5 seated, x1.1 standing still,
-                // x1.0 walking, and x0.7 running; NPCs keep template regen unscaled.
-                let state_mul = if (flags & FLAG_NPC) != 0 {
-                    1.0f64
-                } else {
-                    l2_stat_core::regen_posture_multiplier(
-                        (flags & FLAG_SEATED) != 0,
-                        (flags & FLAG_MOVING) != 0,
-                        (flags & FLAG_WALKING) != 0,
-                    )
-                };
-                let step = base_dt * tier_mul * state_mul;
-                let old_hp = blk.hp[l];
-                let old_mp = blk.mp[l];
-                let old_cp = blk.cp[l];
-
-                let next_hp = if blk.hp_regen[l] > 0.0 {
-                    ((old_hp as f64) + (blk.hp_regen[l] as f64) * step).min(blk.max_hp[l] as f64) as f32
-                } else {
-                    old_hp
-                };
-                let next_mp = if blk.mp_regen[l] > 0.0 {
-                    ((old_mp as f64) + (blk.mp_regen[l] as f64) * step).min(blk.max_mp[l] as f64) as f32
-                } else {
-                    old_mp
-                };
-                let next_cp = if blk.cp_regen[l] > 0.0 {
-                    ((old_cp as f64) + (blk.cp_regen[l] as f64) * step).min(blk.max_cp[l] as f64) as f32
-                } else {
-                    old_cp
-                };
-
-                if next_hp != old_hp || next_mp != old_mp || next_cp != old_cp {
-                    blk.hp[l] = next_hp;
-                    blk.mp[l] = next_mp;
-                    blk.cp[l] = next_cp;
+                if Self::step_lane_vitals(blk, l, base_dt, tier_mul) {
                     changed.push(blk.entity_id[l]);
                 }
             }
         }
         changed
+    }
+
+    #[inline]
+    fn step_lane_vitals(blk: &mut ActorBlock16, l: usize, base_dt: f64, tier_mul: f64) -> bool {
+        let flags = blk.flags[l];
+        // Canonical C4 regeneration posture multiplier:
+        // characters regenerate x1.5 seated, x1.1 standing still,
+        // x1.0 walking, and x0.7 running; NPCs keep template regen unscaled.
+        let state_mul = if (flags & FLAG_NPC) != 0 {
+            1.0f64
+        } else {
+            l2_stat_core::regen_posture_multiplier(
+                (flags & FLAG_SEATED) != 0,
+                (flags & FLAG_MOVING) != 0,
+                (flags & FLAG_WALKING) != 0,
+            )
+        };
+        let step = base_dt * tier_mul * state_mul;
+        let old_hp = blk.hp[l];
+        let old_mp = blk.mp[l];
+        let old_cp = blk.cp[l];
+
+        let next_hp = if blk.hp_regen[l] > 0.0 {
+            ((old_hp as f64) + (blk.hp_regen[l] as f64) * step).min(blk.max_hp[l] as f64) as f32
+        } else {
+            old_hp
+        };
+        let next_mp = if blk.mp_regen[l] > 0.0 {
+            ((old_mp as f64) + (blk.mp_regen[l] as f64) * step).min(blk.max_mp[l] as f64) as f32
+        } else {
+            old_mp
+        };
+        let next_cp = if blk.cp_regen[l] > 0.0 {
+            ((old_cp as f64) + (blk.cp_regen[l] as f64) * step).min(blk.max_cp[l] as f64) as f32
+        } else {
+            old_cp
+        };
+
+        if next_hp != old_hp || next_mp != old_mp || next_cp != old_cp {
+            blk.hp[l] = next_hp;
+            blk.mp[l] = next_mp;
+            blk.cp[l] = next_cp;
+            true
+        } else {
+            false
+        }
     }
 
     /// Single-pass AoSoA-16 linear movement interpolation across all moving alive entities.
@@ -1569,5 +1616,33 @@ mod tests {
         // Blocked LOS for npc 10 removes only npc 10; npc 13 still engages member 1.
         let filtered = world.sweep_aggro_with_los(0, 1200.0, 400.0, 250.0, |_, n| n != 10);
         assert_eq!(filtered, vec![(1, 13)]);
+    }
+
+    #[test]
+    fn step_non_player_and_entity_vitals_split_real_players() {
+        let mut world = HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        let mut player = make_bot(1, 0.0, 0.0, 0.0);
+        player.flags = FLAG_ALIVE | FLAG_REAL_PLAYER;
+        player.hp = 500.0;
+        player.max_hp = 1000.0;
+        player.hp_regen = 10.0;
+        world.upsert_entity(player).unwrap();
+
+        let mut npc = make_bot(2, 0.0, 0.0, 0.0);
+        npc.flags = FLAG_ALIVE | FLAG_NPC;
+        npc.hp = 500.0;
+        npc.max_hp = 1000.0;
+        npc.hp_regen = 10.0;
+        world.upsert_entity(npc).unwrap();
+
+        let changed = world.step_non_player_vitals(1.0, false);
+        assert_eq!(changed, vec![2]);
+        assert_eq!(world.get_entity(1).unwrap().hp, 500.0, "real player must stay flat");
+        assert_eq!(world.get_entity(2).unwrap().hp, 510.0, "NPC regen remains continuous");
+
+        assert!(world.step_entity_vitals(1, 3.0));
+        assert_eq!(world.get_entity(1).unwrap().hp, 533.0, "standing player x1.1 over 3s");
+        assert!(!world.step_entity_vitals(999, 3.0));
+        assert!(!world.step_entity_vitals(1, 0.0));
     }
 }

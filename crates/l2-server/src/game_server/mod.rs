@@ -449,9 +449,9 @@ struct ConnSession {
     soulshot_state: u8,
     spiritshot_loaded: bool,
     blessed_spiritshot_loaded: bool,
-    /// Last wall-clock timestamp (ms) when a passive regen `StatusUpdate (0x0e)`
-    /// was sent to this session (C4 3-second regen tick).
-    last_regen_broadcast_ms: u64,
+    /// Last monotonic timestamp (ms) when a discrete C4 3-second player regen
+    /// tick ran for this session (`None` before initialization on enter-world).
+    last_regen_broadcast_ms: Option<u64>,
     /// Last ring/earring paperdoll slot equipped in this session so equipping a 3rd
     /// paired accessory alternates slots instead of always replacing the canonical one.
     last_ring_slot: Option<i32>,
@@ -585,7 +585,7 @@ impl ConnSession {
             soulshot_state: 0,
             spiritshot_loaded: false,
             blessed_spiritshot_loaded: false,
-            last_regen_broadcast_ms: 0,
+            last_regen_broadcast_ms: None,
             last_ring_slot: None,
             last_earring_slot: None,
             walking: false,
@@ -1790,7 +1790,46 @@ impl GameRuntime {
                 Some((conn_id, actor.char_id, hp))
             })
             .collect();
-        let vitals_changed = state.hot_world.step_vitals(dt_sec, false);
+        // Step non-player vitals continuously while real players regenerate on
+        // C4's discrete 3-second interval matching `StatusUpdate (0x0e)` so
+        // passive regen never silently offsets DoT ticks between broadcasts.
+        let _ = state.hot_world.step_non_player_vitals(dt_sec, false);
+        let vitals_now_ms = state.now_ms();
+        let regen_tick_ms = (l2_stat_core::REGEN_TICK_SECONDS * 1000.0).round() as u64;
+        let due_players: Vec<(u64, u32, f32)> = state
+            .sessions
+            .iter_mut()
+            .filter_map(|(&conn_id, s)| {
+                if s.phase != ConnPhase::InWorld {
+                    return None;
+                }
+                let actor = s.actor.as_ref()?;
+                let last_ms = match s.last_regen_broadcast_ms {
+                    Some(ts) => ts,
+                    None => {
+                        s.last_regen_broadcast_ms = Some(vitals_now_ms);
+                        return None;
+                    }
+                };
+                let elapsed_ms = vitals_now_ms.saturating_sub(last_ms);
+                if elapsed_ms < regen_tick_ms {
+                    return None;
+                }
+                s.last_regen_broadcast_ms = Some(vitals_now_ms);
+                let step_sec = if elapsed_ms > regen_tick_ms.saturating_mul(2) {
+                    l2_stat_core::REGEN_TICK_SECONDS as f32
+                } else {
+                    (elapsed_ms as f64 / 1000.0) as f32
+                };
+                Some((conn_id, actor.char_id as u32, step_sec))
+            })
+            .collect();
+        let mut vitals_changed = Vec::new();
+        for (conn_id, entity_id, step_sec) in due_players {
+            if state.hot_world.step_entity_vitals(entity_id, step_sec) {
+                vitals_changed.push((conn_id, entity_id));
+            }
+        }
         let _ = items::refresh_players_after_vitals_step(
             &self.world_data,
             &self.store,
@@ -1798,31 +1837,10 @@ impl GameRuntime {
             &regen_tracked,
             &mut outbound,
         );
-        // Broadcast throttled (C4 3-second regen tick) StatusUpdate (0x0e) when
-        // passive HP/MP/CP regen changes a player's vitals (even at full HP when
-        // only CP or MP is regenerating, or when the player has no hp_condition_thresholds).
-        let vitals_now_ms = state.now_ms();
-        for entity_id in vitals_changed {
-            let Some(&conn_id) = state.char_to_conn.get(&i64::from(entity_id)) else {
-                continue;
-            };
-            let should_send = state.sessions.get_mut(&conn_id).is_some_and(|s| {
-                if s.phase != ConnPhase::InWorld {
-                    return false;
-                }
-                if s.last_regen_broadcast_ms == 0 {
-                    s.last_regen_broadcast_ms = vitals_now_ms;
-                    return false;
-                }
-                if vitals_now_ms.saturating_sub(s.last_regen_broadcast_ms) < 3_000 {
-                    return false;
-                }
-                s.last_regen_broadcast_ms = vitals_now_ms;
-                true
-            });
-            if !should_send {
-                continue;
-            }
+        // Broadcast StatusUpdate (0x0e) immediately on every discrete 3-second
+        // regen tick that changed a player's HP/MP/CP (even when only MP or CP
+        // regenerated or the player has no hp_condition_thresholds).
+        for (conn_id, entity_id) in vitals_changed {
             if let Some(snap) = state.hot_world.get_entity(entity_id) {
                 let status = build_vitals_status_update(
                     entity_id as i32,
@@ -6768,5 +6786,173 @@ mod tests {
         send_logout(&mut c1);
         let _ = recv_opcode(&mut c1, 0x7e);
         server.close();
+    }
+
+    #[test]
+    fn tick_step_applies_discrete_3s_player_regen_preserving_dot_delta_and_first_broadcast() {
+        let temp = TempDirGuard::new("discrete_regen");
+        let db_path = temp.path.join("world.sqlite");
+        let world_data = Arc::new(LoadedWorldData::minimal_builtin());
+        let (mut store, _) = WorldStore::open(&db_path).expect("open store");
+        let _ = store.ensure_account("headless-account-r", "");
+        let ch = store
+            .create_character(NewCharacterSpec {
+                username: "headless-account-r".to_string(),
+                name: "HeadlessRegen1".to_string(),
+                class_id: 0,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 10,
+                hp: 500.0,
+                max_hp: 1000.0,
+                mp: 200.0,
+                max_mp: 400.0,
+                cp: 100.0,
+                max_cp: 200.0,
+                loc_x: 83_400,
+                loc_y: 147_943,
+                loc_z: -3_404,
+                starter_items: Vec::new(),
+                starter_skills: Vec::new(),
+                starter_shortcuts: Vec::new(),
+            })
+            .expect("create char");
+        let (_, view) = build_user_info_and_view_with_stats(&ch, &world_data, 0, true);
+        let player_id = ch.id as u32;
+        let npc_id = 900_001u32;
+
+        let mut hot_world = HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        hot_world
+            .upsert_entity(EntitySpec {
+                entity_id: player_id,
+                flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+                hp: 500.0,
+                max_hp: 1000.0,
+                mp: 200.0,
+                max_mp: 400.0,
+                cp: 100.0,
+                max_cp: 200.0,
+                hp_regen: 10.0,
+                mp_regen: 0.0,
+                cp_regen: 0.0,
+                x: 83_400.0,
+                y: 147_943.0,
+                z: -3_404.0,
+                move_speed: 120.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            })
+            .unwrap();
+        hot_world
+            .upsert_entity(EntitySpec {
+                entity_id: npc_id,
+                flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+                hp: 500.0,
+                max_hp: 1000.0,
+                mp: 0.0,
+                max_mp: 100.0,
+                cp: 0.0,
+                max_cp: 0.0,
+                hp_regen: 10.0,
+                mp_regen: 0.0,
+                cp_regen: 0.0,
+                x: 83_450.0,
+                y: 147_943.0,
+                z: -3_404.0,
+                move_speed: 0.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            })
+            .unwrap();
+
+        let mut sess = ConnSession::new([0u8; 8]);
+        sess.phase = ConnPhase::InWorld;
+        sess.last_regen_broadcast_ms = Some(0);
+        sess.actor = Some(view);
+        let mut sessions = HashMap::new();
+        sessions.insert(1u64, sess);
+        let mut char_to_conn = HashMap::new();
+        char_to_conn.insert(ch.id, 1u64);
+        let mut last_committed_pos = HashMap::new();
+        last_committed_pos.insert(ch.id, (ch.loc_x, ch.loc_y, ch.loc_z));
+
+        let mut sim = WorldSim::default();
+        sim.manual_now_ms = Some(0);
+        let runtime = GameRuntime {
+            opts: GameServerOptions {
+                port: 0,
+                allow_direct_zero_auth: true,
+                ..GameServerOptions::default()
+            },
+            world_data,
+            store: Arc::new(Mutex::new(store)),
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(WorldState {
+                sim,
+                sessions,
+                char_to_conn,
+                hot_world,
+                aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+                npc_world: NpcWorld::new(0),
+                ground_items: GroundItemWorld::new(),
+                geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+                arena_duel: None,
+                clock: MultiRateClock::new(0),
+                wall_clock: WallClock::new(),
+                tick_count: 0,
+                last_committed_pos,
+                last_checkpoint_ms: 0,
+                closing: false,
+                scratch_combat_conns: Vec::new(),
+                aoi_online_scratch: Vec::new(),
+                aoi_scratch_ids: Vec::new(),
+                aoi_desired_actors: HashSet::new(),
+                aoi_desired_npcs: HashSet::new(),
+                aoi_desired_ground_items: HashSet::new(),
+                aoi_arrived_actors: Vec::new(),
+                aoi_departed_actors: Vec::new(),
+                aoi_arrived_npcs: Vec::new(),
+                aoi_departed_npcs: Vec::new(),
+                aoi_arrived_ground_items: Vec::new(),
+                aoi_departed_ground_items: Vec::new(),
+            }),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+
+        // Step sub-3s ticks (100..2900 ms): player stays flat, NPC keeps regenerating.
+        for t in (100..=2900).step_by(100) {
+            runtime.state.lock().unwrap().sim.manual_now_ms = Some(t);
+            runtime.tick_step(0.1);
+            if t == 2500 {
+                // Simulate a -31 HP poison DoT tick at 2.5s; HP drop must remain exactly 31.
+                let mut st = runtime.state.lock().unwrap();
+                let before = st.hot_world.get_entity(player_id).unwrap().hp;
+                assert_eq!(before, 500.0, "player must not silently regen before 3s tick");
+                let _ = st.hot_world.set_vitals(player_id, before - 31.0, 1000.0, 200.0, 400.0, 100.0, 200.0);
+                assert_eq!(st.hot_world.get_entity(player_id).unwrap().hp, 469.0);
+            }
+        }
+        {
+            let st = runtime.state.lock().unwrap();
+            assert_eq!(st.hot_world.get_entity(player_id).unwrap().hp, 469.0);
+            assert!(st.hot_world.get_entity(npc_id).unwrap().hp > 528.0);
+        }
+
+        // At t = 3000 ms the very first discrete 3s regen tick fires (469 + 10*3*1.1 = 502)
+        // and updates last_regen_broadcast_ms to Some(3000) without swallowing the tick.
+        runtime.state.lock().unwrap().sim.manual_now_ms = Some(3000);
+        runtime.tick_step(0.1);
+        {
+            let st = runtime.state.lock().unwrap();
+            assert_eq!(st.hot_world.get_entity(player_id).unwrap().hp, 502.0);
+            assert_eq!(st.sessions.get(&1).unwrap().last_regen_broadcast_ms, Some(3000));
+        }
     }
 }

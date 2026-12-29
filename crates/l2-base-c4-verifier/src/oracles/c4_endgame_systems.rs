@@ -5924,7 +5924,7 @@ fn check_new_3_12_manor_lockout_and_reserve(
         let s_max = send_manor_bypass_drained(&mut lord2, &format!("manor set_seed {SEED_DARK_CODA} 10 50"), t).map_err(fail_msg)?;
         let s_max_db = read_manor_prod_ro(&db_path, 1, SEED_DARK_CODA, 1).map_err(fail_msg)?;
         let s_qov = send_manor_bypass_drained(&mut lord2, &format!("manor set_seed {SEED_DARK_CODA} 8101 20"), t).map_err(fail_msg)?;
-        let s_fin = send_manor_bypass_drained(&mut lord2, &format!("manor set_seed {SEED_DARK_CODA} 10 {SEED_DARK_CODA_PRICE}"), t).map_err(fail_msg)?;
+        let s_fin = send_manor_bypass_drained(&mut lord2, &format!("manor set_seed {SEED_DARK_CODA} 25 {SEED_DARK_CODA_PRICE}"), t).map_err(fail_msg)?;
         if !s_lo.contains("out of C4 bounds")
             || !s_hi.contains("out of C4 bounds")
             || s_none.is_some()
@@ -5934,7 +5934,7 @@ fn check_new_3_12_manor_lockout_and_reserve(
             || s_max_db != Some((10, 10, 50))
             || !s_qov.contains("Seed configuration rejected")
             || !s_fin.contains("Seed order saved.")
-            || read_manor_prod_ro(&db_path, 1, SEED_DARK_CODA, 1).map_err(fail_msg)? != Some((10, 10, SEED_DARK_CODA_PRICE))
+            || read_manor_prod_ro(&db_path, 1, SEED_DARK_CODA, 1).map_err(fail_msg)? != Some((25, 25, SEED_DARK_CODA_PRICE))
         {
             lord2.logout_graceful(Duration::from_secs(2));
             return Err(fail_ev(
@@ -6061,16 +6061,24 @@ fn check_new_3_12_manor_lockout_and_reserve(
         let _ = admin_full_buff(&mut farm, t);
         talk_to_npc_at(&mut farm, GLUDIO_MANOR_ID, GLUDIO_MANOR_SPOT, t).map_err(fail_msg)?;
         let adena_before_buys = read_char_adena_ro(&db_path, user_name).map_err(fail_msg)?;
-        let (harvester_oid, seed_oid) = buy_harvester_and_seeds_live(&mut farm, 10, t)?;
+        let (harvester_oid, seed_oid) = buy_harvester_and_seeds_live(&mut farm, 25, t)?;
         let adena_after_buys = read_char_adena_ro(&db_path, user_name).map_err(fail_msg)?;
         let tr_after_buys = read_castle_treasury_ro(&db_path, 1).map_err(fail_msg)?;
-        if tr_after_buys != tr_after_reserve + 500 + 10 * SEED_DARK_CODA_PRICE
-            || adena_after_buys != adena_before_buys - 500 - 10 * SEED_DARK_CODA_PRICE
+        if tr_after_buys != tr_after_reserve + 500 + 25 * SEED_DARK_CODA_PRICE
+            || adena_after_buys != adena_before_buys - 500 - 25 * SEED_DARK_CODA_PRICE
         {
             farm.logout_graceful(Duration::from_secs(2));
             return Err(fail_ev(
-                "treasury/adena delta after harvester + 10 seeds mismatch",
+                "treasury/adena delta after harvester + 25 seeds mismatch",
                 format!("tr={tr_after_reserve}->{tr_after_buys} adena={adena_before_buys}->{adena_after_buys}"),
+            ));
+        }
+        let seeds_bought = read_char_item_qty_ro(&db_path, user_name, SEED_DARK_CODA).map_err(fail_msg)?;
+        if seeds_bought != 25 {
+            farm.logout_graceful(Duration::from_secs(2));
+            return Err(fail_ev(
+                "seed stock mismatch after buying 25 Dark Coda seeds",
+                format!("seed_qty={seeds_bought}"),
             ));
         }
         let harvested_pos = sow_and_harvest_dark_coda_live(&mut farm, &db_path, user_name, harvester_oid, seed_oid, t)?;
@@ -6855,8 +6863,10 @@ fn kill_mob_and_pickup_items(
     timeout: Duration,
 ) -> Result<usize, String> {
     let seq = client.next_seq();
+    let my_id = client.actor_id().unwrap_or(0);
     select_target(client, mob_obj_id, mob_x, mob_y, mob_z, Duration::from_secs(5))?;
     let mut died = false;
+    let mut actor_died = false;
     let mut last_send = Instant::now() - Duration::from_secs(2);
     let mut sends = 0usize;
     let deadline = Instant::now() + timeout;
@@ -6873,9 +6883,16 @@ fn kill_mob_and_pickup_items(
             died = true;
             break;
         }
+        if my_id != 0
+            && client.packets_from(seq).any(|p| {
+                p.opcode == Some(0x06) && decode_die(&p.body).is_ok_and(|d| d.object_id == my_id)
+            })
+        {
+            actor_died = true;
+            break;
+        }
     }
     if !died {
-        let my_id = client.actor_id().unwrap_or(0);
         let mut from_me = Vec::new();
         let mut to_me = Vec::new();
         for pkt in client.packets_from(seq).filter(|p| p.opcode == Some(0x05)) {
@@ -6896,7 +6913,12 @@ fn kill_mob_and_pickup_items(
         let last_tp = client.packets_from(0).filter(|p| p.opcode == Some(0x28)).filter_map(|p| decode_teleport_to_location(&p.body).ok().map(|t| (t.target_id, t.x, t.y, t.z))).last();
         let last_ui = client.packets_from(0).filter(|p| p.opcode == Some(0x04)).filter_map(|p| crate::wire_client::decode_user_info(&p.body).ok().map(|u| (u.x, u.y, u.z, u.p_atk, u.run_spd, u.hp, u.max_hp))).last();
         let sysmsgs: Vec<_> = client.packets_from(seq).filter(|p| p.opcode == Some(0x64)).filter_map(|p| decode_system_message(&p.body).ok().map(|m| (m.message_id, m.params))).take(6).collect();
-        return Err(format!("mob={mob_obj_id} @({mob_x},{mob_y},{mob_z}) my_id={my_id} sends={sends} from_me={} {last_dmg:?} to_me={} {to_me:?} msu_to_me={msu_to_me} 0x60={mtp} 0x01={mtl} 0x0e={su_pkts} 0x25={af_pkts} die={die_ids:?} tp={last_tp:?} ui={last_ui:?} sm={sysmsgs:?}", from_me.len(), to_me.len()));
+        let reason = if actor_died {
+            "actor died before mob"
+        } else {
+            "mob did not die before timeout"
+        };
+        return Err(format!("{reason}: mob={mob_obj_id} @({mob_x},{mob_y},{mob_z}) my_id={my_id} sends={sends} from_me={} {last_dmg:?} to_me={} {to_me:?} msu_to_me={msu_to_me} 0x60={mtp} 0x01={mtl} 0x0e={su_pkts} 0x25={af_pkts} die={die_ids:?} tp={last_tp:?} ui={last_ui:?} sm={sysmsgs:?}", from_me.len(), to_me.len()));
     }
     client.pump(Duration::from_millis(350));
     let mut picked = 0usize;
@@ -7123,7 +7145,7 @@ fn check_d8_seven_signs_full_live_cycle(
         admin_full_buff(&mut c1, timeout).map_err(fail_msg)?;
         let c1_id = c1.actor_id().ok_or_else(|| fail_msg("missing c1 actor_id"))?;
         equip_admin_weapon(&mut c1, "weapon-d", 129, timeout).map_err(fail_msg)?;
-        for aid in [352, 2378, 2411, 2449, 2425, BRIGANDINE_SHIELD_ID] {
+        for aid in [352, 2378, 2411, 2449, 2425, BRIGANDINE_SHIELD_ID, 914, 851, 850, 882, 881] {
             equip_admin_weapon(&mut c1, "armor-d", aid, timeout).map_err(fail_msg)?;
         }
         admin_give_item_cmd(&mut c1, CHAR_1, 1463, 200, timeout).map_err(fail_msg)?;
@@ -11454,10 +11476,21 @@ fn verify_lv40_prob_failures_live(
     let mut harvest_failed = false;
     let mut tried_mobs = HashSet::new();
     let mut diag = Vec::new();
+    let mut no_sown_mob_count = 0usize;
+    let mut kill_fail_count = 0usize;
+    let mut one_pct_hit_count = 0usize;
     for attempt in 0..3 {
         if attempt > 0 {
             admin_set_level(farm, 10, timeout).map_err(fail_msg)?;
             farm.pump(Duration::from_millis(8_200));
+            tried_mobs.clear();
+        }
+        let seed_stock = read_char_item_qty_ro(db_path, farm_name, SEED_DARK_CODA).map_err(fail_msg)?;
+        if seed_stock < 1 {
+            return Err(fail_ev(
+                format!("insufficient Dark Coda seed stock before Lv40 harvest probe attempt {attempt} (seed_qty={seed_stock})"),
+                diag.join("; "),
+            ));
         }
         let seq_tp = admin_teleport_and_appear(
             farm,
@@ -11507,6 +11540,8 @@ fn verify_lv40_prob_failures_live(
                 continue;
             }
             let mut sown_ok = false;
+            let mut last_sow_msg = String::new();
+            let seed_before_sow = read_char_item_qty_ro(db_path, farm_name, SEED_DARK_CODA).unwrap_or(-1);
             for _retry in 0..3 {
                 let seq_sow = farm.next_seq();
                 farm.use_item(seed_oid).map_err(fail_msg)?;
@@ -11522,6 +11557,7 @@ fn verify_lv40_prob_failures_live(
                         } else if s.text.contains("not sown") || s.text.contains("already") {
                             stop = true;
                         }
+                        last_sow_msg = s.text;
                     }
                 }
                 if stop {
@@ -11534,8 +11570,14 @@ fn verify_lv40_prob_failures_live(
                 sown_mob = Some(ni);
                 break;
             }
+            let seed_after_sow = read_char_item_qty_ro(db_path, farm_name, SEED_DARK_CODA).unwrap_or(-1);
+            diag.push(format!(
+                "hv_attempt={attempt}:pick_fail(oid={},seed={}->{},msg={last_sow_msg:?})",
+                ni.object_id, seed_before_sow, seed_after_sow
+            ));
         }
         let Some(ni) = sown_mob else {
+            no_sown_mob_count += 1;
             diag.push(format!("hv_attempt={attempt}:no_sown_mob"));
             continue;
         };
@@ -11559,6 +11601,7 @@ fn verify_lv40_prob_failures_live(
             }
         }
         if !killed {
+            kill_fail_count += 1;
             diag.push(format!("hv_attempt={attempt}:kill_fail(oid={})", ni.object_id));
             continue;
         }
@@ -11608,24 +11651,42 @@ fn verify_lv40_prob_failures_live(
         }
         if crops_after > crops_baseline {
             // 1% roll succeeded; update baseline so downstream crop assertions stay exact and retry.
+            one_pct_hit_count += 1;
             diag.push(format!("hv_attempt={attempt}:1pct_hit({crops_baseline}->{crops_after})"));
             crops_baseline = crops_after;
             continue;
         }
         return Err(fail_ev(
-            "Lv40 harvest attempt neither failed cleanly nor awarded crops",
+            format!("Lv40 harvest attempt neither failed cleanly nor awarded crops (crops={crops_baseline}->{crops_after} msgs={msgs:?})"),
             format!("crops={crops_baseline}->{crops_after} msgs={msgs:?}"),
         ));
     }
     if !harvest_failed {
+        let category = if one_pct_hit_count > 0 && no_sown_mob_count == 0 && kill_fail_count == 0 {
+            "Lv40 harvest hit the 1% success roll on every attempt"
+        } else if no_sown_mob_count > 0 && one_pct_hit_count == 0 && kill_fail_count == 0 {
+            "Lv40 harvest probe could not sow any Lv10 mob"
+        } else if kill_fail_count > 0 && one_pct_hit_count == 0 && no_sown_mob_count == 0 {
+            "Lv40 harvest probe could not kill any sown Lv10 mob"
+        } else {
+            "Lv40 harvest on Lv10 corpse did not fail cleanly (harvest_success_chance penalty missing?)"
+        };
+        let detail = diag.join("; ");
         return Err(fail_ev(
-            "Lv40 harvest on Lv10 corpse did not fail (harvest_success_chance penalty missing?)",
-            diag.join("; "),
+            format!("{category} (no_sown={no_sown_mob_count} kill_fail={kill_fail_count} hit_1pct={one_pct_hit_count}; {detail})"),
+            detail,
         ));
     }
 
     // 2. Live Lv40 vs Lv10 sow failure (sow_success_chance(5016, 40, 10) == 1%),
     //    verifying "The seed was not sown." and exact 1-seed consumption.
+    let seed_stock_sow = read_char_item_qty_ro(db_path, farm_name, SEED_DARK_CODA).map_err(fail_msg)?;
+    if seed_stock_sow < 1 {
+        return Err(fail_ev(
+            format!("insufficient Dark Coda seed stock before Lv40 sow probe (seed_qty={seed_stock_sow})"),
+            diag.join("; "),
+        ));
+    }
     let seq_sow_tp = admin_teleport_and_appear(
         farm,
         LV10_ORC_SPOT.0,
