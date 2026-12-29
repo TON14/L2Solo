@@ -1885,7 +1885,11 @@ fn audit_seven_signs_vectors(vectors_dir: &Path) -> Result<SevenSignsAuditCounts
                 let pm = u32::try_from(req_i64(inp, "phaseMinutes", id)?).map_err(|_| format!("{id}: phaseMinutes overflow"))?;
                 let init_v = inp.get("initial").ok_or_else(|| format!("{id}: missing initial"))?;
                 let mut st = parse_ssq_cycle_state(init_v, id)?;
-                st.advance(now, pm, 18);
+                let mut guard = 0usize;
+                while now >= st.next && guard < 10_000 {
+                    guard += 1;
+                    st.advance_step(pm, 18);
+                }
                 check_ssq_state_matches(&st, exp, id)?;
                 cyc_exec += 1;
             }
