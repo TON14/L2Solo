@@ -13,8 +13,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// Kani runs 38 CBMC harnesses and 21 `game_requests` mutations sequentially, exceeding 600s.
-const KANI_CMD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Kani runs 45 CBMC harnesses and 28 `game_requests` mutations sequentially (~35m measured).
+const KANI_CMD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// All 8 promoted Aeneas/Lean verified cores checked by `verification/check-proofs.sh`.
 pub const AENEAS_PROMOTED_KEYS: [&str; 8] = [
