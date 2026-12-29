@@ -18922,12 +18922,12 @@ mod tests {
         };
         assert_eq!(audit_drop_instance_vectors(&vectors_dir).unwrap(), 15);
         assert_eq!(audit_shop_tax_vectors(&vectors_dir).unwrap(), 54);
-        assert_eq!(audit_manor_vectors(&vectors_dir).unwrap(), 38);
+        assert_eq!(audit_manor_vectors(&vectors_dir).unwrap(), 39);
         let (mem_n, scope_n) = audit_party_vectors(&vectors_dir).unwrap();
         assert_eq!(mem_n, 30);
         assert_eq!(scope_n, 4);
         assert_eq!(audit_clan_level_vectors(&vectors_dir).unwrap(), 13);
-        assert_eq!(audit_siege_artifact_vectors(&vectors_dir).unwrap(), 15);
+        assert_eq!(audit_siege_artifact_vectors(&vectors_dir).unwrap(), 16);
         assert_eq!(audit_siege_hq_vectors(&vectors_dir).unwrap(), 17);
         let (war_n, ally_n) = audit_clan_war_and_ally_vectors(&vectors_dir).unwrap();
         assert_eq!(war_n, 4);

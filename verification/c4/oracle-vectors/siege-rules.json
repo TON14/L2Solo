@@ -1709,6 +1709,31 @@
       }
     },
     {
+      "id": "seal-distance-86",
+      "ruleId": "siege.artifacts_and_capture",
+      "arithmetic": "boolean+state",
+      "inputs": {
+        "attacker": true,
+        "leader": true,
+        "level": 4,
+        "distance": 86,
+        "lineOfSight": true,
+        "outerDoorOpen": true,
+        "requiredInnerOpen": true,
+        "alreadyOwnSeal": false
+      },
+      "expected": {
+        "ok": false
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-js-castle-siege",
+          "l2solo-js-siege-runtime"
+        ]
+      }
+    },
+    {
       "id": "seal-distance-121",
       "ruleId": "siege.artifacts_and_capture",
       "arithmetic": "boolean+state",

@@ -1067,7 +1067,7 @@
         "source": "data/Npcs/aggro-ranges.json"
       },
       "expected": {
-        "entries": 1439,
+        "entries": 1525,
         "fallback": 500,
         "maxRange": 2048,
         "zTolerance": 400,

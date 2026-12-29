@@ -445,12 +445,12 @@
       },
       "expected": {
         "files": 76,
-        "rows": 15125,
-        "distinctTriples": 14658,
+        "rows": 15192,
+        "distinctTriples": 14725,
         "duplicateTriples": 467,
-        "npcs": 3710,
+        "npcs": 3772,
         "skills": 623,
-        "npcTemplateLessSkillIds": 158,
+        "npcTemplateLessSkillIds": 155,
         "petOnlyNpcIds": []
       },
       "provenance": {
@@ -519,7 +519,7 @@
         ]
       },
       "expected": {
-        "distinctSkillTemplates": 477,
+        "distinctSkillTemplates": 480,
         "distinctSkillIds": 627,
         "grandBossSkillTemplates": 11,
         "grandBossTemplatesLoaded": 11,
@@ -799,7 +799,7 @@
       "arithmetic": "data_census",
       "inputs": {
         "syntheticGatekeepers": 31,
-        "questContentArea": 52
+        "questContentArea": 54
       },
       "expected": {
         "syntheticGatekeepers": 31,
