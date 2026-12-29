@@ -3126,6 +3126,8 @@ fn check_new_1_1_reflect_skill(
         admin_set_level(&mut rogue, 20, timeout)?;
         admin_change_class(&mut rogue, ROGUE_CLASS_ID, timeout)?;
         admin_set_level(&mut rogue, 40, timeout)?;
+        admin_change_class(&mut rogue, 8, timeout)?;
+        admin_set_level(&mut rogue, 77, timeout)?;
         admin_give_adena(&mut rogue, "HeadlessReflP", 5_000_000, timeout)?;
         let dagger = admin_shop_buy(&mut rogue, "weapon-d", 224, 1, timeout)?
             .into_iter()
@@ -3135,6 +3137,8 @@ fn check_new_1_1_reflect_skill(
         admin_teleport_and_appear(&mut duel, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         admin_teleport_and_appear(&mut cast, OPEN_SPOT.0 + 45, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         admin_teleport_and_appear(&mut rogue, OPEN_SPOT.0 - 35, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        let cast_id = cast.actor_id().ok_or("missing cast actor_id")?;
+        let rogue_id = rogue.actor_id().ok_or("missing rogue actor_id")?;
         let seq_rs = duel.next_seq();
         duel.skill_use(340, false, false)?;
         let _ = wait_for_effect(&mut duel, seq_rs, 340, Duration::from_secs(4))?;
@@ -3144,49 +3148,112 @@ fn check_new_1_1_reflect_skill(
         for friendly_sid in [1015, 1040, 1068] {
             let seq_f = cast.next_seq();
             cast.skill_use(friendly_sid, false, false)?;
-            cast.wait_packet(seq_f, Duration::from_secs(6), |p| p.opcode == Some(0x76))
+            cast.wait_packet(seq_f, timeout.max(Duration::from_secs(6)), |p| p.opcode == Some(0x76))
                 .map_err(|e| format!("friendly_skill_{friendly_sid}_missing_0x76: {e}"))?;
             cast.pump(Duration::from_millis(900));
             if latest_abnormal_entries(&cast, seq_f).iter().any(|(sid, _, _)| *sid == friendly_sid) {
                 gaps.push(format!("friendly_skill_{friendly_sid}_wrongly_reflected_onto_caster"));
             }
         }
-        // Positive magic: cycle Necromancer debuffs (1164/1168/1269) with Sword of Miracles + BSSP until Riposte Stance (30%) reflects one onto caster.
+        // Positive magic: cycle Necromancer debuffs (1164/1168/1269) with Sword of Miracles + BSSP,
+        // tracking per-skill cooldown/reuse_ms so 1269 (15s) is never fired early, until Riposte Stance (30%) reflects one onto caster.
         let mut reflected_magic = false;
-        let debuffs = [1164, 1168, 1269];
-        'outer: for _ in 0..8 {
-            for sid in debuffs {
-                if let Some(obj) = cast_bssp {
-                    let _ = cast.use_item(obj);
+        let debuffs: &[(i32, u64)] = &[(1164, 8_000), (1168, 12_000), (1269, 15_000)];
+        let mut next_ready = [Instant::now(); 3];
+        for _attempt in 0..24 {
+            let (idx, _) = next_ready
+                .iter()
+                .enumerate()
+                .min_by_key(|&(_, t)| *t)
+                .expect("non-empty debuffs");
+            let wait_until = next_ready[idx];
+            while Instant::now() < wait_until {
+                let rem = wait_until.saturating_duration_since(Instant::now());
+                cast.pump(rem.min(Duration::from_millis(200)));
+            }
+            let (sid, default_reuse_ms) = debuffs[idx];
+            if let Some(obj) = cast_bssp {
+                let _ = cast.use_item(obj);
+            }
+            let seq_p = cast.next_seq();
+            let sent_at = Instant::now();
+            cast.skill_use(sid, true, false)?;
+            let msu_pkt = cast.wait_packet(seq_p, timeout.max(Duration::from_secs(6)), |p| {
+                p.opcode == Some(0x48)
+                    && decode_magic_skill_use(&p.body)
+                        .is_ok_and(|m| m.actor_id == cast_id && m.skill_id == sid)
+            });
+            match msu_pkt.ok().and_then(|p| decode_magic_skill_use(&p.body).ok()) {
+                Some(msu) => {
+                    let cast_started = Instant::now();
+                    let hit_ms = u64::try_from(msu.hit_time_ms.max(200)).unwrap_or(4_000);
+                    let reuse_ms = u64::try_from(msu.reuse_ms.max(0))
+                        .ok()
+                        .filter(|&v| v > 0)
+                        .unwrap_or(default_reuse_ms);
+                    next_ready[idx] = cast_started + Duration::from_millis(reuse_ms.saturating_add(400));
+                    let launch_wait = timeout.max(Duration::from_millis(hit_ms.saturating_add(3_000)));
+                    let _ = cast.wait_packet(seq_p, launch_wait, |p| {
+                        p.opcode == Some(0x76)
+                            && decode_magic_skill_launched(&p.body)
+                                .is_ok_and(|l| l.actor_id == cast_id && l.skill_id == sid)
+                    });
+                    cast.pump(Duration::from_millis(900));
+                    if latest_abnormal_entries(&cast, seq_p).iter().any(|(id, _, _)| *id == sid) {
+                        reflected_magic = true;
+                        break;
+                    }
+                    let _resisted = has_sysmsg_from(&cast, seq_p, l2_hot_combat_core::effects::SYSMSG_RESISTED_SKILL);
                 }
-                let seq_p = cast.next_seq();
-                cast.skill_use(sid, true, false)?;
-                let _ = cast.wait_packet(seq_p, Duration::from_secs(7), |p| p.opcode == Some(0x76));
-                cast.pump(Duration::from_millis(900));
-                if latest_abnormal_entries(&cast, seq_p).iter().any(|(id, _, _)| *id == sid) {
-                    reflected_magic = true;
-                    break 'outer;
+                None => {
+                    next_ready[idx] = sent_at + Duration::from_millis(2_000);
                 }
             }
-            std::thread::sleep(Duration::from_secs(2));
         }
         if !reflected_magic {
             gaps.push("riposte_stance_340_never_reflected_magic_debuff_onto_caster".to_string());
         }
-        // Positive physical: Rogue (7) with Maingauche (224) casts Bleed (96, BaseLandRate=100%, is_magic=false) until reflected!
+        // Positive physical: Lv77 Treasure Hunter (8) with Maingauche (224) casts Bleed (96, BaseLandRate=100%, is_magic=false, reuse=13s).
+        // Physical skills emit 0x48 (not 0x76), so wait on 0x48 and pump past reuse_ms before each retry (up to 24 real casts).
         select_target(&mut rogue, duel_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         let mut reflected_phys = false;
-        for attempt in 0..16 {
-            if attempt > 0 {
-                std::thread::sleep(Duration::from_millis(3200));
+        let mut phys_next_ready = Instant::now();
+        for _attempt in 0..24 {
+            while Instant::now() < phys_next_ready {
+                let rem = phys_next_ready.saturating_duration_since(Instant::now());
+                rogue.pump(rem.min(Duration::from_millis(200)));
             }
             let seq_ph = rogue.next_seq();
+            let sent_at = Instant::now();
             rogue.skill_use(96, true, false)?;
-            let _ = rogue.wait_packet(seq_ph, Duration::from_secs(5), |p| p.opcode == Some(0x76));
-            rogue.pump(Duration::from_millis(900));
-            if latest_abnormal_entries(&rogue, seq_ph).iter().any(|(id, _, _)| *id == 96) {
-                reflected_phys = true;
-                break;
+            let msu_pkt = rogue.wait_packet(seq_ph, timeout.max(Duration::from_secs(6)), |p| {
+                p.opcode == Some(0x48)
+                    && decode_magic_skill_use(&p.body)
+                        .is_ok_and(|m| m.actor_id == rogue_id && m.skill_id == 96)
+            });
+            match msu_pkt.ok().and_then(|p| decode_magic_skill_use(&p.body).ok()) {
+                Some(msu) => {
+                    let cast_started = Instant::now();
+                    let hit_ms = u64::try_from(msu.hit_time_ms.max(200)).unwrap_or(1_080);
+                    let reuse_ms = u64::try_from(msu.reuse_ms.max(0))
+                        .ok()
+                        .filter(|&v| v > 0)
+                        .unwrap_or(13_000)
+                        .max(13_000);
+                    phys_next_ready = cast_started + Duration::from_millis(reuse_ms.saturating_add(400));
+                    let settle_until = cast_started + Duration::from_millis(hit_ms.saturating_add(900));
+                    while Instant::now() < settle_until {
+                        let rem = settle_until.saturating_duration_since(Instant::now());
+                        rogue.pump(rem.min(Duration::from_millis(200)));
+                    }
+                    if latest_abnormal_entries(&rogue, seq_ph).iter().any(|(id, _, _)| *id == 96) {
+                        reflected_phys = true;
+                        break;
+                    }
+                }
+                None => {
+                    phys_next_ready = sent_at + Duration::from_millis(2_000);
+                }
             }
         }
         if !reflected_phys {
@@ -4606,7 +4673,7 @@ fn check_new_1_6_active_skill_stats_and_flags(
                                 let t_cast = std::time::Instant::now();
                                 let _ = c6.skill_use(1288, false, false);
                                 let cast_1288 = c6
-                                    .wait_packet(seq_pos, Duration::from_secs(2), |p| {
+                                    .wait_packet(seq_pos, Duration::from_secs(3), |p| {
                                         p.opcode == Some(0x48)
                                             && decode_magic_skill_use(&p.body)
                                                 .is_ok_and(|m| m.skill_id == 1288)
@@ -4716,7 +4783,7 @@ fn check_new_1_6_active_skill_stats_and_flags(
                         let t_inf = std::time::Instant::now();
                         let _ = c8.skill_use(1289, false, false);
                         let cast_1289 = c8
-                            .wait_packet(seq_inf, Duration::from_secs(2), |p| {
+                            .wait_packet(seq_inf, Duration::from_secs(3), |p| {
                                 p.opcode == Some(0x48)
                                     && decode_magic_skill_use(&p.body)
                                         .is_ok_and(|m| m.skill_id == 1289)
@@ -5388,41 +5455,11 @@ fn check_new_1_6_active_skill_stats_and_flags(
         _ => gaps.push("login_headless_15_failed".to_string()),
     }
 
-    // Run (Skill Mastery -> Touch of Life) concurrently with Focus Chance on fully disjoint
-    // accounts and world coordinates to stay well under the 600s gate timeout.
-    let mut sm_gaps = Vec::new();
-    let mut tol_gaps = Vec::new();
-    let mut fc_gaps = Vec::new();
-    let ((sm_ev, tol_ev, sm_tol_panicked), (fc_ev, fc_panicked)) = std::thread::scope(|s| {
-        let h_sm_tol = s.spawn(|| {
-            let sm = verify_live_skill_mastery_330_334(game_port, timeout, &mut sm_gaps);
-            let tol = verify_live_touch_of_life_341_vulns(game_port, timeout, &mut tol_gaps);
-            (sm, tol, false)
-        });
-        let h_fc = s.spawn(|| {
-            let fc = verify_live_focus_chance_356_rates(game_port, timeout, &mut fc_gaps);
-            (fc, false)
-        });
-        (
-            match h_sm_tol.join() {
-                Ok(v) => v,
-                Err(_) => ("sm=panic".to_string(), "tol=panic".to_string(), true),
-            },
-            match h_fc.join() {
-                Ok(v) => v,
-                Err(_) => ("fc=panic".to_string(), true),
-            },
-        )
-    });
-    if sm_tol_panicked {
-        gaps.push("sm_tol_thread_panicked".to_string());
-    }
-    if fc_panicked {
-        gaps.push("fc_thread_panicked".to_string());
-    }
-    gaps.extend(sm_gaps);
-    gaps.extend(tol_gaps);
-    gaps.extend(fc_gaps);
+    // Run Skill Mastery, Touch of Life, and Focus Chance sequentially so ~52 and 54
+    // concurrent clients do not contend on a single debug server instance.
+    let sm_ev = verify_live_skill_mastery_330_334(game_port, timeout, &mut gaps);
+    let tol_ev = verify_live_touch_of_life_341_vulns(game_port, timeout, &mut gaps);
+    let fc_ev = verify_live_focus_chance_356_rates(game_port, timeout, &mut gaps);
 
     if !gaps.is_empty() {
         return Err(fail_ev(
@@ -5618,20 +5655,19 @@ fn verify_live_skill_mastery_330_334(
 
     // Fixed cast-count comparison with Plated Leather set (398/418/2431 -> STR +4 => STR=44,
     // stat_factor=1.38): passive 330 alone yields p0=2.76%, 330+334 toggle yields p1=5.52%.
-    // Over N=2000 casts/arm, asserting (r_334 - r_330) >= 0.013 passes 99.13% on a healthy
-    // server while catching a stubbed 334 (mul=1.0) with 99.30% probability (0.70% false pass)
-    // and catching a 0.5x nerf with >99.9999% probability.
+    // Over N=2800 casts/arm, asserting (r_334 - r_330) >= 0.013 tightens variance while
+    // keeping strict statistical separation against a stubbed or nerfed 334 toggle.
     let run_fixed_mastery_arm = |prefix: &str, cname_prefix: &str, arm_y_off: i32, enable_334: bool| -> (usize, usize, Option<(i32, i32)>, Vec<String>) {
         let mut lg_all = Vec::new();
         let did_verify_recast = AtomicBool::new(false);
         let verified_slot = std::sync::Mutex::new(None);
-        // 10 distinct non-static fighter skills ordered cheapest-first (605 MP total, well inside
-        // Lv78 Adventurer + Bless the Soul MP pool) with 3 cheap fallbacks if a cast fails to start.
+        // 9 distinct non-static fighter skills that all validly target self or a player
+        // (avoiding monster-only 11/12/106 which return SysMsg 109 + 0x25, and lethal 344).
         let one_shot: &[(i32, bool)] = &[
             (16, true), (4, false), (51, true), (111, false), (263, true),
-            (358, true), (356, false), (357, false), (12, true), (11, true),
+            (358, true), (356, false), (357, false), (96, true),
         ];
-        let repeating: &[(i32, bool)] = &[(106, true), (16, true), (51, true)];
+        let repeating: &[(i32, bool)] = &[(51, true), (96, true), (16, true)];
 
         // 4 armored Phoenix Knight targets (with dedicated Bishops healing continuously) so
         // 40 Adventurers split into 4 groups of 10 never kill their target.
@@ -5693,10 +5729,10 @@ fn verify_live_skill_mastery_330_334(
         }
         let target_info: Vec<(i32, (i32, i32, i32))> = targets.iter().map(|&(_, id, sp)| (id, sp)).collect();
 
-        // 5 waves of 40 Adventurers x 10 casts = 2,000 casts per arm (zero MP exhaustion or reuse wait).
+        // 7 waves of 40 Adventurers x 10 casts = 2,800 casts per arm (zero MP exhaustion or reuse wait).
         let mut total_casts = 0usize;
         let mut total_resets = 0usize;
-        for w in 0..5i32 {
+        for w in 0..7i32 {
             let stop_healers = AtomicBool::new(false);
             let wave_res: Vec<(usize, usize, Vec<String>)> = std::thread::scope(|s| {
                 let mut healer_handles = Vec::new();
@@ -5712,11 +5748,20 @@ fn verify_live_skill_mastery_330_334(
                         while !stop_ref.load(Ordering::Relaxed) {
                             tgt_c.pump(Duration::from_millis(80));
                             bishop.pump(Duration::from_millis(20));
-                            if latest_actor_hp(tgt_c, tid, 0).is_some_and(|hp| hp > 0 && hp < (max_hp * 75) / 100) {
-                                let _ = select_target(bishop, tid, tspot.0, tspot.1, tspot.2, timeout);
-                                if cast_and_wait_landed(bishop, 1218, false, Duration::from_secs(4)).is_none() {
-                                    let _ = cast_and_wait_landed(bishop, 1217, false, Duration::from_secs(4));
+                            match latest_actor_hp(tgt_c, tid, 0) {
+                                Some(0) => {
+                                    let _ = tgt_c.restart_point(0);
+                                    tgt_c.pump(Duration::from_millis(300));
+                                    let _ = admin_teleport_and_appear(tgt_c, tspot.0, tspot.1, tspot.2, timeout);
+                                    let _ = admin_full_buff(tgt_c, timeout);
                                 }
+                                Some(hp) if hp < (max_hp * 90) / 100 => {
+                                    let _ = select_target(bishop, tid, tspot.0, tspot.1, tspot.2, timeout);
+                                    if cast_and_wait_landed(bishop, 1218, false, Duration::from_secs(4)).is_none() {
+                                        let _ = cast_and_wait_landed(bishop, 1217, false, Duration::from_secs(4));
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                     }));
@@ -5789,13 +5834,19 @@ fn verify_live_skill_mastery_330_334(
                             if c.skill_use(sid, needs_target, false).is_err() {
                                 return false;
                             }
-                            let Ok(pkt) = c.wait_packet(seq, Duration::from_millis(1400), |p| {
-                                p.opcode == Some(0x48)
-                                    && decode_magic_skill_use(&p.body)
-                                        .is_ok_and(|m| m.actor_id == my_id && m.skill_id == sid)
+                            // Wait for 0x48 or immediate ActionFailed (0x25) so rejected casts
+                            // fail fast in ~1ms instead of burning a full `timeout` (6s) each.
+                            let Ok(pkt) = c.wait_packet(seq, timeout, |p| {
+                                p.opcode == Some(0x25)
+                                    || (p.opcode == Some(0x48)
+                                        && decode_magic_skill_use(&p.body)
+                                            .is_ok_and(|m| m.actor_id == my_id && m.skill_id == sid))
                             }) else {
                                 return false;
                             };
+                            if pkt.opcode == Some(0x25) {
+                                return false;
+                            }
                             let Ok(msu) = decode_magic_skill_use(&pkt.body) else {
                                 return false;
                             };
@@ -5818,7 +5869,7 @@ fn verify_live_skill_mastery_330_334(
                             }
                             let wait_ms = u64::try_from(msu.hit_time_ms.max(200))
                                 .unwrap_or(800)
-                                .saturating_add(160);
+                                .saturating_add(250);
                             c.pump(Duration::from_millis(wait_ms));
                             true
                         };
@@ -5988,18 +6039,18 @@ fn verify_live_skill_mastery_330_334(
             "live_skill_mastery_neg_failed:casts={neg_casts},resets={neg_resets},cool_ok={neg_cool_ok},blocked={neg_block_ok}"
         ));
     }
-    if casts_330 < 1800 || resets_330 == 0 || hit_330.is_none() {
+    if casts_330 < 2520 || resets_330 == 0 || hit_330.is_none() {
         gaps.push(format!(
             "live_skill_mastery_330_failed:resets={resets_330}/{casts_330},verified={hit_330:?}"
         ));
     }
-    if casts_334 < 1800 || resets_334 == 0 || hit_334.is_none() {
+    if casts_334 < 2520 || resets_334 == 0 || hit_334.is_none() {
         gaps.push(format!(
             "live_focus_skill_mastery_334_failed:resets={resets_334}/{casts_334},verified={hit_334:?}"
         ));
     }
     // Statistical separation between 330+334 (5.52% @ STR 44) and 330-only (2.76% @ STR 44).
-    if casts_330 >= 1800 && casts_334 >= 1800 && rate_334 < rate_330 + 0.013 {
+    if casts_330 >= 2520 && casts_334 >= 2520 && rate_334 < rate_330 + 0.013 {
         gaps.push(format!(
             "live_focus_skill_mastery_334_not_separated_from_330:330={resets_330}/{casts_330}({rate_330:.4}),330+334={resets_334}/{casts_334}({rate_334:.4})"
         ));
