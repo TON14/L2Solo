@@ -83,8 +83,9 @@ use l2_siege_core::seven_signs::{
     SSQ_PRIEST_BLESSING_RADIUS,
 };
 use l2_siege_core::tax::{
-    display_price, display_price_at_rate, distribute_tax, purchase_charge, quote_changed,
-    residence_reporter_split, shop_tax_quote, tax_limit_pct, tax_quote, CastleFinance,
+    compute_castle_tax_report, display_price, display_price_at_rate, distribute_tax,
+    purchase_charge, quote_changed, residence_reporter_split, shop_tax_quote, tax_limit_pct,
+    tax_quote, CastleFinance,
 };
 use l2_world_data::spawn::{compute_grand_boss_respawn_delay_ms, grand_boss_respawn_hours};
 use l2_world_data::zones::{
@@ -440,10 +441,25 @@ fn teleport_and_appear(
         .ok_or_else(|| "missing actor_id() before teleport".to_string())?;
     let seq = client.next_seq();
     client.bypass(&format!("admin-teleport {x} {y} {z}"))?;
-    let tp_pkt = client.wait_packet(seq, timeout, |p| {
-        p.opcode == Some(0x28)
-            && decode_teleport_to_location(&p.body).is_ok_and(|tp| tp.target_id == actor_id)
-    })?;
+    let tp_pkt = client
+        .wait_packet(seq, timeout, |p| {
+            p.opcode == Some(0x28)
+                && decode_teleport_to_location(&p.body).is_ok_and(|tp| tp.target_id == actor_id)
+        })
+        .map_err(|e| {
+            let ops: Vec<Option<u8>> = client.packets_from(seq).map(|p| p.opcode).collect();
+            let texts: Vec<String> = client
+                .packets_from(seq)
+                .filter(|p| p.opcode == Some(0x4a))
+                .filter_map(|p| decode_speak(&p.body).ok().map(|s| s.text))
+                .collect();
+            let saw_die = client
+                .packet_log()
+                .iter()
+                .any(|p| p.opcode == Some(0x06) && decode_die(&p.body).is_ok_and(|d| d.object_id == actor_id));
+            let tp_n = client.packet_log().iter().filter(|p| p.opcode == Some(0x28)).count();
+            format!("teleport_and_appear({x},{y},{z}) wait 0x28 failed: {e} (ops={ops:02x?}, loc={:?}, saw_die={saw_die}, tp_n={tp_n}, speak={texts:?})", client.actor_loc())
+        })?;
     let tp = decode_teleport_to_location(&tp_pkt.body)
         .map_err(|e| format!("decode TeleportToLocation (0x28): {e:?}"))?;
     if dist_2d(tp.x, tp.y, x, y) > 50.0 {
@@ -8922,6 +8938,66 @@ fn assert_party_action_failed(
     Ok(())
 }
 
+fn assert_party_invite_error(
+    client: &mut C4WireClient,
+    label: &str,
+    expected_sysmsg: i32,
+    expected_name: Option<&str>,
+    send: impl FnOnce(&mut C4WireClient) -> Result<(), String>,
+) -> Result<(), String> {
+    drain_trailing_packets(client);
+    let seq = client.next_seq();
+    send(client)?;
+    let jp = decode_join_party(
+        &client
+            .wait_packet(seq, Duration::from_secs(3), |p| p.opcode == Some(0x3a))
+            .map_err(|e| {
+                let ops: Vec<Option<u8>> = client.packets_from(seq).map(|p| p.opcode).collect();
+                format!("{label}: expected JoinParty(0) (0x3a): {e} (ops={ops:02x?})")
+            })?
+            .body,
+    )
+    .map_err(|e| format!("{label}: decode JoinParty (0x3a): {e}"))?;
+    if jp.response != 0 {
+        return Err(format!("{label}: expected JoinParty(0), got {}", jp.response));
+    }
+    let sm_ok = client
+        .wait_packet(seq, Duration::from_secs(3), |p| {
+            p.opcode == Some(0x64)
+                && decode_system_message(&p.body).is_ok_and(|m| {
+                    m.message_id == expected_sysmsg
+                        && match expected_name {
+                            Some(name) => {
+                                matches!(m.params.first(), Some(SysMsgParam::Text(t)) if t == name)
+                            }
+                            None => m.params.is_empty(),
+                        }
+                })
+        })
+        .is_ok();
+    if !sm_ok {
+        let msgs: Vec<String> = client
+            .packets_from(seq)
+            .filter(|p| p.opcode == Some(0x64))
+            .filter_map(|p| decode_system_message(&p.body).ok().map(|m| format!("{m:?}")))
+            .collect();
+        return Err(format!(
+            "{label}: expected SysMsg {expected_sysmsg} (name={expected_name:?}), got {msgs:?}"
+        ));
+    }
+    client.pump(Duration::from_millis(120));
+    if let Some(bad) = client
+        .packets_from(seq)
+        .find(|p| matches!(p.opcode, Some(0x39 | 0x4e | 0x4f | 0x50 | 0x51)))
+    {
+        return Err(format!(
+            "{label}: rejected invite unexpectedly emitted party opcode {:02x?}",
+            bad.opcode
+        ));
+    }
+    Ok(())
+}
+
 fn run_party_invite_accept_dismiss(
     game_port: u16,
     c1: &mut C4WireClient,
@@ -8932,6 +9008,10 @@ fn run_party_invite_accept_dismiss(
     const CHAR_P3: &str = "HeadlessParty3";
     const SYSMSG_JOINED_PARTY: i32 = 107;
     const SYSMSG_LEFT_PARTY: i32 = 108;
+    const SYSMSG_INVITED_WRONG_TARGET: i32 = 152;
+    const SYSMSG_ONLY_LEADER_CAN_INVITE: i32 = 154;
+    const SYSMSG_ALREADY_IN_PARTY: i32 = 160;
+    const SYSMSG_WAITING_FOR_ANOTHER_REPLY: i32 = 164;
     const SYSMSG_EXPELLED_FROM_PARTY: i32 = 201;
     const SYSMSG_BECAME_PARTY_LEADER: i32 = 1384;
 
@@ -8959,8 +9039,10 @@ fn run_party_invite_accept_dismiss(
         drain_trailing_packets(&mut c3);
 
         // 1. Solo negative controls (before any party exists)
-        assert_party_action_failed(c1, "self-invite", |cl| cl.ask_for_team_up(CHAR_1, 0))?;
-        assert_party_action_failed(c1, "offline-invite", |cl| {
+        assert_party_invite_error(c1, "self-invite", SYSMSG_INVITED_WRONG_TARGET, None, |cl| {
+            cl.ask_for_team_up(CHAR_1, 0)
+        })?;
+        assert_party_invite_error(c1, "offline-invite", SYSMSG_INVITED_WRONG_TARGET, None, |cl| {
             cl.ask_for_team_up("NoSuchPartyTarget", 0)
         })?;
         assert_party_action_failed(c2, "answer-without-pending", |cl| cl.answer_for_team_up(1))?;
@@ -8983,9 +9065,13 @@ fn run_party_invite_accept_dismiss(
         if inv.requestor_name != CHAR_1 || inv.distribution != 4 {
             return Err(format!("invite clamp mismatch: {inv:?}"));
         }
-        assert_party_action_failed(c1, "pending-invite-conflict", |cl| {
-            cl.ask_for_team_up(CHAR_P3, 0)
-        })?;
+        assert_party_invite_error(
+            c1,
+            "pending-invite-conflict",
+            SYSMSG_WAITING_FOR_ANOTHER_REPLY,
+            None,
+            |cl| cl.ask_for_team_up(CHAR_P3, 0),
+        )?;
         c3.pump(Duration::from_millis(120));
         if c3.packets_from(seq_c3_conflict).any(|p| p.opcode == Some(0x39)) {
             return Err("pending-invite conflict leaked AskForTeamUp (0x39) to c3".to_string());
@@ -9077,13 +9163,21 @@ fn run_party_invite_accept_dismiss(
             return Err(format!("unexpected c2 0x4e after join: {all_c2:?}"));
         }
 
-        assert_party_action_failed(c1, "invite-already-in-party", |cl| {
-            cl.ask_for_team_up(CHAR_2, 0)
-        })?;
+        assert_party_invite_error(
+            c1,
+            "invite-already-in-party",
+            SYSMSG_ALREADY_IN_PARTY,
+            Some(CHAR_2),
+            |cl| cl.ask_for_team_up(CHAR_2, 0),
+        )?;
         let seq_c3_nl = c3.next_seq();
-        assert_party_action_failed(c2, "non-leader-invite", |cl| {
-            cl.ask_for_team_up(CHAR_P3, 0)
-        })?;
+        assert_party_invite_error(
+            c2,
+            "non-leader-invite",
+            SYSMSG_ONLY_LEADER_CAN_INVITE,
+            None,
+            |cl| cl.ask_for_team_up(CHAR_P3, 0),
+        )?;
         c3.pump(Duration::from_millis(120));
         if c3.packets_from(seq_c3_nl).any(|p| p.opcode == Some(0x39)) {
             return Err("non-leader invite leaked AskForTeamUp (0x39) to c3".to_string());
@@ -10903,11 +10997,19 @@ fn run_isolated_siege_lifecycle_e2e(
                 return Err(format!("active siege did not reject registration: {}", truncate_chars(&act_neg_html, 160)));
             }
 
-            // Raise sg1 to Lv75 so castle guards do not kill it before Seal of Ruler capture.
+            // Raise sg1 to Lv76 with S-grade weapon, shots, Imperial Crusader armor, and buffs so
+            // canonical Gludio outer-gate guards (12025/12028/12029) do not one-shot a naked attacker.
             open_admin_panel_local(&mut sg1, timeout)?;
-            let seq_lv75 = sg1.next_seq();
-            sg1.bypass("admin-set-level 75")?;
-            sg1.wait_packet(seq_lv75, timeout, |p| p.opcode == Some(0x58))?;
+            equip_heavens_divider_with_shots(&mut sg1, "SiegeLead1", 76, 200, timeout)?;
+            for armor_id in [6373, 6374, 6375, 6376, 6378] {
+                if let Ok(items) = ph_admin_shop_buy(&mut sg1, "armor-s", armor_id, 1, timeout)
+                    && let Some(item) = items.iter().find(|i| i.item_id == armor_id)
+                {
+                    sg1.use_item(item.object_id)?;
+                    sg1.pump(Duration::from_millis(80));
+                }
+            }
+            let _ = admin_full_buff(&mut sg1, timeout);
 
             // 9. Break Gludio outer door (19210001 / 19210002) via live melee Attack (0x0a).
             let seq_door = sg1.next_seq();
@@ -10934,7 +11036,17 @@ fn run_isolated_siege_lifecycle_e2e(
                     break;
                 }
                 if Instant::now() >= door_deadline {
-                    return Err(format!("failed destroying Gludio outer door oid={door_oid} within 15s"));
+                    let sg1_dead = sg1.packets_from(seq_d_atk).any(|p| p.opcode == Some(0x06));
+                    let door_hps: Vec<(i32, i32, bool, bool)> = sg1
+                        .packets_from(seq_d_atk)
+                        .filter(|p| p.opcode == Some(0x4d))
+                        .filter_map(|p| decode_door_status_update(&p.body).ok())
+                        .filter(|ds| ds.object_id == door_oid)
+                        .map(|ds| (ds.hp, ds.max_hp, ds.is_open, ds.attackable))
+                        .collect();
+                    let fail_n = sg1.packets_from(seq_d_atk).filter(|p| p.opcode == Some(0x25)).count();
+                    let atk_n = sg1.packets_from(seq_d_atk).filter(|p| p.opcode == Some(0x05)).count();
+                    return Err(format!("failed destroying Gludio outer door oid={door_oid} within 15s (dead={sg1_dead} loc={:?} atk_n={atk_n} fail_n={fail_n} door_hps={door_hps:?})", sg1.actor_loc()));
                 }
             }
 
@@ -11210,6 +11322,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     ));
                 }
                 // Positive control: Gremlin kill with c2 in range grants EXP and SP to BOTH c1 and c2.
+                // Apply admin-full-buff first so back-to-back kills of Gremlin 5198 (pAtk=9, maxHp=62)
+                // never kill Lv1 c1 before giran_rendezvous and later shared-session checks.
+                admin_full_buff(&mut c1, timeout)
+                    .map_err(|e| format!("pre-gremlin admin-full-buff on c1: {e}"))?;
                 // Also capture non-raid Gremlin (5198) live MAX_HP from kill_mob's target-select StatusUpdate(0x0e).
                 let mut killed_ids = HashSet::new();
                 let mob1 = wait_for_mob(&mut c1, GREMLIN_TEMPLATE_ID, true, &killed_ids, 1500.0, timeout)?;
@@ -12684,7 +12800,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 }
                 let ch_syms = [
                     "evaluate_clan_hall_function_set",
-                    "clan_hall_function_fee",
+                    "clan_hall_function_billing_spec",
                     "evaluate_clan_hall_regen",
                 ];
                 let ch_wired = layer1_server_uses_crate_symbols(&config.repo_root, "l2_clan_core", &ch_syms)?;
@@ -13019,7 +13135,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 }
                 let siege_syms = [
                     "check_hq_placement",
-                    "check_seal_of_ruler",
+                    "check_seal_of_ruler_within",
                     "evaluate_artifact_capture",
                 ];
                 let siege_wired = layer1_server_uses_crate_symbols(&config.repo_root, "l2_siege_core", &siege_syms)?;
@@ -13039,6 +13155,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
 
             // Group 8: Replaced remaining 9 live Endgame gaps BEFORE private_store_manage_sell/quit (clean session!)
             // 1) arena_giran_zone (isolated chars: 12 vectors + wired kernels + 4-arena PK/karma/EXP contrast + manager isolation + outside PK control)
+            if config.matches_check("clans_economy_endgame::arena_giran_zone") {
             let arena_res = run_arena_giran_zone_live_probe(
                 game_port,
                 &db_path,
@@ -13050,9 +13167,15 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 Ok(msg) => ctx.pass_with_rule("clans_economy_endgame::arena_giran_zone", GROUP_ENDGAME, "arena.giran_zone", msg),
                 Err(err) => ctx.fail("clans_economy_endgame::arena_giran_zone", GROUP_ENDGAME, None, Some("arena.giran_zone"), "Giran Arena zone, manager isolation, or 4-arena PK/karma contrast failed", Some(err)),
             }
+            }
 
             // 2) olympiad_competition, 3) olympiad_hero_status, 4) noblesse_grant_and_status
+            let want_oly_comp = config.matches_check("clans_economy_endgame::olympiad_competition");
+            let want_noblesse = config.matches_check("clans_economy_endgame::noblesse_grant_and_status");
+            let want_oly_hero = config.matches_check("clans_economy_endgame::olympiad_hero_status");
+            if want_oly_comp || want_noblesse || want_oly_hero {
             let oly_all_res = audit_olympiad_and_noblesse_vectors(&vectors_dir);
+            if want_oly_comp {
             let oly_comp_res: Result<String, String> = (|| {
                 let ((comp_n, _), _, _) = oly_all_res.as_ref().map_err(Clone::clone)?;
                 let syms = ["olympiad_eligible", "olympiad_window_open", "olympiad_point_exchange"];
@@ -13086,7 +13209,9 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 Ok(msg) => ctx.pass_with_rule("clans_economy_endgame::olympiad_competition", GROUP_ENDGAME, "olympiad.competition", msg),
                 Err(err) => ctx.fail("clans_economy_endgame::olympiad_competition", GROUP_ENDGAME, None, Some("olympiad.competition"), "Olympiad competition vector or live E2E check failed", Some(err)),
             }
+            }
 
+            if want_noblesse {
             let noble_res: Result<String, String> = (|| {
                 let (_, _, (noble_n, _)) = oly_all_res.as_ref().map_err(Clone::clone)?;
                 let wired = layer1_server_uses_crate_symbols(&config.repo_root, "l2_siege_core", &["evaluate_noblesse_grant"])?;
@@ -13123,7 +13248,9 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 Ok(msg) => ctx.pass_with_rule("clans_economy_endgame::noblesse_grant_and_status", GROUP_ENDGAME, "noblesse.grant_and_status", msg),
                 Err(err) => ctx.fail("clans_economy_endgame::noblesse_grant_and_status", GROUP_ENDGAME, None, Some("noblesse.grant_and_status"), "Noblesse vector or live E2E check failed", Some(err)),
             }
+            }
 
+            if want_oly_hero {
             let hero_res: Result<String, String> = (|| {
                 let (_, (hero_n, _), _) = oly_all_res.as_ref().map_err(Clone::clone)?;
                 let wired = layer1_server_uses_crate_symbols(&config.repo_root, "l2_siege_core", &["select_hero_for_class"])?;
@@ -13179,8 +13306,11 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 Ok(msg) => ctx.pass_with_rule("clans_economy_endgame::olympiad_hero_status", GROUP_ENDGAME, "olympiad.hero_selection_and_status", msg),
                 Err(err) => ctx.fail("clans_economy_endgame::olympiad_hero_status", GROUP_ENDGAME, None, Some("olympiad.hero_selection_and_status"), "Olympiad Hero vector or live E2E check failed", Some(err)),
             }
+            }
+            }
 
             // 6) seven_signs_record_item (live Goddard Priest of Dawn 8692 buy Record 5707 for 500 Adena + UseItem -> 0xf5 page=1 retained!)
+            if config.matches_check("clans_economy_endgame::seven_signs_record_item") {
             let ssq_rec_res: Result<String, String> = (|| {
                 let (_, _, _, (rec_n, _)) = ssq_vec_res.as_ref().map_err(Clone::clone)?;
                 let syms = ["check_record_buy"];
@@ -13239,8 +13369,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 Ok(msg) => ctx.pass_with_rule("clans_economy_endgame::seven_signs_record_item", GROUP_ENDGAME, "seven_signs.record_item", msg),
                 Err(err) => ctx.fail("clans_economy_endgame::seven_signs_record_item", GROUP_ENDGAME, None, Some("seven_signs.record_item"), "Seven Signs Record item vector or live buy/use check failed", Some(err)),
             }
+            }
 
             // 7) fishing_activity (live Goddard Fisherman Klaus 8579 learn 1312..=1315 for 400 SP + pre/post-learn cast, water no-rod & range neg controls)
+            if config.matches_check("clans_economy_endgame::fishing_activity") {
             let fish_res: Result<String, String> = (|| {
                 let ((fish_n, _), _) = fish_rift_vec_res.as_ref().map_err(Clone::clone)?;
                 let syms = [
@@ -13453,8 +13585,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 Ok(msg) => ctx.pass_with_rule("clans_economy_endgame::fishing_activity", GROUP_ENDGAME, "fishing.activity", msg),
                 Err(err) => ctx.fail("clans_economy_endgame::fishing_activity", GROUP_ENDGAME, None, Some("fishing.activity"), "Fishing vector or live Fisherman Klaus check failed", Some(err)),
             }
+            }
 
             // 8) rift_passage_access (Dimension Keeper 8495 + Rift Post Recruit 8488 live negative controls + wiring)
+            if config.matches_check("clans_economy_endgame::rift_passage_access") {
             let rift_res: Result<String, String> = (|| {
                 let (_, (rift_n, _)) = fish_rift_vec_res.as_ref().map_err(Clone::clone)?;
                 let syms = [
@@ -13543,16 +13677,20 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 Ok(msg) => ctx.pass_with_rule("clans_economy_endgame::rift_passage_access", GROUP_ENDGAME, "rift.passage_access", msg),
                 Err(err) => ctx.fail("clans_economy_endgame::rift_passage_access", GROUP_ENDGAME, None, Some("rift.passage_access"), "Rift vector or live Dimension Keeper/Rift Post/party room E2E check failed", Some(err)),
             }
+            }
 
             // 9) raid_entity_balance_audit (8/8 vectors + weaken_raid_stat wiring + live 0.75x Kutus/Guard/Pan Dryad + Pan AI + Gremlin 1.0x; raw default control runs after harness shutdown)
-            raid_bal_true_res = Some(run_raid_entity_balance_true_probe(
-                config,
-                game_port,
-                gremlin_max_hp_cell,
-                timeout,
-            ));
+            if config.matches_check("clans_economy_endgame::raid_entity_balance_audit") {
+                raid_bal_true_res = Some(run_raid_entity_balance_true_probe(
+                    config,
+                    game_port,
+                    gremlin_max_hp_cell,
+                    timeout,
+                ));
+            }
 
             // 9b) raid_boss_spawns_present (full 184-boss + 311-minion catalog closure + Giran negative control + live Kutus 10001 encounter, kill, minion despawn, EXP/SP, no Raid Curse at +8, no raid_boss_state row)
+            if config.matches_check("clans_economy_endgame::raid_boss_spawns_present") {
             match run_raid_boss_spawn_encounter_probe(config, game_port, &db_path, timeout) {
                 Ok(msg) => ctx.pass("clans_economy_endgame::raid_boss_spawns_present", GROUP_ENDGAME, msg),
                 Err(err) => ctx.fail(
@@ -13563,6 +13701,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     "Raid boss spawn catalog closure or live Kutus/Pan Dryad encounter failed",
                     Some(err),
                 ),
+            }
             }
 
             // 9c) grand_boss_catalog_audit (static catalog + skills + respawn vectors + live Queen Ant / Core / Orfen lairs, minions, passive Larva control & combat)
@@ -15203,9 +15342,19 @@ fn bootstrap_gludio_attacker_clan_lv4(
     }
     let char_id = i32::try_from(char_row.id).map_err(|_| format!("char_id overflow: {}", char_row.id))?;
 
-    // 2. Equip Lv75 gear if requested, buy proof items (1419, 3874), raise clan Lv0->3.
+    // 2. Equip Lv76 gear if requested (weapon + Imperial Crusader heavy armor + shots + buffs so
+    //    canonical Gludio outer-gate guards do not one-shot a naked attacker), buy proof items (1419, 3874), raise clan Lv0->3.
     if arm_leader {
-        equip_heavens_divider_with_shots(c, char_name, 75, 500, timeout)?;
+        equip_heavens_divider_with_shots(c, char_name, 76, 500, timeout)?;
+        for armor_id in [6373, 6374, 6375, 6376, 6378] {
+            if let Ok(items) = ph_admin_shop_buy(c, "armor-s", armor_id, 1, timeout)
+                && let Some(item) = items.iter().find(|i| i.item_id == armor_id)
+            {
+                c.use_item(item.object_id)?;
+                c.pump(Duration::from_millis(80));
+            }
+        }
+        let _ = admin_full_buff(c, timeout);
     } else {
         admin_set_level(c, 75, timeout)?;
     }
@@ -18211,18 +18360,27 @@ fn verify_helvetia_positive_castle_tax_live(
             let t2_ad_post = query_item_amount_ro(&db_path, CHAR_2, ADENA_ITEM_ID)?;
             let t2_qty_post = query_item_amount_ro(&db_path, CHAR_2, item_id)?;
             let (_, _, tr10, inc10) = read_castle_finance_ro_local(&db_path, GIRAN_CASTLE_ID)?;
+            let exp_split = compute_castle_tax_report(
+                u32::try_from(GIRAN_CASTLE_ID).unwrap_or(0),
+                exp_tax10,
+                false,
+            )
+            .ok_or_else(|| format!("missing C4 tax schedule for castle {GIRAN_CASTLE_ID}"))?;
+            let exp_net_tax = exp_split.child_temporary_income;
             if t2_ad_pre - t2_ad_post != exp_p10
                 || t2_qty_post - t2_qty_pre != 1
-                || tr10 != exp_tax10
-                || inc10 != exp_tax10
+                || tr10 != exp_net_tax
+                || inc10 != exp_net_tax
             {
                 return Err(format!(
-                    "Helvetia 10% taxed buy mismatch: delta={} exp={exp_p10} qty={t2_qty_pre}->{t2_qty_post} tr={tr10} inc={inc10} exp_tax={exp_tax10}",
-                    t2_ad_pre - t2_ad_post
+                    "Helvetia 10% taxed buy mismatch: delta={} exp={exp_p10} qty={t2_qty_pre}->{t2_qty_post} tr={tr10} inc={inc10} exp_net_tax={exp_net_tax} (raw_tax={exp_tax10}, sysget={})",
+                    t2_ad_pre - t2_ad_post,
+                    exp_tax10 - exp_split.gross
                 ));
             }
             Ok(format!(
-                "Helvetia(7081) Giran positive tax live: item={item_id} base={base_price} -> 15%={exp_p15} -> stale-quote refused -> 10%={exp_p10} (tax={exp_tax10}), bogus item refused, treasury={tr10} income={inc10}"
+                "Helvetia(7081) Giran positive tax live: item={item_id} base={base_price} -> 15%={exp_p15} -> stale-quote refused -> 10%={exp_p10} (raw_tax={exp_tax10}, net={exp_net_tax}, sysget={}), bogus item refused, treasury={tr10} income={inc10}",
+                exp_tax10 - exp_split.gross
             ))
         })();
 
