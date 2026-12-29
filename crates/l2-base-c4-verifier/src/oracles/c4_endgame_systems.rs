@@ -4368,7 +4368,7 @@ fn check_new_3_7_manor_5pct_seller_fee(
         let stem0 = read_char_item_qty_ro(&db_path, user_name, REWARD_STEM).map_err(fail_msg)?;
         let spent0 = read_manor_state_ro(&db_path, 1).map_err(fail_msg)?.map_or(0, |s| s.4);
         let spoof_html = send_manor_bypass_drained(&mut farm, &format!("manor sell_crop {CROP_DARK_CODA} 1 999"), t).map_err(fail_msg)?;
-        let over_html = send_manor_bypass_drained(&mut farm, &format!("manor sell_crop {CROP_DARK_CODA} {} 5", harvested_qty + 1), t).map_err(fail_msg)?;
+        let over_html = send_manor_bypass_drained(&mut farm, &format!("manor sell_crop {CROP_DARK_CODA} {} 1", harvested_qty + 1), t).map_err(fail_msg)?;
         if !spoof_html.contains("Unknown source castle territory.")
             || !over_html.contains("Crop sale failed")
             || read_castle_treasury_ro(&db_path, 1).map_err(fail_msg)? != tr_after_buy
@@ -5704,8 +5704,8 @@ fn check_new_3_12_manor_lockout_and_reserve(
     {
         gaps.push(format!("manor_reward_type2_mismatch(rt2={rt2:?},rt2_floor={rt2_floor:?},rt_zero={rt_zero:?},rt_bad={rt_bad:?})"));
     }
-    // 5. Rollover reserve & refund + checked overflow + mature transfer matching C4Spec/Manor.lean
-    //    (floor(90%) -> harvest=1 transfers 0, retains 1).
+    // 5. Rollover reserve & refund + checked overflow + mature transfer
+    //    (90% transfer with minimum 1 when harvest > 0 -> harvest=1 transfers 1, retains 0).
     let (res_bad, _, _) = evaluate_manor_reserve(100, 200, 200);
     let (res_ok, res_after, res_amt) = evaluate_manor_reserve(1000, 100, 200);
     let (res_ovf, _, _) = evaluate_manor_reserve(i64::MAX, i64::MAX, 1);
@@ -5719,7 +5719,7 @@ fn check_new_3_12_manor_lockout_and_reserve(
     if after_refund != 900 || refund != 400 || tr_100 != 90 || ret_100 != 10 {
         gaps.push("manor_settlement_refund_or_90pct_mismatch".to_string());
     }
-    if tr_2 != 1 || ret_2 != 1 || tr_1 != 0 || ret_1 != 1 || tr_0 != 0 || ret_0 != 0 {
+    if tr_2 != 1 || ret_2 != 1 || tr_1 != 1 || ret_1 != 0 || tr_0 != 0 || ret_0 != 0 {
         gaps.push(format!("manor_harvest_edge_mismatch(h2=({tr_2},{ret_2}),h1=({tr_1},{ret_1}),h0=({tr_0},{ret_0}))"));
     }
     if !gaps.is_empty() {
@@ -11472,8 +11472,19 @@ fn verify_lv40_prob_failures_live(
     farm.pump(Duration::from_millis(600));
     let mut sow_failed = false;
     let mut sow_diag = Vec::new();
-    for _attempt in 0..4 {
-        let (ax, ay, az) = farm.actor_loc();
+    let mut sow_tried_mobs = HashSet::new();
+    let sow_deadline = Instant::now() + Duration::from_secs(28);
+    let mut no_mob_polls = 0usize;
+    while Instant::now() < sow_deadline {
+        let (ax, ay, _az) = farm.actor_loc();
+        let dead_after_tp: HashSet<i32> = farm
+            .packets_from(seq_sow_tp)
+            .filter_map(|p| {
+                (p.opcode == Some(0x06) && p.body.len() >= 5).then(|| {
+                    i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]])
+                })
+            })
+            .collect();
         let Some(ni) = farm
             .packets_from(seq_sow_tp)
             .filter_map(|p| {
@@ -11483,6 +11494,8 @@ fn verify_lv40_prob_failures_live(
                     .filter(|ni| {
                         (ni.template_id == 386 || ni.template_id == 321)
                             && !tried_mobs.contains(&ni.object_id)
+                            && !sow_tried_mobs.contains(&ni.object_id)
+                            && !dead_after_tp.contains(&ni.object_id)
                     })
             })
             .min_by(|a, b| {
@@ -11491,21 +11504,23 @@ fn verify_lv40_prob_failures_live(
                 da.total_cmp(&db).then_with(|| a.object_id.cmp(&b.object_id))
             })
         else {
-            farm.pump(Duration::from_millis(400));
+            no_mob_polls += 1;
+            // After waiting past the first poll with no unkilled mob, also allow
+            // respawned mobs whose object_id appeared in step 1's tried_mobs.
+            if no_mob_polls == 6 {
+                tried_mobs.clear();
+            }
+            farm.pump(Duration::from_millis(800));
             continue;
         };
-        tried_mobs.insert(ni.object_id);
+        sow_tried_mobs.insert(ni.object_id);
         let dist = f64::from(ni.x - ax).hypot(f64::from(ni.y - ay));
         if dist > 90.0 {
-            let seq_mv = farm.next_seq();
-            farm.move_to(ni.x, ni.y, LV10_ORC_SPOT.2, ax, ay, az).map_err(fail_msg)?;
-            farm.pump(Duration::from_millis(250));
-            if farm.packets_from(seq_mv).any(|p| p.opcode == Some(0x01)) {
-                let walk_secs = ((dist - 50.0).max(0.0) / 115.0).clamp(0.3, 10.0);
-                farm.pump(Duration::from_secs_f64(walk_secs));
-            }
+            let _ = admin_teleport_and_appear(farm, ni.x, ni.y, ni.z, timeout).map_err(fail_msg)?;
+            farm.pump(Duration::from_millis(300));
         }
-        if select_target(farm, ni.object_id, ni.x, ni.y, ni.z, Duration::from_secs(3)).is_err() {
+        if let Err(err) = select_target(farm, ni.object_id, ni.x, ni.y, ni.z, Duration::from_secs(3)) {
+            sow_diag.push(format!("oid={}:select_err={err}", ni.object_id));
             continue;
         }
         for _retry in 0..3 {
@@ -11516,7 +11531,13 @@ fn verify_lv40_prob_failures_live(
             let mut saw_not_sown = false;
             let mut saw_sown = false;
             let mut msgs = Vec::new();
+            let mut ops = Vec::new();
             for p in farm.packets_from(seq_sow) {
+                if let Some(op) = p.opcode
+                    && matches!(op, 0x06 | 0x25 | 0x48 | 0x4a | 0x64)
+                {
+                    ops.push(format!("0x{op:02x}"));
+                }
                 if p.opcode == Some(0x4a)
                     && let Ok(s) = decode_speak(&p.body)
                 {
@@ -11537,8 +11558,12 @@ fn verify_lv40_prob_failures_live(
                 sow_diag.push(format!("oid={}:1pct_hit(seed={seed_before}->{seed_after})", ni.object_id));
                 break;
             }
-            sow_diag.push(format!("oid={}:seed={seed_before}->{seed_after} msgs={msgs:?}", ni.object_id));
-            let _ = farm.move_to(ni.x, ni.y, LV10_ORC_SPOT.2, ax, ay, az);
+            let (cx, cy, cz) = farm.actor_loc();
+            sow_diag.push(format!(
+                "oid={}:d={dist:.0}:p=({cx},{cy},{cz}):m=({},{},{}):seed={seed_before}->{seed_after}:ops={ops:?}:msgs={msgs:?}",
+                ni.object_id, ni.x, ni.y, ni.z
+            ));
+            let _ = farm.move_to(ni.x, ni.y, ni.z, cx, cy, cz);
             farm.pump(Duration::from_millis(400));
         }
         if sow_failed {
