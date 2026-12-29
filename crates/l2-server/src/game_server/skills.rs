@@ -3499,12 +3499,9 @@ pub(super) fn tick_player_skill_cast(
                         } else if !cast.is_item_skill
                             && l2_skills_core::lifecycle::is_summon_pet_skill(cast.skill_id)
                         {
-                            if !super::summon::apply_skill_summon_pet(
+                            super::summon::apply_skill_summon_pet(
                                 world_data, store, state, conn_id, now_ms, outbound,
-                            ) {
-                                let fail = encode_action_failed();
-                                queue_send(&mut state.sessions, conn_id, &fail, outbound);
-                            }
+                            );
                         }
                     }
                 }
@@ -15583,35 +15580,34 @@ mod tests {
         }
         let pet_oid = state.npc_world.owner_to_summon[&char_id];
 
-        // Positive control 2: direct casts 2033 and 2008 consume 1 shot each and charge pet.
+        // Positive control 2: direct casts 2033, 2008, and 2009 consume 1 shot each and charge pet.
         {
             let mut st = store.lock().unwrap();
-            st.add_item(
-                char_id,
-                crate::persistence::AddItemSpec {
-                    self_id: 6645,
-                    name: "Beast Soulshot".to_string(),
-                    amount: 2,
-                    enchant: 0,
-                    slot: 0,
-                    stackable: true,
-                },
-            )
-            .unwrap();
-            st.add_item(
-                char_id,
-                crate::persistence::AddItemSpec {
-                    self_id: 6646,
-                    name: "Beast Spiritshot".to_string(),
-                    amount: 2,
-                    enchant: 0,
-                    slot: 0,
-                    stackable: true,
-                },
-            )
-            .unwrap();
+            for (item_id, name) in [
+                (6645u32, "Beast Soulshot"),
+                (6646, "Beast Spiritshot"),
+                (6647, "Blessed Beast Spiritshot"),
+            ] {
+                st.add_item(
+                    char_id,
+                    crate::persistence::AddItemSpec {
+                        self_id: item_id,
+                        name: name.to_string(),
+                        amount: 2,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    },
+                )
+                .unwrap();
+            }
         }
-        for (sid, item_id) in [(2033u32, 6645u32), (2008u32, 6646u32)] {
+        for (sid, item_id) in [(2033u32, 6645u32), (2008u32, 6646u32), (2009u32, 6647u32)] {
+            if sid == 2009 {
+                let s = state.npc_world.summons.get_mut(&pet_oid).unwrap();
+                s.spiritshot_loaded = false;
+                s.blessed_spiritshot_loaded = false;
+            }
             let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
             cast.skill_id = sid;
             cast.is_item_skill = false;
@@ -15638,6 +15634,64 @@ mod tests {
         }
         assert!(state.npc_world.summons[&pet_oid].soulshot_loaded);
         assert!(state.npc_world.summons[&pet_oid].spiritshot_loaded);
+        assert!(state.npc_world.summons[&pet_oid].blessed_spiritshot_loaded);
+
+        // Busy-state negative controls for direct-cast beast shots (trade, warehouse, store, dead).
+        for mode in ["trade", "warehouse", "store", "dead"] {
+            {
+                let s = state.npc_world.summons.get_mut(&pet_oid).unwrap();
+                s.soulshot_loaded = false;
+                let sess = state.sessions.get_mut(&1).unwrap();
+                sess.active_trade = None;
+                sess.active_warehouse = None;
+                if let Some(a) = sess.actor.as_mut() {
+                    a.private_store_type = 0;
+                }
+                match mode {
+                    "trade" => sess.active_trade = Some(Default::default()),
+                    "warehouse" => {
+                        sess.active_warehouse = Some(super::warehouse::ActiveWarehouse {
+                            scope: super::warehouse::WarehouseScope::Personal,
+                            mode: super::warehouse::WarehouseMode::Deposit,
+                        })
+                    }
+                    "store" => {
+                        if let Some(a) = sess.actor.as_mut() {
+                            a.private_store_type = 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let alive = mode != "dead";
+            let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+            cast.skill_id = 2033;
+            cast.is_item_skill = false;
+            cast.land_at_ms = now;
+            cast.cool_end_ms = now;
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+            let mut out = Vec::new();
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, alive, now, &mut out);
+            assert!(
+                !state.npc_world.summons[&pet_oid].soulshot_loaded,
+                "beast shot direct cast must be blocked during {mode}"
+            );
+            if alive {
+                let fail_count = packets_of(&out)
+                    .iter()
+                    .filter(|p| p.first() == Some(&0x25))
+                    .count();
+                assert_eq!(fail_count, 1, "expected single ActionFailed during {mode}");
+            }
+        }
+        {
+            let sess = state.sessions.get_mut(&1).unwrap();
+            sess.active_trade = None;
+            sess.active_warehouse = None;
+            if let Some(a) = sess.actor.as_mut() {
+                a.private_store_type = 0;
+            }
+        }
 
         // Item-skill guard: cast.is_item_skill=true must not double-consume a shot.
         {
@@ -15653,7 +15707,7 @@ mod tests {
             assert!(!state.npc_world.summons[&pet_oid].soulshot_loaded);
         }
 
-        // Positive control 3: direct cast 2048 feeds active wolf from pet inventory.
+        // Positive control 3: direct cast 2048 feeds wolf; 2180 (wyvern food) rejected on wolf.
         if let Some(s) = state.npc_world.summons.get_mut(&pet_oid) {
             s.pet_inventory.push(crate::persistence::PetInventoryItemRecord {
                 id: 9001,
@@ -15667,6 +15721,21 @@ mod tests {
             s.pet_fed = 100;
         }
         super::summon::persist_pet_state(&store, &state, pet_oid);
+        for (sid, name) in [(2063u32, "Hatchling Food"), (2101, "Strider Food A"), (2102, "Strider Food B"), (2180, "Wyvern Food")] {
+            add_test_skill(&mut world_data, sid, name, false, -1, 0, 0, 0, 0.0, (0, 0));
+        }
+        {
+            let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+            cast.skill_id = 2180;
+            cast.is_item_skill = false;
+            cast.land_at_ms = now;
+            cast.cool_end_ms = now;
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+            let mut out = Vec::new();
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now, &mut out);
+            assert_eq!(state.npc_world.summons[&pet_oid].pet_fed, 100, "2180 must not feed a wolf");
+            assert!(packets_of(&out).iter().any(|p| p.first() == Some(&0x25)));
+        }
         {
             let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
             cast.skill_id = 2048;
@@ -15680,6 +15749,22 @@ mod tests {
                 state.npc_world.summons[&pet_oid].pet_fed > 100,
                 "direct cast 2048 must feed active wolf"
             );
+        }
+
+        // Single ActionFailed (0x25) check when direct-cast 2046 runs while trading.
+        {
+            state.sessions.get_mut(&1).unwrap().active_trade = Some(Default::default());
+            let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+            cast.skill_id = 2046;
+            cast.is_item_skill = false;
+            cast.land_at_ms = now;
+            cast.cool_end_ms = now;
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+            let mut out = Vec::new();
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now, &mut out);
+            let fail_count = packets_of(&out).iter().filter(|p| p.first() == Some(&0x25)).count();
+            assert_eq!(fail_count, 1, "direct-cast 2046 busy reject must emit exactly one ActionFailed");
+            state.sessions.get_mut(&1).unwrap().active_trade = None;
         }
 
         // Positive control 4: second direct cast 2046 toggles/recalls active pet.
@@ -15697,5 +15782,163 @@ mod tests {
                 "second direct cast 2046 must recall active pet"
             );
         }
+
+        // Positive controls for hatchling (2063 -> 4038) and strider (2101 -> 5168, 2102 -> 5169) direct food casts.
+        for (pet_tpl_id, collar_self_id, food_sid, food_item_id, food_name) in [
+            (12311u32, 3500u32, 2063u32, 4038u32, "Food for Hatchling"),
+            (12526u32, 4422u32, 2101u32, 5168u32, "Food for Strider"),
+            (12526u32, 4422u32, 2102u32, 5169u32, "Star Food"),
+        ] {
+            let collar_obj_id = store
+                .lock()
+                .unwrap()
+                .add_item(
+                    char_id,
+                    crate::persistence::AddItemSpec {
+                        self_id: collar_self_id,
+                        name: "Pet Collar".to_string(),
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: false,
+                    },
+                )
+                .unwrap()[0]
+                .id;
+            if let Some(tpl) = real_world.npc_templates.get(&pet_tpl_id).cloned() {
+                world_data.npc_templates.insert(pet_tpl_id, tpl);
+            }
+            let oid = state.npc_world.allocate_id();
+            state
+                .hot_world
+                .upsert_entity(l2_hot_world_core::EntitySpec {
+                    entity_id: oid,
+                    flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+                    hp: 500.0,
+                    max_hp: 500.0,
+                    mp: 100.0,
+                    max_mp: 100.0,
+                    cp: 0.0,
+                    max_cp: 0.0,
+                    hp_regen: 0.0,
+                    mp_regen: 0.0,
+                    cp_regen: 0.0,
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    move_speed: 120.0,
+                    aggro_radius: 0.0,
+                    aggro_eligible_at_ms: 0,
+                    lod_tier: 0,
+                })
+                .unwrap();
+            let mut tmpl = (**world_data.npc_templates.get(&pet_tpl_id).unwrap()).clone();
+            tmpl.self_id = pet_tpl_id;
+            state.npc_world.npcs.insert(
+                oid,
+                super::npc_world::NpcInstance {
+                    id: oid,
+                    template: Arc::new(tmpl),
+                    blueprint: None,
+                    head: 0,
+                    dead: false,
+                    state_run: true,
+                    show_summon_animation: false,
+                    state_attack: false,
+                    combat: None,
+                    spoil: None,
+                    sown: None,
+                    home_x: 0,
+                    home_y: 0,
+                    home_z: 0,
+                },
+            );
+            state.npc_world.owner_to_summon.insert(char_id, oid);
+            state.npc_world.summons.insert(
+                oid,
+                super::summon::SummonState {
+                    pet_inventory: vec![crate::persistence::PetInventoryItemRecord {
+                        id: 9100 + i64::from(food_item_id),
+                        self_id: food_item_id,
+                        name: food_name.to_string(),
+                        amount: 1,
+                        enchant: 0,
+                        equipped: false,
+                    }],
+                    pet_max_fed: 1000,
+                    pet_fed: 100,
+                    is_pet: true,
+                    control_item_id: Some(collar_obj_id),
+                    ..super::summon::SummonState::new_servitor(
+                        char_id, 2046, super::summon::SummonControlMode::Idle, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    )
+                },
+            );
+            super::summon::persist_pet_state(&store, &state, oid);
+            let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+            cast.skill_id = food_sid;
+            cast.is_item_skill = false;
+            cast.land_at_ms = now;
+            cast.cool_end_ms = now;
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+            let mut out = Vec::new();
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now, &mut out);
+            assert!(
+                state.npc_world.summons[&oid].pet_fed > 100,
+                "direct cast {food_sid} must feed pet {pet_tpl_id} with item {food_item_id}"
+            );
+            state.npc_world.owner_to_summon.remove(&char_id);
+            state.npc_world.summons.remove(&oid);
+            state.npc_world.npcs.remove(&oid);
+            state.hot_world.remove_entity(oid);
+        }
+    }
+
+    #[test]
+    fn recall_landing_stays_exact_without_geodata_and_snaps_off_blocked_cell() {
+        let (world_data, store, mut state, p1, _mob_id) = mystic_test_world(500.0, -90400);
+        let now = state.wall_clock.now_ms() + 100;
+        let psnap = state.hot_world.get_entity(p1).unwrap();
+        let dest = respawn_coords(
+            psnap.x.round() as i32,
+            psnap.y.round() as i32,
+            Some(psnap.z.round() as i32),
+        );
+
+        // Without loaded geodata, recall lands at exact respawn coords.
+        let mut recall_cast = base_test_cast(p1, CastLandingKind::Recall, 0.0);
+        recall_cast.skill_id = 2099;
+        recall_cast.recall_where = RecallWhere::Town;
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(recall_cast);
+        let mut out = Vec::new();
+        tick_player_skill_cast(&world_data, &store, &mut state, 1, p1, true, now, &mut out);
+        let landed = state.hot_world.get_entity(p1).unwrap();
+        assert_eq!(landed.x.round() as i32, dest.loc_x);
+        assert_eq!(landed.y.round() as i32, dest.loc_y);
+
+        // With loaded geodata whose target block is closed (nswe=0), recall snaps to a nearby walkable flat cell.
+        let rx = l2_geodata_core::region_x_of(dest.loc_x);
+        let ry = l2_geodata_core::region_y_of(dest.loc_y);
+        let mut index = vec![0i32; 65_536];
+        let z_bytes = (dest.loc_z as i16).to_le_bytes();
+        // Block 0: flat open cell; block at target: closed wall (complex block with nswe=0).
+        let mut bytes = vec![0u8, z_bytes[0], z_bytes[1]];
+        let wall_off = bytes.len() as i32;
+        bytes.push(1u8); // complex block (64 cells)
+        let wall_raw = (((dest.loc_z / 8) as u16) << 4).to_le_bytes(); // nswe = 0
+        for _ in 0..64 {
+            bytes.extend_from_slice(&wall_raw);
+        }
+        let lx = (dest.loc_x - ((rx - l2_geodata_core::REGION_OFFSET_X) << 15)) as usize;
+        let ly = (dest.loc_y - ((ry - l2_geodata_core::REGION_OFFSET_Y) << 15)) as usize;
+        index[((lx >> 7) << 8) + (ly >> 7)] = wall_off;
+        state.geodata.register_test_region(rx, ry, index, bytes).unwrap();
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(recall_cast);
+        out.clear();
+        tick_player_skill_cast(&world_data, &store, &mut state, 1, p1, true, now + 50, &mut out);
+        let snapped = state.hot_world.get_entity(p1).unwrap();
+        let (sx, sy, sz) = (snapped.x.round() as i32, snapped.y.round() as i32, snapped.z.round() as i32);
+        assert_ne!((sx, sy), (dest.loc_x, dest.loc_y), "blocked recall cell must snap off wall");
+        assert!(state.geodata.is_walkable_stand_point(sx, sy, sz), "snapped recall cell must be walkable");
     }
 }

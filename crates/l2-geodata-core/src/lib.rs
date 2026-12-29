@@ -864,6 +864,29 @@ struct AstarSession {
 }
 
 /// Data-owning geodata & barrier world with reusable A* scratch buffers.
+/// Exact axis-aligned inclusive water volume stamped onto a geodata cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StaticWaterBox {
+    min_x: i32,
+    max_x: i32,
+    min_y: i32,
+    max_y: i32,
+    min_z: i16,
+    max_z: i16,
+}
+
+impl StaticWaterBox {
+    #[inline]
+    const fn contains_xy(&self, x: i32, y: i32) -> bool {
+        x >= self.min_x && x <= self.max_x && y >= self.min_y && y <= self.max_y
+    }
+
+    #[inline]
+    const fn contains(&self, x: i32, y: i32, z: i32) -> bool {
+        self.contains_xy(x, y) && z >= (self.min_z as i32) && z <= (self.max_z as i32)
+    }
+}
+
 pub struct GeodataWorld {
     region_slots: Vec<Arc<RegionData>>,
     region_map: FxHashMap<u64, usize>,
@@ -875,7 +898,7 @@ pub struct GeodataWorld {
     goe_doors: Vec<[f64; 6]>,
     fail_closed_missing_regions: bool,
     static_fields: FxHashMap<(i32, i32), u8>,
-    static_water_bounds: FxHashMap<(i32, i32), (i16, i16)>,
+    static_water_bounds: FxHashMap<(i32, i32), Vec<StaticWaterBox>>,
     // Reusable A* scratch arena (avoids per-call allocations).
     nodes: Vec<AStarNode>,
     best_costs: FxHashMap<(i32, i32, u64), i32>,
@@ -2099,11 +2122,11 @@ impl GeodataWorld {
         None
     }
 
-    /// Marks cells inside `[min_x..=max_x] x [min_y..=max_y]` (`±15u` padding,
-    /// `16u` step) with a static field bitmask (`SetStaticField`). For
-    /// `field_type == STATIC_FIELD_CEIL_CHECK` (3), marks cells with
-    /// `cell_z <= max_z`; otherwise marks cells with `min_z <= cell_z`. For
-    /// `field_type == STATIC_FIELD_WATER` (0), records `(min_z, max_z)` bounds.
+    /// Marks cells inside `[min_x..=max_x] x [min_y..=max_y]` with a static
+    /// field bitmask (`SetStaticField`). Non-water fields pad by `±15u` to match
+    /// cell neighborhoods; `STATIC_FIELD_WATER` delegates to
+    /// [`Self::set_static_water_box`] with exact unpadded inclusive bounds so
+    /// dry shoreline cells are never marked wet.
     #[allow(clippy::too_many_arguments)]
     pub fn set_static_field(
         &mut self,
@@ -2116,6 +2139,11 @@ impl GeodataWorld {
         field_type: u8,
         field_bit: u8,
     ) -> usize {
+        if field_type == STATIC_FIELD_WATER {
+            return self.set_static_water_box(
+                min_x, min_y, max_x, max_y, min_z, max_z, true, field_bit,
+            );
+        }
         let (min_z, max_z) = (min_z.min(max_z), min_z.max(max_z));
         let sx = min_x.min(max_x).saturating_sub(15) >> 4;
         let ex = min_x.max(max_x).saturating_add(15) >> 4;
@@ -2123,8 +2151,6 @@ impl GeodataWorld {
         let ey = min_y.max(max_y).saturating_add(15) >> 4;
         let mut marked = 0usize;
         let mut visited = 0usize;
-        let min_zs = min_z.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-        let max_zs = max_z.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
         for cx in sx..=ex {
             for cy in sy..=ey {
                 if visited >= MAX_STATIC_FIELD_CELLS {
@@ -2138,15 +2164,79 @@ impl GeodataWorld {
                 };
                 let hit = if field_type == STATIC_FIELD_CEIL_CHECK {
                     cell_z <= max_z
-                } else if field_type == STATIC_FIELD_WATER {
-                    min_z <= cell_z && cell_z <= max_z
                 } else {
                     min_z <= cell_z
                 };
                 if hit {
                     *self.static_fields.entry((cx, cy)).or_insert(0) |= field_bit;
-                    if field_type == STATIC_FIELD_WATER {
-                        self.static_water_bounds.insert((cx, cy), (min_zs, max_zs));
+                    marked += 1;
+                }
+            }
+        }
+        marked
+    }
+
+    /// Stamps exact unpadded water volume bounds onto intersecting cells whose
+    /// floor Z lies within `[min_z, max_z]`. Multiple overlapping water zones
+    /// accumulate per cell instead of overwriting one another.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_static_water_box(
+        &mut self,
+        min_x: i32,
+        min_y: i32,
+        max_x: i32,
+        max_y: i32,
+        min_z: i32,
+        max_z: i32,
+        inclusive_max_xy: bool,
+        field_bit: u8,
+    ) -> usize {
+        let (min_x, raw_max_x) = (min_x.min(max_x), min_x.max(max_x));
+        let (min_y, raw_max_y) = (min_y.min(max_y), min_y.max(max_y));
+        let (max_x, max_y) = if inclusive_max_xy {
+            (raw_max_x, raw_max_y)
+        } else {
+            if raw_max_x == i32::MIN || raw_max_y == i32::MIN {
+                return 0;
+            }
+            (raw_max_x - 1, raw_max_y - 1)
+        };
+        if max_x < min_x || max_y < min_y {
+            return 0;
+        }
+        let (min_z, max_z) = (min_z.min(max_z), min_z.max(max_z));
+        let min_zs = min_z.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let max_zs = max_z.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let entry_box = StaticWaterBox {
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            min_z: min_zs,
+            max_z: max_zs,
+        };
+        let sx = min_x >> 4;
+        let ex = max_x >> 4;
+        let sy = min_y >> 4;
+        let ey = max_y >> 4;
+        let mut marked = 0usize;
+        let mut visited = 0usize;
+        for cx in sx..=ex {
+            for cy in sy..=ey {
+                if visited >= MAX_STATIC_FIELD_CELLS {
+                    return marked;
+                }
+                visited += 1;
+                let wx = (cx << 4) + 8;
+                let wy = (cy << 4) + 8;
+                let Some(cell_z) = self.floor_z(wx, wy, max_z) else {
+                    continue;
+                };
+                if min_z <= cell_z && cell_z <= max_z {
+                    *self.static_fields.entry((cx, cy)).or_insert(0) |= field_bit;
+                    let boxes = self.static_water_bounds.entry((cx, cy)).or_default();
+                    if !boxes.contains(&entry_box) {
+                        boxes.push(entry_box);
                     }
                     marked += 1;
                 }
@@ -2163,9 +2253,30 @@ impl GeodataWorld {
             .unwrap_or(0)
     }
 
+    /// Returns static water Z bounds `(min_z, max_z)` for the exact water box
+    /// covering `(x, y)`, if any (never matches dry pixels outside exact edges).
     #[inline]
     pub fn static_water_bounds_at(&self, x: i32, y: i32) -> Option<(i16, i16)> {
-        self.static_water_bounds.get(&(x >> 4, y >> 4)).copied()
+        let boxes = self.static_water_bounds.get(&(x >> 4, y >> 4))?;
+        let mut out: Option<(i16, i16)> = None;
+        for b in boxes {
+            if b.contains_xy(x, y) {
+                out = Some(match out {
+                    None => (b.min_z, b.max_z),
+                    Some((lo, hi)) => (lo.min(b.min_z), hi.max(b.max_z)),
+                });
+            }
+        }
+        out
+    }
+
+    /// Returns `true` when `(x, y, z)` lies strictly inside any stamped water
+    /// box on its geodata cell without bridging Z gaps between overlapping zones.
+    #[inline]
+    pub fn is_in_static_water(&self, x: i32, y: i32, z: i32) -> bool {
+        self.static_water_bounds
+            .get(&(x >> 4, y >> 4))
+            .is_some_and(|boxes| boxes.iter().any(|b| b.contains(x, y, z)))
     }
 
     /// Exact mirror of `GeodataEngine.hasLineOfSight`.
@@ -3957,20 +4068,49 @@ mod tests {
         assert_eq!(tz, -200);
         assert_eq!(world.is_flat_cell_16u(tx, ty, tz), Some(true));
 
-        // Static field: type 0 marks when min_z <= cell_z and stores water bounds.
-        // [400-15, 432+15] = [385, 447] covers cells 24..=27 on both axes (4x4 = 16 cells).
-        assert_eq!(world.set_static_field(400, 400, 432, 432, -250, -100, STATIC_FIELD_WATER, 0x01), 16);
+        // Static field: water stamps exact unpadded cells [400..=432] -> cells 25..=27 (3x3 = 9 cells).
+        assert_eq!(world.set_static_field(400, 400, 432, 432, -250, -100, STATIC_FIELD_WATER, 0x01), 9);
         assert_eq!(world.static_field_mask_at(408, 408), 0x01);
         assert_eq!(world.static_water_bounds_at(408, 408), Some((-250, -100)));
+        assert!(world.is_in_static_water(432, 408, -200));
+        assert!(!world.is_in_static_water(433, 408, -200));
+        assert_eq!(world.static_water_bounds_at(433, 408), None);
+        assert_eq!(world.static_water_bounds_at(399, 408), None);
+        // Overlapping water zone on same cell accumulates without clobbering.
+        assert_eq!(world.set_static_water_box(400, 400, 415, 415, -220, -150, false, 0x01), 1);
+        assert_eq!(world.set_static_water_box(400, 400, 415, 415, -280, -190, false, 0x01), 1);
+        assert!(!world.is_in_static_water(415, 408, -270));
+        assert!(world.is_in_static_water(408, 408, -270));
+        assert!(world.is_in_static_water(408, 408, -120));
+        assert!(!world.is_in_static_water(408, 408, -290));
+        // Multi-layer gap check: block (2, 0) (x in [256..383], y in [0..127]) has layers at -450 and -200.
+        let mut ml_index = vec![0i32; 65_536];
+        let mut ml_bytes = Vec::new();
+        ml_bytes.push(0u8);
+        ml_bytes.extend_from_slice(&(-200i16).to_le_bytes());
+        let ml_off = ml_bytes.len() as i32;
+        ml_bytes.push(2u8); // multilayer block
+        for _ in 0..64 {
+            ml_bytes.push(2u8); // 2 layers
+            ml_bytes.extend_from_slice(&(((((-200i16) / 8) as u16) << 4) | 0x0f).to_le_bytes());
+            ml_bytes.extend_from_slice(&(((((-450i16) / 8) as u16) << 4) | 0x0f).to_le_bytes());
+        }
+        ml_index[2 << 8] = ml_off;
+        let mut ml_world = GeodataWorld::new();
+        ml_world.register_region(20, 18, ml_index, ml_bytes).unwrap();
+        assert_eq!(ml_world.set_static_water_box(260, 4, 270, 12, -250, -100, true, 0x01), 1);
+        assert_eq!(ml_world.set_static_water_box(260, 4, 270, 12, -500, -400, true, 0x01), 1);
+        assert!(ml_world.is_in_static_water(264, 8, -200));
+        assert!(ml_world.is_in_static_water(264, 8, -450));
+        assert!(!ml_world.is_in_static_water(264, 8, -300));
         // Negative control: min_z > cell_z marks 0 cells.
         assert_eq!(world.set_static_field(800, 800, 832, 832, -100, 0, STATIC_FIELD_WATER, 0x02), 0);
         assert_eq!(world.static_field_mask_at(808, 808), 0);
-        // Type 3 checks cell_z <= max_z.
+        // Type 3 checks cell_z <= max_z (keeps ±15u neighborhood padding -> 4x4 = 16 cells).
         assert_eq!(world.set_static_field(800, 800, 832, 832, -500, -150, STATIC_FIELD_CEIL_CHECK, 0x04), 16);
         assert_eq!(world.static_field_mask_at(808, 808), 0x04);
-        // Reversed (min_z > max_z) arguments are normalized cleanly.
-        // [1000-15, 1032+15] = [985, 1047] covers cells 61..=65 on both axes (5x5 = 25 cells).
-        assert_eq!(world.set_static_field(1000, 1000, 1032, 1032, -100, -250, STATIC_FIELD_WATER, 0x08), 25);
+        // Reversed (min_z > max_z) arguments are normalized cleanly ([1000..=1032] -> cells 62..=64, 3x3 = 9 cells).
+        assert_eq!(world.set_static_field(1000, 1000, 1032, 1032, -100, -250, STATIC_FIELD_WATER, 0x08), 9);
         assert_eq!(world.static_water_bounds_at(1008, 1008), Some((-250, -100)));
     }
 }

@@ -7964,8 +7964,8 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         ),
     );
 
-    // NEW-1.12: mp_consume_diff, music_reuse_mul, and fishing_mastery_level_cap are wired,
-    // but the 4 summon-shot/pet-food/summon-pet direct-cast classifiers remain deferred no-ops.
+    // NEW-1.12: mp_consume_diff, music_reuse_mul, fishing_mastery_level_cap, and direct-cast
+    // summon-shot/pet-food/summon-pet dispatch are wired across skills.rs, summon.rs, and shots.rs.
     let mut n112_mods = EffectStatModifiers::default();
     n112_mods.apply_stat("physicalMpConsumeDiff", 5.0);
     n112_mods.apply_stat("magicalMpConsumeDiff", -3.0);
@@ -8142,8 +8142,10 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         l2_geodata_core::STATIC_FIELD_WATER,
         0x01,
     );
-    let water_ok = water_stamped == 16
+    let water_ok = water_stamped == 9
         && geo_49.static_water_bounds_at(408, 408) == Some((-250, -100))
+        && geo_49.is_in_static_water(432, 408, -200)
+        && !geo_49.is_in_static_water(433, 408, -200)
         && geo_49.static_water_bounds_at(808, 808).is_none();
     let n49_ok = pathfind_ok && hollow_ok && ring_ok && caps_ok && flat_ok && test_pos_ok && water_ok;
     record(

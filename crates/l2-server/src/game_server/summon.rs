@@ -2847,6 +2847,7 @@ pub(super) fn apply_skill_food_for_pet(
 
 /// Handles a direct cast of `Summon Pet` (`2046`) by toggling an active pet's
 /// control item or summoning the first compatible pet control item in inventory.
+/// Emits `ActionFailed` once on rejection when `on_use_pet_control_item` is not reached.
 pub(super) fn apply_skill_summon_pet(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
@@ -2854,14 +2855,16 @@ pub(super) fn apply_skill_summon_pet(
     conn_id: u64,
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
-) -> bool {
+) {
     let Some(char_id) = state
         .sessions
         .get(&conn_id)
         .filter(|s| s.phase == ConnPhase::InWorld)
         .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
     else {
-        return false;
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
     };
     let active_pet = state
         .npc_world
@@ -2893,11 +2896,12 @@ pub(super) fn apply_skill_summon_pet(
         })
     });
     let Some((control_item_id, pet_npc_id)) = control else {
-        return false;
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
     };
-    let had_active_pet = active_pet.is_some();
     let aoi_radius = state.npc_world.aoi_radius;
-    let spawned = with_current_cast_paused(state, conn_id, |st| {
+    let _ = with_current_cast_paused(state, conn_id, |st| {
         on_use_pet_control_item(
             world_data,
             store,
@@ -2911,11 +2915,6 @@ pub(super) fn apply_skill_summon_pet(
             outbound,
         )
     });
-    if had_active_pet {
-        !state.npc_world.owner_to_summon.contains_key(&char_id)
-    } else {
-        spawned.is_some()
-    }
 }
 
 /// Handles `PetUseItem (0x8a)`: consumes compatible food or toggles compatible pet gear.

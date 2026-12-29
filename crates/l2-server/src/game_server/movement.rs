@@ -57,10 +57,7 @@ pub(super) fn sync_water_state(
     }
 
     let submerged = l2_world_data::zones::point_in_water_zones(&world_data.water_zones, x, y, z)
-        || state
-            .geodata
-            .static_water_bounds_at(x, y)
-            .is_some_and(|(min_z, max_z)| z >= i32::from(min_z) && z <= i32::from(max_z));
+        || state.geodata.is_in_static_water(x, y, z);
     if submerged && !was_in_water {
         let params = l2_world_data::zones::compute_drowning_params(
             f64::from(snap.max_hp),
@@ -2972,5 +2969,166 @@ mod tests {
         }
         tick_drowning(&wd, &store, &mut state, 4000, &mut out);
         assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, 370.0, "blockHp must block drowning damage");
+    }
+
+    #[test]
+    fn water_zone_shoreline_boundary_and_overlap_no_false_drown() {
+        let wd = Arc::new(LoadedWorldData::minimal_builtin());
+        let temp = super::super::tests::TempDirGuard::new("water_shoreline_exact");
+        let (mut raw_store, _) = WorldStore::open(&temp.path.join("world.sqlite")).unwrap();
+        raw_store.set_world_data(Arc::clone(&wd));
+        raw_store.ensure_account("headless_wtr", "test").unwrap();
+        let ch = raw_store
+            .create_character(NewCharacterSpec {
+                username: "headless_wtr".to_string(),
+                name: "HeadlessWtrA".to_string(),
+                class_id: 18,
+                race: 1,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 10,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 0.0,
+                max_cp: 0.0,
+                loc_x: 0,
+                loc_y: 0,
+                loc_z: -200,
+                starter_items: vec![],
+                starter_skills: vec![],
+                starter_shortcuts: vec![],
+            })
+            .unwrap();
+        let pid = ch.id as u32;
+        let (_, view) = build_user_info_and_view(&ch, &wd, 0);
+        let mut hot_world =
+            l2_hot_world_core::HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        let _ = hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: pid,
+            flags: FLAG_ALIVE,
+            hp: 500.0,
+            max_hp: 500.0,
+            mp: 200.0,
+            max_mp: 200.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: 0.0,
+            y: 0.0,
+            z: -200.0,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        let mut state = WorldState {
+            sim: WorldSim::default(),
+            sessions: std::collections::HashMap::new(),
+            char_to_conn: std::collections::HashMap::new(),
+            hot_world,
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: super::super::npc_world::NpcWorld::new(1),
+            ground_items: super::super::ground_items::GroundItemWorld::new(),
+            geodata: super::super::geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(1000),
+            wall_clock: WallClock::new(),
+            tick_count: 0,
+            last_committed_pos: std::collections::HashMap::new(),
+            last_checkpoint_ms: 1000,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: std::collections::HashSet::new(),
+            aoi_desired_npcs: std::collections::HashSet::new(),
+            aoi_desired_ground_items: std::collections::HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let mut sess = ConnSession::new([0u8; 8]);
+        sess.phase = ConnPhase::InWorld;
+        sess.actor = Some(view);
+        state.sessions.insert(1, sess);
+        state.char_to_conn.insert(ch.id, 1);
+
+        // Flat geodata region (20, 18) with block (1, 1) (x in [128..255], y in [128..255])
+        // carrying two layers (-200 and -450) to verify overlapping water zones never bridge Z gaps.
+        let mut index = vec![0i32; 65_536];
+        let zb = (-200i16).to_le_bytes();
+        let mut bytes = vec![0u8, zb[0], zb[1]];
+        let ml_off = bytes.len() as i32;
+        bytes.push(2u8);
+        for _ in 0..64 {
+            bytes.push(2u8);
+            bytes.extend_from_slice(&(((((-200i16) / 8) as u16) << 4) | 0x0f).to_le_bytes());
+            bytes.extend_from_slice(&(((((-450i16) / 8) as u16) << 4) | 0x0f).to_le_bytes());
+        }
+        index[(1 << 8) + 1] = ml_off;
+        state.geodata.register_test_region(20, 18, index, bytes).unwrap();
+        let cuboid = l2_world_data::zones::WaterZone {
+            id: 1,
+            shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+            min_x: 100,
+            max_x: 200,
+            min_y: 100,
+            max_y: 200,
+            min_z: -250,
+            max_z: -100,
+        };
+        let npoly = l2_world_data::zones::WaterZone {
+            id: 2,
+            shape: l2_world_data::zones::WaterZoneShape::NPoly,
+            min_x: 300,
+            max_x: 400,
+            min_y: 100,
+            max_y: 200,
+            min_z: -250,
+            max_z: -100,
+        };
+        let overlap_low = l2_world_data::zones::WaterZone {
+            id: 3,
+            shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+            min_x: 130,
+            max_x: 160,
+            min_y: 130,
+            max_y: 160,
+            min_z: -500,
+            max_z: -400,
+        };
+        let stamped = state.geodata.stamp_water_zone_static_fields(&[cuboid, npoly, overlap_low]);
+        assert!(stamped > 0);
+        let mut out = Vec::new();
+        for (x, y, z, want) in [
+            (150, 150, -200, true),
+            (200, 150, -200, true),
+            (201, 150, -200, false),
+            (216, 150, -200, false),
+            (99, 150, -200, false),
+            (399, 150, -200, true),
+            (400, 150, -200, false),
+            (416, 150, -200, false),
+            // Overlapping zones keep both intervals without bridging [-400, -250].
+            (140, 140, -450, true),
+            (140, 140, -150, true),
+            (140, 140, -300, false),
+        ] {
+            let _ = state.hot_world.set_position(pid, x as f32, y as f32, z as f32);
+            sync_water_state(&wd, &mut state, 1, x, y, z, 1_000, &mut out);
+            assert_eq!(
+                state.sessions[&1].in_water, want,
+                "water state mismatch at ({x}, {y}, {z})"
+            );
+        }
     }
 }
