@@ -3355,161 +3355,575 @@ mod proofs {
         }
     }
 
+    impl<'a> PacketReader<'a> {
+        fn stub_unterminated_read_s(&mut self) -> Result<String, WireError> {
+            assert_eq!(self.offset(), 3);
+            assert!(self.remaining() <= 8);
+            Err(WireError::UnterminatedString {
+                offset: self.offset(),
+            })
+        }
+    }
+
+    // Fixed-size equivalents valid for `buf.len() == 11` so CBMC avoids symbolic `RawVec`
+    // allocations in unrelated `0xd0` arms inside `decode_ext_opcode_contract`.
+    fn stub_manor_procure_small(
+        r: &mut PacketReader<'_>,
+    ) -> Result<Vec<ManorCropSaleEntry>, RequestDecodeError> {
+        let count_raw = r.read_d()?;
+        if count_raw < 0 || (count_raw as usize) > MAX_MANOR_ROWS {
+            return Err(RequestDecodeError::InvalidCount(count_raw));
+        }
+        let count = count_raw as usize;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let needed = count
+            .checked_mul(16)
+            .ok_or(RequestDecodeError::InvalidCount(count_raw))?;
+        if r.remaining() < needed {
+            return Err(RequestDecodeError::InvalidLength {
+                expected: r.offset().saturating_add(needed),
+                actual: r.offset().saturating_add(r.remaining()),
+            });
+        }
+        unreachable!("stub_manor_procure_small requires r.remaining() < 16");
+    }
+
+    fn stub_manor_set_seed_small(
+        r: &mut PacketReader<'_>,
+    ) -> Result<(i32, Vec<ManorSetSeedEntry>), RequestDecodeError> {
+        let manor_id = r.read_d()?;
+        let count_raw = r.read_d()?;
+        if count_raw < 0 || (count_raw as usize) > MAX_MANOR_ROWS {
+            return Err(RequestDecodeError::InvalidCount(count_raw));
+        }
+        let count = count_raw as usize;
+        if count == 0 {
+            return Ok((manor_id, Vec::new()));
+        }
+        let needed = count
+            .checked_mul(12)
+            .ok_or(RequestDecodeError::InvalidCount(count_raw))?;
+        if r.remaining() < needed {
+            return Err(RequestDecodeError::InvalidLength {
+                expected: r.offset().saturating_add(needed),
+                actual: r.offset().saturating_add(r.remaining()),
+            });
+        }
+        unreachable!("stub_manor_set_seed_small requires r.remaining() < 12");
+    }
+
+    fn stub_manor_set_crop_small(
+        r: &mut PacketReader<'_>,
+    ) -> Result<(i32, Vec<ManorSetCropEntry>), RequestDecodeError> {
+        let manor_id = r.read_d()?;
+        let count_raw = r.read_d()?;
+        if count_raw < 0 || (count_raw as usize) > MAX_MANOR_ROWS {
+            return Err(RequestDecodeError::InvalidCount(count_raw));
+        }
+        let count = count_raw as usize;
+        if count == 0 {
+            return Ok((manor_id, Vec::new()));
+        }
+        let needed = count
+            .checked_mul(13)
+            .ok_or(RequestDecodeError::InvalidCount(count_raw))?;
+        if r.remaining() < needed {
+            return Err(RequestDecodeError::InvalidLength {
+                expected: r.offset().saturating_add(needed),
+                actual: r.offset().saturating_add(r.remaining()),
+            });
+        }
+        unreachable!("stub_manor_set_crop_small requires r.remaining() < 13");
+    }
+
+    fn stub_set_pledge_emblem_small(
+        r: &mut PacketReader<'_>,
+        max_bytes: usize,
+    ) -> Result<SetPledgeEmblemOutcome, RequestDecodeError> {
+        let size_raw = r.read_d()?;
+        if size_raw <= 0 {
+            return Ok(SetPledgeEmblemOutcome::Empty);
+        }
+        let size = size_raw as usize;
+        if size > max_bytes {
+            return Ok(SetPledgeEmblemOutcome::TooLarge { size });
+        }
+        let bytes = r.read_b(size)?;
+        let out = match size {
+            1 => vec![bytes[0]],
+            2 => vec![bytes[0], bytes[1]],
+            3 => vec![bytes[0], bytes[1], bytes[2]],
+            4 => vec![bytes[0], bytes[1], bytes[2], bytes[3]],
+            _ => unreachable!("stub_set_pledge_emblem_small requires r.remaining() <= 4"),
+        };
+        Ok(SetPledgeEmblemOutcome::Valid(out))
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn decode_ext_opcode_truncated_header() {
+        let b1: u8 = kani::any();
+        let buf = [0xd0u8, b1];
+        assert!(matches!(
+            decode_game_request(&buf),
+            Err(RequestDecodeError::Wire(_))
+        ));
+        kani::cover!(true, "ext header truncated");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    #[kani::stub(PacketReader::read_s, PacketReader::stub_unterminated_read_s)]
+    #[kani::stub(decode_manor_procure_crop_list, stub_manor_procure_small)]
+    #[kani::stub(decode_manor_set_seed, stub_manor_set_seed_small)]
+    #[kani::stub(decode_manor_set_crop, stub_manor_set_crop_small)]
+    #[kani::stub(decode_set_pledge_emblem, stub_set_pledge_emblem_small)]
+    fn decode_ext_opcode_sub_only() {
+        let b1: u8 = kani::any();
+        let b2: u8 = kani::any();
+        let buf = [0xd0u8, b1, b2];
+        let sub = i16::from_le_bytes([b1, b2]);
+        let res = decode_game_request(&buf);
+        match sub {
+            2 => {
+                assert!(matches!(res, Ok(GameRequest::ExDismissPartyRoom)));
+                kani::cover!(true, "ext sub=2 empty decoded");
+            }
+            8 => {
+                assert!(matches!(res, Ok(GameRequest::ExRequestManorList)));
+                kani::cover!(true, "ext sub=8 empty decoded");
+            }
+            18 => {
+                assert!(matches!(res, Ok(GameRequest::ExOlympiadObserverEnd)));
+                kani::cover!(true, "ext sub=18 empty decoded");
+            }
+            19 => {
+                assert!(matches!(res, Ok(GameRequest::ExOlympiadMatchList)));
+                kani::cover!(true, "ext sub=19 empty decoded");
+            }
+            1 | 3..=7 | 9..=17 => {
+                assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
+                kani::cover!(true, "ext sub payload truncated");
+            }
+            _ => match res {
+                Ok(GameRequest::ExtendedOther { sub_opcode }) => {
+                    assert_eq!(sub_opcode, sub);
+                }
+                _ => panic!("ext sub outside 1..=19 must decode ExtendedOther"),
+            },
+        }
+    }
+
     #[kani::proof]
     #[kani::unwind(6)]
+    #[kani::stub(PacketReader::read_s, PacketReader::stub_unterminated_read_s)]
+    #[kani::stub(decode_manor_procure_crop_list, stub_manor_procure_small)]
+    #[kani::stub(decode_manor_set_seed, stub_manor_set_seed_small)]
+    #[kani::stub(decode_manor_set_crop, stub_manor_set_crop_small)]
+    #[kani::stub(decode_set_pledge_emblem, stub_set_pledge_emblem_small)]
     fn decode_ext_opcode_contract() {
         let mut buf: [u8; 11] = [0xd0; 11];
         let tail: [u8; 10] = kani::any();
         buf[1..].copy_from_slice(&tail);
         let sub = i16::from_le_bytes([buf[1], buf[2]]);
 
-        let case_choice: u8 = kani::any();
-        match case_choice % 3 {
+        if matches!(sub, 4 | 12 | 13 | 15) {
+            // Exclude terminated symbolic buffers so `stub_unterminated_read_s` matches `read_s`.
+            let has_nul = (buf[3] == 0 && buf[4] == 0)
+                || (buf[5] == 0 && buf[6] == 0)
+                || (buf[7] == 0 && buf[8] == 0)
+                || (buf[9] == 0 && buf[10] == 0);
+            kani::assume(!has_nul);
+        }
+        // Fixed length `11` avoids symbolic slice-length fan-out across `PacketReader::take`.
+        let res = decode_game_request(&buf);
+        let exp_a = i32::from_le_bytes([buf[3], buf[4], buf[5], buf[6]]);
+        let exp_b = i32::from_le_bytes([buf[7], buf[8], buf[9], buf[10]]);
+        match sub {
+            1 => {
+                assert!(matches!(res, Ok(GameRequest::ExOustFromPartyRoom { member_id }) if member_id == exp_a));
+            }
+            2 => {
+                assert!(matches!(res, Ok(GameRequest::ExDismissPartyRoom)));
+            }
+            3 => {
+                assert!(matches!(res, Ok(GameRequest::ExWithdrawPartyRoom { room_id }) if room_id == exp_a));
+            }
+            4 | 12 | 13 | 15 => {
+                assert!(matches!(
+                    res,
+                    Err(RequestDecodeError::Wire(WireError::UnterminatedString { offset: 3 }))
+                ));
+                kani::cover!(true, "ext string sub unterminated");
+            }
+            5 => {
+                match res {
+                    Ok(GameRequest::ExtendedAutoSoulShot { item_id, enabled }) => {
+                        assert_eq!(item_id, exp_a);
+                        assert_eq!(enabled, exp_b);
+                    }
+                    _ => panic!("ext sub=5 must decode ExtendedAutoSoulShot"),
+                }
+                kani::cover!(true, "ext sub=5 decoded");
+            }
+            6 => {
+                match res {
+                    Ok(GameRequest::RequestExEnchantSkillInfo { skill_id, skill_level }) => {
+                        assert_eq!(skill_id, exp_a);
+                        assert_eq!(skill_level, exp_b);
+                    }
+                    _ => panic!("ext sub=6 must decode RequestExEnchantSkillInfo"),
+                }
+            }
+            7 => {
+                match res {
+                    Ok(GameRequest::RequestExEnchantSkill { skill_id, skill_level }) => {
+                        assert_eq!(skill_id, exp_a);
+                        assert_eq!(skill_level, exp_b);
+                    }
+                    _ => panic!("ext sub=7 must decode RequestExEnchantSkill"),
+                }
+            }
+            8 => {
+                assert!(matches!(res, Ok(GameRequest::ExRequestManorList)));
+            }
+            9 => {
+                if exp_a < 0 || (exp_a as usize) > MAX_MANOR_ROWS {
+                    assert!(matches!(res, Err(RequestDecodeError::InvalidCount(_))));
+                } else if exp_a == 0 {
+                    assert!(matches!(res, Ok(GameRequest::ExProcureCropList { entries }) if entries.is_empty()));
+                } else {
+                    assert!(matches!(res, Err(RequestDecodeError::InvalidLength { .. })));
+                }
+            }
+            10 => {
+                if exp_b < 0 || (exp_b as usize) > MAX_MANOR_ROWS {
+                    assert!(matches!(res, Err(RequestDecodeError::InvalidCount(_))));
+                } else if exp_b == 0 {
+                    assert!(matches!(res, Ok(GameRequest::ExSetSeed { manor_id, entries }) if manor_id == exp_a && entries.is_empty()));
+                } else {
+                    assert!(matches!(res, Err(RequestDecodeError::InvalidLength { .. })));
+                }
+            }
+            11 => {
+                if exp_b < 0 || (exp_b as usize) > MAX_MANOR_ROWS {
+                    assert!(matches!(res, Err(RequestDecodeError::InvalidCount(_))));
+                } else if exp_b == 0 {
+                    assert!(matches!(res, Ok(GameRequest::ExSetCrop { manor_id, entries }) if manor_id == exp_a && entries.is_empty()));
+                } else {
+                    assert!(matches!(res, Err(RequestDecodeError::InvalidLength { .. })));
+                }
+            }
+            17 => {
+                if exp_a <= 0 {
+                    assert!(matches!(res, Ok(GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::Empty))));
+                } else if (exp_a as usize) > MAX_SET_PLEDGE_EMBLEM_BYTES {
+                    assert!(matches!(
+                        res,
+                        Ok(GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::TooLarge {
+                            size,
+                        })) if size == exp_a as usize
+                    ));
+                } else if exp_a <= 4 {
+                    assert!(matches!(
+                        res,
+                        Ok(GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::Valid(ref bytes)))
+                            if bytes.as_slice() == &buf[7..7 + exp_a as usize]
+                    ));
+                } else {
+                    assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
+                }
+            }
+            14 => {
+                assert!(matches!(res, Ok(GameRequest::ExAcceptJoinMpcc { answer }) if answer == exp_a));
+            }
+            16 => {
+                assert!(matches!(res, Ok(GameRequest::ExRequestPledgeEmblem { crest_id }) if crest_id == exp_a));
+            }
+            18 => {
+                assert!(matches!(res, Ok(GameRequest::ExOlympiadObserverEnd)));
+            }
+            19 => {
+                assert!(matches!(res, Ok(GameRequest::ExOlympiadMatchList)));
+            }
+            _ => match res {
+                Ok(GameRequest::ExtendedOther { sub_opcode }) => {
+                    assert_eq!(sub_opcode, sub);
+                }
+                _ => panic!("ext sub outside 1..=19 must decode ExtendedOther"),
+            },
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn decode_manor_procure_crop_list_contract() {
+        let choice: u8 = kani::any();
+        match choice % 5 {
             0 => {
-                let res = decode_game_request(&buf[..2]);
-                assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
-                kani::cover!(true, "ext header truncated");
+                let count_raw: i32 = kani::any();
+                kani::assume(count_raw < 0);
+                let buf = count_raw.to_le_bytes();
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_procure_crop_list(&mut r),
+                    Err(RequestDecodeError::InvalidCount(c)) if c == count_raw
+                ));
             }
             1 => {
-                let res = decode_game_request(&buf[..3]);
-                match sub {
-                    2 => {
-                        assert_eq!(res, Ok(GameRequest::ExDismissPartyRoom));
-                        kani::cover!(true, "ext sub=2 empty decoded");
-                    }
-                    8 => {
-                        assert_eq!(res, Ok(GameRequest::ExRequestManorList));
-                        kani::cover!(true, "ext sub=8 empty decoded");
-                    }
-                    18 => {
-                        assert_eq!(res, Ok(GameRequest::ExOlympiadObserverEnd));
-                        kani::cover!(true, "ext sub=18 empty decoded");
-                    }
-                    19 => {
-                        assert_eq!(res, Ok(GameRequest::ExOlympiadMatchList));
-                        kani::cover!(true, "ext sub=19 empty decoded");
-                    }
-                    1 | 3..=7 | 9..=17 => {
-                        assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
-                        kani::cover!(true, "ext sub payload truncated");
-                    }
-                    _ => match res {
-                        Ok(GameRequest::ExtendedOther { sub_opcode }) => {
-                            assert_eq!(sub_opcode, sub);
-                        }
-                        _ => panic!("ext sub outside 1..=19 must decode ExtendedOther"),
-                    },
-                }
+                let count_raw: i32 = kani::any();
+                kani::assume(count_raw > MAX_MANOR_ROWS as i32);
+                let buf = count_raw.to_le_bytes();
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_procure_crop_list(&mut r),
+                    Err(RequestDecodeError::InvalidCount(c)) if c == count_raw
+                ));
+            }
+            2 => {
+                let buf = 0i32.to_le_bytes();
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_procure_crop_list(&mut r),
+                    Ok(entries) if entries.is_empty()
+                ));
+            }
+            3 => {
+                let mut buf = [0u8; 20];
+                buf[0..4].copy_from_slice(&1i32.to_le_bytes());
+                let tail: [u8; 16] = kani::any();
+                buf[4..20].copy_from_slice(&tail);
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                let entries = decode_manor_procure_crop_list(&mut r).expect("1 valid row");
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].object_id, i32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]));
+                assert_eq!(entries[0].item_id, i32::from_le_bytes([tail[4], tail[5], tail[6], tail[7]]));
+                assert_eq!(entries[0].manor_id, i32::from_le_bytes([tail[8], tail[9], tail[10], tail[11]]));
+                assert_eq!(entries[0].count, i32::from_le_bytes([tail[12], tail[13], tail[14], tail[15]]));
+                assert_eq!(r.remaining(), 0);
+                kani::cover!(true, "procure 1 valid row");
             }
             _ => {
-                // Exclude terminated symbolic buffers before calling decode_game_request so CBMC
-                // never executes String::from_utf16_lossy on symbolic UTF-16LE code units.
-                if matches!(sub, 4 | 12 | 13 | 15) {
-                    let has_nul = (buf[3] == 0 && buf[4] == 0)
-                        || (buf[5] == 0 && buf[6] == 0)
-                        || (buf[7] == 0 && buf[8] == 0)
-                        || (buf[9] == 0 && buf[10] == 0);
-                    kani::assume(!has_nul);
+                let mut buf = [0u8; 19];
+                buf[0..4].copy_from_slice(&1i32.to_le_bytes());
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_procure_crop_list(&mut r),
+                    Err(RequestDecodeError::InvalidLength { expected: 20, actual: 19 })
+                ));
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn decode_manor_set_seed_contract() {
+        let choice: u8 = kani::any();
+        let manor_id: i32 = kani::any();
+        match choice % 5 {
+            0 => {
+                let count_raw: i32 = kani::any();
+                kani::assume(count_raw < 0);
+                let mut buf = [0u8; 8];
+                buf[0..4].copy_from_slice(&manor_id.to_le_bytes());
+                buf[4..8].copy_from_slice(&count_raw.to_le_bytes());
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_set_seed(&mut r),
+                    Err(RequestDecodeError::InvalidCount(c)) if c == count_raw
+                ));
+            }
+            1 => {
+                let count_raw: i32 = kani::any();
+                kani::assume(count_raw > MAX_MANOR_ROWS as i32);
+                let mut buf = [0u8; 8];
+                buf[0..4].copy_from_slice(&manor_id.to_le_bytes());
+                buf[4..8].copy_from_slice(&count_raw.to_le_bytes());
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_set_seed(&mut r),
+                    Err(RequestDecodeError::InvalidCount(c)) if c == count_raw
+                ));
+            }
+            2 => {
+                let mut buf = [0u8; 8];
+                buf[0..4].copy_from_slice(&manor_id.to_le_bytes());
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_set_seed(&mut r),
+                    Ok((m, entries)) if m == manor_id && entries.is_empty()
+                ));
+            }
+            3 => {
+                let mut buf = [0u8; 20];
+                buf[0..4].copy_from_slice(&manor_id.to_le_bytes());
+                buf[4..8].copy_from_slice(&1i32.to_le_bytes());
+                let tail: [u8; 12] = kani::any();
+                buf[8..20].copy_from_slice(&tail);
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                let (m, entries) = decode_manor_set_seed(&mut r).expect("1 valid seed row");
+                assert_eq!(m, manor_id);
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].seed_id, i32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]));
+                assert_eq!(entries[0].sales, i32::from_le_bytes([tail[4], tail[5], tail[6], tail[7]]));
+                assert_eq!(entries[0].price, i32::from_le_bytes([tail[8], tail[9], tail[10], tail[11]]));
+                assert_eq!(r.remaining(), 0);
+                kani::cover!(true, "set_seed 1 valid row");
+            }
+            _ => {
+                let mut buf = [0u8; 19];
+                buf[0..4].copy_from_slice(&manor_id.to_le_bytes());
+                buf[4..8].copy_from_slice(&1i32.to_le_bytes());
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_set_seed(&mut r),
+                    Err(RequestDecodeError::InvalidLength { expected: 20, actual: 19 })
+                ));
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn decode_manor_set_crop_contract() {
+        let choice: u8 = kani::any();
+        let manor_id: i32 = kani::any();
+        match choice % 5 {
+            0 => {
+                let count_raw: i32 = kani::any();
+                kani::assume(count_raw < 0);
+                let mut buf = [0u8; 8];
+                buf[0..4].copy_from_slice(&manor_id.to_le_bytes());
+                buf[4..8].copy_from_slice(&count_raw.to_le_bytes());
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_set_crop(&mut r),
+                    Err(RequestDecodeError::InvalidCount(c)) if c == count_raw
+                ));
+            }
+            1 => {
+                let count_raw: i32 = kani::any();
+                kani::assume(count_raw > MAX_MANOR_ROWS as i32);
+                let mut buf = [0u8; 8];
+                buf[0..4].copy_from_slice(&manor_id.to_le_bytes());
+                buf[4..8].copy_from_slice(&count_raw.to_le_bytes());
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_set_crop(&mut r),
+                    Err(RequestDecodeError::InvalidCount(c)) if c == count_raw
+                ));
+            }
+            2 => {
+                let mut buf = [0u8; 8];
+                buf[0..4].copy_from_slice(&manor_id.to_le_bytes());
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_set_crop(&mut r),
+                    Ok((m, entries)) if m == manor_id && entries.is_empty()
+                ));
+            }
+            3 => {
+                let mut buf = [0u8; 21];
+                buf[0..4].copy_from_slice(&manor_id.to_le_bytes());
+                buf[4..8].copy_from_slice(&1i32.to_le_bytes());
+                let tail: [u8; 13] = kani::any();
+                buf[8..21].copy_from_slice(&tail);
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                let (m, entries) = decode_manor_set_crop(&mut r).expect("1 valid crop row");
+                assert_eq!(m, manor_id);
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].crop_id, i32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]));
+                assert_eq!(entries[0].sales, i32::from_le_bytes([tail[4], tail[5], tail[6], tail[7]]));
+                assert_eq!(entries[0].price, i32::from_le_bytes([tail[8], tail[9], tail[10], tail[11]]));
+                assert_eq!(entries[0].crop_type, tail[12]);
+                assert_eq!(r.remaining(), 0);
+                kani::cover!(true, "set_crop 1 valid row");
+            }
+            _ => {
+                let mut buf = [0u8; 20];
+                buf[0..4].copy_from_slice(&manor_id.to_le_bytes());
+                buf[4..8].copy_from_slice(&1i32.to_le_bytes());
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_manor_set_crop(&mut r),
+                    Err(RequestDecodeError::InvalidLength { expected: 21, actual: 20 })
+                ));
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn decode_set_pledge_emblem_contract() {
+        let choice: u8 = kani::any();
+        match choice % 6 {
+            0 => {
+                let size_raw: i32 = kani::any();
+                kani::assume(size_raw <= 0);
+                let buf = size_raw.to_le_bytes();
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_set_pledge_emblem(&mut r, MAX_SET_PLEDGE_EMBLEM_BYTES),
+                    Ok(SetPledgeEmblemOutcome::Empty)
+                ));
+            }
+            1 => {
+                let size_raw: i32 = kani::any();
+                kani::assume(size_raw > MAX_SET_PLEDGE_EMBLEM_BYTES as i32);
+                let buf = size_raw.to_le_bytes();
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_set_pledge_emblem(&mut r, MAX_SET_PLEDGE_EMBLEM_BYTES),
+                    Ok(SetPledgeEmblemOutcome::TooLarge { size }) if size == size_raw as usize
+                ));
+            }
+            2 => {
+                let buf = (MAX_SET_PLEDGE_EMBLEM_BYTES as i32).to_le_bytes();
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_set_pledge_emblem(&mut r, MAX_SET_PLEDGE_EMBLEM_BYTES),
+                    Err(RequestDecodeError::Wire(WireError::UnexpectedEof {
+                        offset: 4,
+                        needed,
+                    })) if needed == MAX_SET_PLEDGE_EMBLEM_BYTES
+                ));
+            }
+            3 => {
+                let mut buf = [0u8; 8];
+                buf[0..4].copy_from_slice(&4i32.to_le_bytes());
+                let payload: [u8; 4] = kani::any();
+                buf[4..8].copy_from_slice(&payload);
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                match decode_set_pledge_emblem(&mut r, MAX_SET_PLEDGE_EMBLEM_BYTES) {
+                    Ok(SetPledgeEmblemOutcome::Valid(bytes)) => {
+                        assert_eq!(bytes.as_slice(), &payload);
+                    }
+                    _ => panic!("4-byte emblem must decode Valid"),
                 }
-                let res = decode_game_request(&buf[..11]);
-                let exp_a = i32::from_le_bytes([buf[3], buf[4], buf[5], buf[6]]);
-                let exp_b = i32::from_le_bytes([buf[7], buf[8], buf[9], buf[10]]);
-                match sub {
-                    1 => assert_eq!(res, Ok(GameRequest::ExOustFromPartyRoom { member_id: exp_a })),
-                    2 => assert_eq!(res, Ok(GameRequest::ExDismissPartyRoom)),
-                    3 => assert_eq!(res, Ok(GameRequest::ExWithdrawPartyRoom { room_id: exp_a })),
-                    4 | 12 | 13 | 15 => {
-                        assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
-                        kani::cover!(true, "ext string sub unterminated");
-                    }
-                    5 => {
-                        match res {
-                            Ok(GameRequest::ExtendedAutoSoulShot { item_id, enabled }) => {
-                                assert_eq!(item_id, exp_a);
-                                assert_eq!(enabled, exp_b);
-                            }
-                            _ => panic!("ext sub=5 must decode ExtendedAutoSoulShot"),
-                        }
-                        kani::cover!(true, "ext sub=5 decoded");
-                    }
-                    6 => {
-                        match res {
-                            Ok(GameRequest::RequestExEnchantSkillInfo { skill_id, skill_level }) => {
-                                assert_eq!(skill_id, exp_a);
-                                assert_eq!(skill_level, exp_b);
-                            }
-                            _ => panic!("ext sub=6 must decode RequestExEnchantSkillInfo"),
-                        }
-                    }
-                    7 => {
-                        match res {
-                            Ok(GameRequest::RequestExEnchantSkill { skill_id, skill_level }) => {
-                                assert_eq!(skill_id, exp_a);
-                                assert_eq!(skill_level, exp_b);
-                            }
-                            _ => panic!("ext sub=7 must decode RequestExEnchantSkill"),
-                        }
-                    }
-                    8 => assert_eq!(res, Ok(GameRequest::ExRequestManorList)),
-                    9 => {
-                        if exp_a < 0 || (exp_a as usize) > MAX_MANOR_ROWS {
-                            assert!(matches!(res, Err(RequestDecodeError::InvalidCount(_))));
-                        } else if exp_a == 0 {
-                            assert_eq!(res, Ok(GameRequest::ExProcureCropList { entries: Vec::new() }));
-                        } else {
-                            assert!(matches!(res, Err(RequestDecodeError::InvalidLength { .. })));
-                        }
-                    }
-                    10 => {
-                        if exp_b < 0 || (exp_b as usize) > MAX_MANOR_ROWS {
-                            assert!(matches!(res, Err(RequestDecodeError::InvalidCount(_))));
-                        } else if exp_b == 0 {
-                            assert_eq!(res, Ok(GameRequest::ExSetSeed { manor_id: exp_a, entries: Vec::new() }));
-                        } else {
-                            assert!(matches!(res, Err(RequestDecodeError::InvalidLength { .. })));
-                        }
-                    }
-                    11 => {
-                        if exp_b < 0 || (exp_b as usize) > MAX_MANOR_ROWS {
-                            assert!(matches!(res, Err(RequestDecodeError::InvalidCount(_))));
-                        } else if exp_b == 0 {
-                            assert_eq!(res, Ok(GameRequest::ExSetCrop { manor_id: exp_a, entries: Vec::new() }));
-                        } else {
-                            assert!(matches!(res, Err(RequestDecodeError::InvalidLength { .. })));
-                        }
-                    }
-                    17 => {
-                        if exp_a <= 0 {
-                            assert_eq!(res, Ok(GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::Empty)));
-                        } else if (exp_a as usize) > MAX_SET_PLEDGE_EMBLEM_BYTES {
-                            assert_eq!(
-                                res,
-                                Ok(GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::TooLarge {
-                                    size: exp_a as usize,
-                                }))
-                            );
-                        } else if exp_a <= 4 {
-                            assert_eq!(
-                                res,
-                                Ok(GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::Valid(
-                                    buf[7..7 + exp_a as usize].to_vec(),
-                                )))
-                            );
-                        } else {
-                            assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
-                        }
-                    }
-                    14 => assert_eq!(res, Ok(GameRequest::ExAcceptJoinMpcc { answer: exp_a })),
-                    16 => assert_eq!(res, Ok(GameRequest::ExRequestPledgeEmblem { crest_id: exp_a })),
-                    18 => assert_eq!(res, Ok(GameRequest::ExOlympiadObserverEnd)),
-                    19 => assert_eq!(res, Ok(GameRequest::ExOlympiadMatchList)),
-                    _ => match res {
-                        Ok(GameRequest::ExtendedOther { sub_opcode }) => {
-                            assert_eq!(sub_opcode, sub);
-                        }
-                        _ => panic!("ext sub outside 1..=19 must decode ExtendedOther"),
-                    },
-                }
+                assert_eq!(r.remaining(), 0);
+                kani::cover!(true, "set_pledge_emblem 4 valid bytes");
+            }
+            4 => {
+                let mut buf = [0u8; 7];
+                buf[0..4].copy_from_slice(&4i32.to_le_bytes());
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_set_pledge_emblem(&mut r, MAX_SET_PLEDGE_EMBLEM_BYTES),
+                    Err(RequestDecodeError::Wire(WireError::UnexpectedEof {
+                        offset: 4,
+                        needed: 4,
+                    }))
+                ));
+            }
+            _ => {
+                let buf = 5i32.to_le_bytes();
+                let mut r = PacketReader::new_from_offset(&buf, 0);
+                assert!(matches!(
+                    decode_set_pledge_emblem(&mut r, 4),
+                    Ok(SetPledgeEmblemOutcome::TooLarge { size: 5 })
+                ));
             }
         }
     }
