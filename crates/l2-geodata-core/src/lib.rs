@@ -250,6 +250,7 @@ fn js_to_i32(v: f64) -> i32 {
     rem as i32
 }
 
+#[cfg(test)]
 #[inline]
 fn js_round_i32(v: f64) -> i32 {
     // Exact ECMAScript Math.round semantics (including 0.5 - 2^-54 -> 0 and -0.5 -> 0).
@@ -1721,107 +1722,139 @@ impl GeodataWorld {
             };
         }
 
-        let dx = target_cx - cx;
-        let dy = target_cy - cy;
-        let steps = dx.abs().max(dy.abs());
-        let x_inc = (dx as f64) / (steps as f64);
-        let y_inc = (dy as f64) / (steps as f64);
+        let dx = to_x - from_x;
+        let dy = to_y - from_y;
+        let total_dist = dx.hypot(dy);
+        if !total_dist.is_finite() {
+            return WalkStraightOutcome::Result {
+                reached: false,
+                stop_cx: cx,
+                stop_cy: cy,
+                stop_cz: cz,
+            };
+        }
 
-        let mut float_cx = cx as f64;
-        let mut float_cy = cy as f64;
-        let mut blocked = false;
-
-        for _ in 0..steps {
-            let next_cx = js_round_i32(float_cx + x_inc);
-            let next_cy = js_round_i32(float_cy + y_inc);
-            let x_exit = if next_cx > cx { EAST } else { WEST };
-            let y_exit = if next_cy > cy { SOUTH } else { NORTH };
-
-            let next = if next_cx != cx && next_cy != cy {
-                let side = match self.step_to_f64(
-                    cz,
-                    c_nswe,
-                    next_cx,
-                    cy,
-                    x_exit,
-                    &mut memo,
-                    slot_buf,
-                ) {
-                    Ok(v) => v,
-                    Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
-                };
+        // Canonical C4 Euclidean 16u/2u stepping (dropping to 2u / 0.125x sub-steps
+        // inside the final 16u) with strict diagonal AND corner checks.
+        let step_one_cell = |from_cx: i32,
+                             from_cy: i32,
+                             cur_z: f64,
+                             cur_nswe: u8,
+                             next_cx: i32,
+                             next_cy: i32,
+                             memo_s: &mut (u64, usize),
+                             slot_s: &mut CellSlot|
+         -> Result<Option<(f64, u8)>, (i32, i32)> {
+            let x_exit = if next_cx > from_cx { EAST } else { WEST };
+            let y_exit = if next_cy > from_cy { SOUTH } else { NORTH };
+            if next_cx != from_cx && next_cy != from_cy {
+                let side = self.step_to_f64(cur_z, cur_nswe, next_cx, from_cy, x_exit, memo_s, slot_s)?;
                 // Strict C4 diagonal rule: require ALL 4 cardinal steps (`via_x AND via_y`)
                 // so movement cannot clip diagonally through blocked wall corners.
                 let via_x = match side {
-                    Some((sz, sn)) => match self.step_to_f64(
-                        sz,
-                        sn,
-                        next_cx,
-                        next_cy,
-                        y_exit,
-                        &mut memo,
-                        slot_buf,
-                    ) {
-                        Ok(v) => v,
-                        Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
-                    },
+                    Some((sz, sn)) => self.step_to_f64(sz, sn, next_cx, next_cy, y_exit, memo_s, slot_s)?,
                     None => None,
                 };
                 if via_x.is_none() {
-                    None
-                } else {
-                    let other = match self.step_to_f64(
-                        cz,
-                        c_nswe,
-                        cx,
-                        next_cy,
-                        y_exit,
-                        &mut memo,
-                        slot_buf,
-                    ) {
-                        Ok(v) => v,
-                        Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
-                    };
-                    let via_y = match other {
-                        Some((oz, on)) => match self.step_to_f64(
-                            oz,
-                            on,
-                            next_cx,
-                            next_cy,
-                            x_exit,
-                            &mut memo,
-                            slot_buf,
-                        ) {
-                            Ok(v) => v,
-                            Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
-                        },
-                        None => None,
-                    };
-                    if via_y.is_some() {
-                        via_x
-                    } else {
-                        None
-                    }
+                    return Ok(None);
                 }
+                let other = self.step_to_f64(cur_z, cur_nswe, from_cx, next_cy, y_exit, memo_s, slot_s)?;
+                let via_y = match other {
+                    Some((oz, on)) => self.step_to_f64(oz, on, next_cx, next_cy, x_exit, memo_s, slot_s)?,
+                    None => None,
+                };
+                Ok(if via_y.is_some() { via_x } else { None })
             } else {
-                let exit = if next_cx != cx { x_exit } else { y_exit };
-                match self.step_to_f64(cz, c_nswe, next_cx, next_cy, exit, &mut memo, slot_buf)
-                {
-                    Ok(v) => v,
-                    Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
-                }
-            };
+                let exit = if next_cx != from_cx { x_exit } else { y_exit };
+                self.step_to_f64(cur_z, cur_nswe, next_cx, next_cy, exit, memo_s, slot_s)
+            }
+        };
 
-            let Some((nz, nn)) = next else {
+        let unit_x = if total_dist > 0.0 {
+            (dx / total_dist) * FLOATING_STEP_SIZE
+        } else {
+            0.0
+        };
+        let unit_y = if total_dist > 0.0 {
+            (dy / total_dist) * FLOATING_STEP_SIZE
+        } else {
+            0.0
+        };
+        let mut step_x = unit_x;
+        let mut step_y = unit_y;
+        let mut step_len = FLOATING_STEP_SIZE;
+        let mut fine = false;
+        let mut traveled = 0.0_f64;
+        let mut px = from_x;
+        let mut py = from_y;
+        let mut blocked = false;
+        let mut guard = 0u32;
+
+        loop {
+            if traveled >= total_dist && cx == target_cx && cy == target_cy {
+                break;
+            }
+            guard = guard.saturating_add(1);
+            if guard > 65_536 {
                 blocked = true;
                 break;
+            }
+            let remaining = (total_dist - traveled).max(0.0);
+            let mut final_short_step = false;
+            if !fine && remaining < FLOATING_STEP_SIZE {
+                step_x = unit_x * FLOATING_SUB_STEP_FACTOR;
+                step_y = unit_y * FLOATING_SUB_STEP_FACTOR;
+                step_len = FLOATING_STEP_SIZE * FLOATING_SUB_STEP_FACTOR;
+                if step_len < 0.5 || remaining <= step_len {
+                    final_short_step = true;
+                }
+                fine = true;
+            }
+            let (nx, ny, step_advance) = if final_short_step || remaining <= step_len {
+                final_short_step = true;
+                (to_x, to_y, remaining)
+            } else {
+                (px + step_x, py + step_y, step_len)
             };
-            cz = nz;
-            c_nswe = nn;
-            cx = next_cx;
-            cy = next_cy;
-            float_cx += x_inc;
-            float_cy += y_inc;
+            let ncx = js_to_i32(nx) >> 4;
+            let ncy = js_to_i32(ny) >> 4;
+
+            while cx != ncx || cy != ncy {
+                guard = guard.saturating_add(1);
+                if guard > 65_536 {
+                    blocked = true;
+                    break;
+                }
+                let dcx = i64::from(ncx) - i64::from(cx);
+                let dcy = i64::from(ncy) - i64::from(cy);
+                if dcx.abs() > 2 || dcy.abs() > 2 {
+                    blocked = true;
+                    break;
+                }
+                let next_cx = cx + dcx.signum() as i32;
+                let next_cy = cy + dcy.signum() as i32;
+                let next = match step_one_cell(cx, cy, cz, c_nswe, next_cx, next_cy, &mut memo, slot_buf) {
+                    Ok(v) => v,
+                    Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
+                };
+                let Some((nz, nn)) = next else {
+                    blocked = true;
+                    break;
+                };
+                cz = nz;
+                c_nswe = nn;
+                cx = next_cx;
+                cy = next_cy;
+            }
+            if blocked {
+                break;
+            }
+            px = nx;
+            py = ny;
+            traveled += step_advance;
+            if final_short_step {
+                break;
+            }
         }
 
         let reached = !blocked && (!has_layer_data || (cz - target_cell.0).abs() <= (MAX_LAYER_STEP as f64));
@@ -1881,7 +1914,7 @@ impl GeodataWorld {
                 reached: false,
                 stop_cx: js_to_i32(from_x) >> 4,
                 stop_cy: js_to_i32(from_y) >> 4,
-                stop_cz: from_z,
+                stop_cz: clamp_surface(from_z),
             };
         }
 
@@ -1902,7 +1935,7 @@ impl GeodataWorld {
 
         let mut cx = js_to_i32(from_x) >> 4;
         let mut cy = js_to_i32(from_y) >> 4;
-        let (mut cz, mut c_nswe) = match self.get_cell_data_f64(
+        let (start_seabed_z, mut c_nswe) = match self.get_cell_data_f64(
             (cx << 4) + 8,
             (cy << 4) + 8,
             start_z,
@@ -1912,18 +1945,28 @@ impl GeodataWorld {
             Ok(v) => v,
             Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
         };
+        let mut cz = start_seabed_z;
+        let mid_water = start_z > start_seabed_z;
         if c_nswe == 0 {
+            let stop_cz = if mid_water {
+                clamp_surface(start_z.max(cz))
+            } else {
+                cz
+            };
             return WalkStraightOutcome::Result {
                 reached: false,
                 stop_cx: cx,
                 stop_cy: cy,
-                stop_cz: cz,
+                stop_cz,
             };
         }
         // Check a single cardinal transition: always require the exit bit, cap climb
-        // at `FLOATING_MAX_CLIMB` (32u) when floating/swimming below a surface, and
-        // reject upward climb when `surface_height` is absent.
+        // at `FLOATING_MAX_CLIMB` (32u) when floating/swimming below a surface (and
+        // reject upward climb when `surface_height` is absent), measuring against the
+        // swimmer's elevation baseline `from_z_s.max(swimmer_z)` so mid-water swimmers
+        // clear underwater shelves below them while seabed starts still enforce +32u/+33u.
         let step_floating = |from_z_s: f64,
+                             swimmer_z: f64,
                              from_nswe_s: u8,
                              ncx: i32,
                              ncy: i32,
@@ -1945,7 +1988,8 @@ impl GeodataWorld {
             } else {
                 0.0
             };
-            if clamped_nz <= from_z_s + max_climb {
+            let effective_from_z = from_z_s.max(swimmer_z);
+            if clamped_nz <= effective_from_z + max_climb {
                 Ok(Some((clamped_nz, nn)))
             } else {
                 Ok(None)
@@ -1968,11 +2012,16 @@ impl GeodataWorld {
         while traveled < total_dist {
             guard = guard.saturating_add(1);
             if guard > 65_536 {
+                let stop_cz = if mid_water {
+                    clamp_surface(pz.max(cz))
+                } else {
+                    cz
+                };
                 return WalkStraightOutcome::Result {
                     reached: false,
                     stop_cx: cx,
                     stop_cy: cy,
-                    stop_cz: cz,
+                    stop_cz,
                 };
             }
             let remaining = total_dist - traveled;
@@ -2006,27 +2055,30 @@ impl GeodataWorld {
             let ncy = js_to_i32(ny) >> 4;
 
             if ncx != cx || ncy != cy {
+                // Clamp the baseline at `start_z` so an ascending ray starting on or
+                // just above the seabed cannot launder extra climb budget before stepping.
+                let swimmer_z = pz.min(start_z);
                 let x_exit = if ncx > cx { EAST } else { WEST };
                 let y_exit = if ncy > cy { SOUTH } else { NORTH };
                 let next_cell = if ncx != cx && ncy != cy {
                     // Strict C4 diagonal rule: require ALL 4 cardinal steps (`via_x AND via_y`).
-                    let via_x_mid = match step_floating(cz, c_nswe, ncx, cy, x_exit, &mut memo, &mut slot_buf) {
+                    let via_x_mid = match step_floating(cz, swimmer_z, c_nswe, ncx, cy, x_exit, &mut memo, &mut slot_buf) {
                         Ok(v) => v,
                         Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
                     };
                     let via_x = match via_x_mid {
-                        Some((sz, sn)) => match step_floating(sz, sn, ncx, ncy, y_exit, &mut memo, &mut slot_buf) {
+                        Some((sz, sn)) => match step_floating(sz, swimmer_z, sn, ncx, ncy, y_exit, &mut memo, &mut slot_buf) {
                             Ok(v) => v,
                             Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
                         },
                         None => None,
                     };
-                    let via_y_mid = match step_floating(cz, c_nswe, cx, ncy, y_exit, &mut memo, &mut slot_buf) {
+                    let via_y_mid = match step_floating(cz, swimmer_z, c_nswe, cx, ncy, y_exit, &mut memo, &mut slot_buf) {
                         Ok(v) => v,
                         Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
                     };
                     let via_y = match via_y_mid {
-                        Some((oz, on)) => match step_floating(oz, on, ncx, ncy, x_exit, &mut memo, &mut slot_buf) {
+                        Some((oz, on)) => match step_floating(oz, swimmer_z, on, ncx, ncy, x_exit, &mut memo, &mut slot_buf) {
                             Ok(v) => v,
                             Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
                         },
@@ -2039,17 +2091,22 @@ impl GeodataWorld {
                     }
                 } else {
                     let exit = if ncx != cx { x_exit } else { y_exit };
-                    match step_floating(cz, c_nswe, ncx, ncy, exit, &mut memo, &mut slot_buf) {
+                    match step_floating(cz, swimmer_z, c_nswe, ncx, ncy, exit, &mut memo, &mut slot_buf) {
                         Ok(v) => v,
                         Err((rx, ry)) => return WalkStraightOutcome::NeedRegion(rx, ry),
                     }
                 };
                 let Some((next_z, next_nswe)) = next_cell else {
+                    let stop_cz = if mid_water {
+                        clamp_surface(pz.max(cz))
+                    } else {
+                        cz
+                    };
                     return WalkStraightOutcome::Result {
                         reached: false,
                         stop_cx: cx,
                         stop_cy: cy,
-                        stop_cz: cz,
+                        stop_cz,
                     };
                 };
                 cz = next_z;
@@ -3979,6 +4036,51 @@ mod tests {
     }
 
     #[test]
+    fn walk_straight_uses_euclidean_16u_2u_stepping() {
+        let barriers = DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+        let mut index = vec![0i32; 65_536];
+        let z_open = (((-100i16 / 8) << 4) as u16 & 0xFFF0) | 0x0F;
+        let z_closed = (((-100i16 / 8) << 4) as u16) & 0xFFF0;
+        let mut bytes = vec![1u8];
+        for cx in 0..8 {
+            for cy in 0..8 {
+                let raw = if cx == 0 && cy == 1 { z_closed } else { z_open };
+                bytes.extend_from_slice(&raw.to_le_bytes());
+            }
+        }
+        let flat_off = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-100i16).to_le_bytes());
+        for (i, slot) in index.iter_mut().enumerate() {
+            *slot = if i == 0 { 0 } else { flat_off };
+        }
+        let mut world = GeodataWorld::new();
+        world.register_region(20, 18, index, bytes).unwrap();
+
+        // With (0, 1) closed and (1, 0) open, a sub-16u Euclidean ray grazing from
+        // (15.0, 14.0) to (24.0, 20.0) steps via 2u sub-steps through (1, 0) -> (1, 1)
+        // (unlike cell-center DDA which would jump diagonally (0, 0) -> (1, 1) and fail).
+        assert!(matches!(
+            world.walk_straight(15.0, 14.0, -100.0, 24.0, 20.0, -100.0, barriers),
+            WalkStraightOutcome::Result { reached: true, stop_cx: 1, stop_cy: 1, .. }
+        ));
+        // Negative control: center-to-center diagonal (8, 8) -> (24, 24) still hits closed (0, 1).
+        assert!(matches!(
+            world.walk_straight(8.0, 8.0, -100.0, 24.0, 24.0, -100.0, barriers),
+            WalkStraightOutcome::Result { reached: false, stop_cx: 0, stop_cy: 0, .. }
+        ));
+        // Positive control across multiple 16u steps (120u = 7.5 steps -> 16u + 2u tail).
+        assert!(matches!(
+            world.walk_straight(8.0, 72.0, -100.0, 128.0, 72.0, -100.0, barriers),
+            WalkStraightOutcome::Result { reached: true, stop_cx: 8, stop_cy: 4, .. }
+        ));
+    }
+
+    #[test]
     fn walk_straight_floating_diagonal_and_surface_clamp() {
         let mut world = GeodataWorld::new();
         let barriers = DynamicBarriers {
@@ -4099,6 +4201,41 @@ mod tests {
         c33.register_region(rx, ry, c33_idx, c33_bytes).unwrap();
         assert!(matches!(
             c33.walk_straight_floating(120.0, 8.0, -200.0, 136.0, 8.0, -167.0, Some(-100.0), barriers),
+            WalkStraightOutcome::Result { reached: false, .. }
+        ));
+        // Mid-water swim (z=-120 over seabed -200) clears a +40u shelf (-160) cleanly.
+        let mut shelf = GeodataWorld::new();
+        let mut sh_idx = vec![0i32; 65_536];
+        let mut sh_bytes = vec![0u8];
+        sh_bytes.extend_from_slice(&(-200i16).to_le_bytes());
+        let off_160 = sh_bytes.len() as i32;
+        sh_bytes.push(0u8);
+        sh_bytes.extend_from_slice(&(-160i16).to_le_bytes());
+        sh_idx[256] = off_160;
+        shelf.register_region(rx, ry, sh_idx, sh_bytes).unwrap();
+        assert!(matches!(
+            shelf.walk_straight_floating(120.0, 8.0, -120.0, 136.0, 8.0, -120.0, Some(-100.0), barriers),
+            WalkStraightOutcome::Result { reached: true, .. }
+        ));
+        // Mid-water swim (z=-120 over seabed -200) blocked by closed wall keeps stop_cz at -120
+        // instead of plunging to seabed -200.
+        assert!(matches!(
+            dir_world.walk_straight_floating(8.0, 72.0, -120.0, 24.0, 72.0, -120.0, Some(-100.0), barriers),
+            WalkStraightOutcome::Result { reached: false, stop_cz, .. }
+                if (stop_cz - (-120.0)).abs() < 1e-6
+        ));
+        // 1u above seabed climbing +33u (-199 -> -166) still fails (cannot launder ray Z).
+        let mut c33_hi = GeodataWorld::new();
+        let mut c33_hi_idx = vec![0i32; 65_536];
+        let mut c33_hi_bytes = vec![0u8];
+        c33_hi_bytes.extend_from_slice(&(-200i16).to_le_bytes());
+        let off_166 = c33_hi_bytes.len() as i32;
+        c33_hi_bytes.push(0u8);
+        c33_hi_bytes.extend_from_slice(&(-166i16).to_le_bytes());
+        c33_hi_idx[256] = off_166;
+        c33_hi.register_region(rx, ry, c33_hi_idx, c33_hi_bytes).unwrap();
+        assert!(matches!(
+            c33_hi.walk_straight_floating(120.0, 8.0, -199.0, 136.0, 8.0, -166.0, Some(-100.0), barriers),
             WalkStraightOutcome::Result { reached: false, .. }
         ));
     }

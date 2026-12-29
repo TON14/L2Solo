@@ -1120,7 +1120,6 @@ impl NativeGeodata {
     }
 
     /// Floating / swimming straight-line walk check (`MoveStraightFloating`).
-    #[allow(dead_code)]
     pub(super) fn walk_straight_floating_end(
         &mut self,
         from: (i32, i32, i32),
