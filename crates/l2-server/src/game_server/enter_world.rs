@@ -386,6 +386,7 @@ impl GameRuntime {
             session.soulshot_state = 0;
             session.spiritshot_loaded = false;
             session.blessed_spiritshot_loaded = false;
+            session.last_regen_broadcast_ms = Some(now_ms);
             session.walking = false;
             for (self_id, level, passive) in skills {
                 session.known_skills.insert(self_id, (level, passive));
