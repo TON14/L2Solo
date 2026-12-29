@@ -46441,7 +46441,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 28,
-      "hostile": true,
+      "hostile": false,
       "raidBoss": true
     },
     "base": {
@@ -46505,7 +46505,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 38,
-      "hostile": true,
+      "hostile": false,
       "raidBoss": true
     },
     "base": {
@@ -46569,7 +46569,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 48,
-      "hostile": true,
+      "hostile": false,
       "raidBoss": true
     },
     "base": {
@@ -46633,7 +46633,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 58,
-      "hostile": true,
+      "hostile": false,
       "raidBoss": true
     },
     "base": {
@@ -46697,7 +46697,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 68,
-      "hostile": true,
+      "hostile": false,
       "raidBoss": true
     },
     "base": {
@@ -46761,7 +46761,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 78,
-      "hostile": true,
+      "hostile": false,
       "raidBoss": true
     },
     "base": {
@@ -46825,7 +46825,7 @@
       "name": "Halisha Alectia",
       "title": "Raid Boss",
       "level": 81,
-      "hostile": true,
+      "hostile": false,
       "raidBoss": true
     },
     "base": {
@@ -46889,7 +46889,7 @@
       "name": "Halisha Tishas",
       "title": "Raid Boss",
       "level": 81,
-      "hostile": true,
+      "hostile": false,
       "raidBoss": true
     },
     "base": {
@@ -46953,7 +46953,7 @@
       "name": "Halisha Mekara",
       "title": "Raid Boss",
       "level": 81,
-      "hostile": true,
+      "hostile": false,
       "raidBoss": true
     },
     "base": {
@@ -47017,7 +47017,7 @@
       "name": "Halisha Morigul",
       "title": "Raid Boss",
       "level": 81,
-      "hostile": true,
+      "hostile": false,
       "raidBoss": true
     },
     "base": {
@@ -63210,7 +63210,7 @@
   {
     "selfId": 13187,
     "template": {
-      "kind": "Citizen",
+      "kind": "Monster",
       "name": "El Lord Chamber Ghost",
       "title": "",
       "level": 70,
@@ -63273,7 +63273,7 @@
   {
     "selfId": 13188,
     "template": {
-      "kind": "Citizen",
+      "kind": "Monster",
       "name": "El Chamber Ghost",
       "title": "",
       "level": 70,
@@ -63336,7 +63336,7 @@
   {
     "selfId": 13189,
     "template": {
-      "kind": "Citizen",
+      "kind": "Monster",
       "name": "Conquerors Keeper",
       "title": "",
       "level": 70,
@@ -63399,7 +63399,7 @@
   {
     "selfId": 13190,
     "template": {
-      "kind": "Citizen",
+      "kind": "Monster",
       "name": "Lords Keeper",
       "title": "",
       "level": 70,
@@ -63462,7 +63462,7 @@
   {
     "selfId": 13191,
     "template": {
-      "kind": "Citizen",
+      "kind": "Monster",
       "name": "Savants Keeper",
       "title": "",
       "level": 70,
@@ -63525,7 +63525,7 @@
   {
     "selfId": 13192,
     "template": {
-      "kind": "Citizen",
+      "kind": "Monster",
       "name": "Magistrates Keeper",
       "title": "",
       "level": 70,

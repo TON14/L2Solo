@@ -4795,6 +4795,291 @@
     "level": 3
   },
   {
+    "npcId": 12672,
+    "skillId": 4078,
+    "level": 3
+  },
+  {
+    "npcId": 12675,
+    "skillId": 4087,
+    "level": 3
+  },
+  {
+    "npcId": 12676,
+    "skillId": 4151,
+    "level": 2
+  },
+  {
+    "npcId": 12676,
+    "skillId": 4160,
+    "level": 2
+  },
+  {
+    "npcId": 12677,
+    "skillId": 4244,
+    "level": 3
+  },
+  {
+    "npcId": 12678,
+    "skillId": 4032,
+    "level": 3
+  },
+  {
+    "npcId": 12680,
+    "skillId": 4032,
+    "level": 4
+  },
+  {
+    "npcId": 12681,
+    "skillId": 4073,
+    "level": 4
+  },
+  {
+    "npcId": 12682,
+    "skillId": 4078,
+    "level": 4
+  },
+  {
+    "npcId": 12685,
+    "skillId": 4087,
+    "level": 4
+  },
+  {
+    "npcId": 12686,
+    "skillId": 4151,
+    "level": 4
+  },
+  {
+    "npcId": 12686,
+    "skillId": 4160,
+    "level": 4
+  },
+  {
+    "npcId": 12687,
+    "skillId": 4244,
+    "level": 4
+  },
+  {
+    "npcId": 12688,
+    "skillId": 4032,
+    "level": 4
+  },
+  {
+    "npcId": 12690,
+    "skillId": 4032,
+    "level": 5
+  },
+  {
+    "npcId": 12691,
+    "skillId": 4073,
+    "level": 5
+  },
+  {
+    "npcId": 12692,
+    "skillId": 4078,
+    "level": 5
+  },
+  {
+    "npcId": 12695,
+    "skillId": 4087,
+    "level": 5
+  },
+  {
+    "npcId": 12696,
+    "skillId": 4151,
+    "level": 5
+  },
+  {
+    "npcId": 12696,
+    "skillId": 4160,
+    "level": 5
+  },
+  {
+    "npcId": 12697,
+    "skillId": 4244,
+    "level": 5
+  },
+  {
+    "npcId": 12698,
+    "skillId": 4032,
+    "level": 5
+  },
+  {
+    "npcId": 12700,
+    "skillId": 4032,
+    "level": 6
+  },
+  {
+    "npcId": 12701,
+    "skillId": 4073,
+    "level": 6
+  },
+  {
+    "npcId": 12702,
+    "skillId": 4078,
+    "level": 6
+  },
+  {
+    "npcId": 12705,
+    "skillId": 4087,
+    "level": 6
+  },
+  {
+    "npcId": 12706,
+    "skillId": 4151,
+    "level": 6
+  },
+  {
+    "npcId": 12706,
+    "skillId": 4160,
+    "level": 6
+  },
+  {
+    "npcId": 12707,
+    "skillId": 4244,
+    "level": 7
+  },
+  {
+    "npcId": 12708,
+    "skillId": 4032,
+    "level": 6
+  },
+  {
+    "npcId": 12710,
+    "skillId": 4032,
+    "level": 7
+  },
+  {
+    "npcId": 12711,
+    "skillId": 4073,
+    "level": 7
+  },
+  {
+    "npcId": 12712,
+    "skillId": 4078,
+    "level": 8
+  },
+  {
+    "npcId": 12715,
+    "skillId": 4087,
+    "level": 9
+  },
+  {
+    "npcId": 12716,
+    "skillId": 4151,
+    "level": 9
+  },
+  {
+    "npcId": 12716,
+    "skillId": 4160,
+    "level": 9
+  },
+  {
+    "npcId": 12717,
+    "skillId": 4244,
+    "level": 9
+  },
+  {
+    "npcId": 12718,
+    "skillId": 4032,
+    "level": 8
+  },
+  {
+    "npcId": 12720,
+    "skillId": 4032,
+    "level": 8
+  },
+  {
+    "npcId": 12721,
+    "skillId": 4073,
+    "level": 9
+  },
+  {
+    "npcId": 12725,
+    "skillId": 4027,
+    "level": 1
+  },
+  {
+    "npcId": 12726,
+    "skillId": 4026,
+    "level": 1
+  },
+  {
+    "npcId": 12730,
+    "skillId": 4027,
+    "level": 1
+  },
+  {
+    "npcId": 12731,
+    "skillId": 4026,
+    "level": 1
+  },
+  {
+    "npcId": 12735,
+    "skillId": 4027,
+    "level": 1
+  },
+  {
+    "npcId": 12736,
+    "skillId": 4026,
+    "level": 1
+  },
+  {
+    "npcId": 12740,
+    "skillId": 4027,
+    "level": 1
+  },
+  {
+    "npcId": 12741,
+    "skillId": 4026,
+    "level": 1
+  },
+  {
+    "npcId": 12745,
+    "skillId": 4027,
+    "level": 1
+  },
+  {
+    "npcId": 12746,
+    "skillId": 4026,
+    "level": 1
+  },
+  {
+    "npcId": 12750,
+    "skillId": 4027,
+    "level": 1
+  },
+  {
+    "npcId": 12751,
+    "skillId": 4026,
+    "level": 1
+  },
+  {
+    "npcId": 12755,
+    "skillId": 4027,
+    "level": 1
+  },
+  {
+    "npcId": 12756,
+    "skillId": 4026,
+    "level": 1
+  },
+  {
+    "npcId": 12760,
+    "skillId": 4027,
+    "level": 1
+  },
+  {
+    "npcId": 12761,
+    "skillId": 4026,
+    "level": 1
+  },
+  {
+    "npcId": 12763,
+    "skillId": 4026,
+    "level": 1
+  },
+  {
     "npcId": 12783,
     "skillId": 122,
     "level": 10
@@ -6475,6 +6760,11 @@
     "level": 4
   },
   {
+    "npcId": 13226,
+    "skillId": 4572,
+    "level": 3
+  },
+  {
     "npcId": 13227,
     "skillId": 4071,
     "level": 4
@@ -6508,6 +6798,11 @@
     "npcId": 13227,
     "skillId": 4614,
     "level": 5
+  },
+  {
+    "npcId": 13228,
+    "skillId": 4572,
+    "level": 4
   },
   {
     "npcId": 13229,
@@ -6545,6 +6840,11 @@
     "level": 6
   },
   {
+    "npcId": 13230,
+    "skillId": 4572,
+    "level": 5
+  },
+  {
     "npcId": 13231,
     "skillId": 4071,
     "level": 4
@@ -6578,6 +6878,11 @@
     "npcId": 13231,
     "skillId": 4614,
     "level": 7
+  },
+  {
+    "npcId": 13232,
+    "skillId": 4572,
+    "level": 6
   },
   {
     "npcId": 13233,
@@ -6615,6 +6920,11 @@
     "level": 9
   },
   {
+    "npcId": 13234,
+    "skillId": 4572,
+    "level": 8
+  },
+  {
     "npcId": 13235,
     "skillId": 4071,
     "level": 4
@@ -6648,6 +6958,11 @@
     "npcId": 13235,
     "skillId": 4614,
     "level": 4
+  },
+  {
+    "npcId": 13236,
+    "skillId": 4572,
+    "level": 3
   },
   {
     "npcId": 13237,
@@ -6685,6 +7000,11 @@
     "level": 5
   },
   {
+    "npcId": 13238,
+    "skillId": 4572,
+    "level": 4
+  },
+  {
     "npcId": 13239,
     "skillId": 4071,
     "level": 4
@@ -6718,6 +7038,11 @@
     "npcId": 13239,
     "skillId": 4614,
     "level": 6
+  },
+  {
+    "npcId": 13240,
+    "skillId": 4572,
+    "level": 5
   },
   {
     "npcId": 13241,
@@ -6755,6 +7080,11 @@
     "level": 7
   },
   {
+    "npcId": 13242,
+    "skillId": 4572,
+    "level": 6
+  },
+  {
     "npcId": 13243,
     "skillId": 4071,
     "level": 4
@@ -6788,5 +7118,10 @@
     "npcId": 13243,
     "skillId": 4614,
     "level": 9
+  },
+  {
+    "npcId": 13244,
+    "skillId": 4572,
+    "level": 8
   }
 ]

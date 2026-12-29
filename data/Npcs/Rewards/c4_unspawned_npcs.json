@@ -9191,5 +9191,4043 @@
         "overall": 70
       }
     ]
+  },
+  {
+    "selfId": 837,
+    "template": {
+      "name": "Tainted Ogre"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 676,
+            "max": 1373,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      },
+      {
+        "items": [
+          {
+            "selfId": 62,
+            "name": "Mithril Boots",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1928
+          },
+          {
+            "selfId": 1958,
+            "name": "Mithril Boots Design",
+            "min": 1,
+            "max": 1,
+            "chance": 10.9183
+          },
+          {
+            "selfId": 2429,
+            "name": "Chain Boots",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1928
+          },
+          {
+            "selfId": 2937,
+            "name": "Chain Boots Part",
+            "min": 1,
+            "max": 1,
+            "chance": 10.9183
+          },
+          {
+            "selfId": 2430,
+            "name": "Karmian Boots",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1928
+          },
+          {
+            "selfId": 2938,
+            "name": "Karmian Boots Fabric",
+            "min": 1,
+            "max": 1,
+            "chance": 10.9183
+          },
+          {
+            "selfId": 2431,
+            "name": "Plated Leather Boots",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1928
+          },
+          {
+            "selfId": 2939,
+            "name": "Plate Leather Boot Lining",
+            "min": 1,
+            "max": 1,
+            "chance": 10.9183
+          },
+          {
+            "selfId": 2432,
+            "name": "Dwarven Chain Boots",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1928
+          },
+          {
+            "selfId": 2940,
+            "name": "Dwarven Chain Boots Part",
+            "min": 1,
+            "max": 1,
+            "chance": 10.9183
+          },
+          {
+            "selfId": 2433,
+            "name": "Boots of Seal",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1928
+          },
+          {
+            "selfId": 2941,
+            "name": "Boots of Seal Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 10.9183
+          },
+          {
+            "selfId": 2452,
+            "name": "Reinforced Mithril Gloves",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1928
+          },
+          {
+            "selfId": 2942,
+            "name": "Reinforced Mithril Gloves Design",
+            "min": 1,
+            "max": 1,
+            "chance": 10.9183
+          },
+          {
+            "selfId": 2453,
+            "name": "Chain Gloves",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1928
+          },
+          {
+            "selfId": 2943,
+            "name": "Chain Gloves Design",
+            "min": 1,
+            "max": 1,
+            "chance": 10.9183
+          },
+          {
+            "selfId": 2454,
+            "name": "Karmian Gloves",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1928
+          },
+          {
+            "selfId": 2944,
+            "name": "Karmian Gloves Fabric",
+            "min": 1,
+            "max": 1,
+            "chance": 10.9184
+          }
+        ],
+        "overall": 3.6202
+      },
+      {
+        "items": [
+          {
+            "selfId": 1873,
+            "name": "Silver Nugget",
+            "min": 1,
+            "max": 1,
+            "chance": 13.663
+          },
+          {
+            "selfId": 1868,
+            "name": "Thread",
+            "min": 1,
+            "max": 1,
+            "chance": 68.3152
+          },
+          {
+            "selfId": 1876,
+            "name": "Mithril Ore",
+            "min": 1,
+            "max": 1,
+            "chance": 6.8315
+          },
+          {
+            "selfId": 1895,
+            "name": "Metallic Fiber",
+            "min": 1,
+            "max": 1,
+            "chance": 9.7593
+          },
+          {
+            "selfId": 4042,
+            "name": "Enria",
+            "min": 1,
+            "max": 1,
+            "chance": 0.5693
+          },
+          {
+            "selfId": 2225,
+            "name": "Recipe: Demon's Stockings",
+            "min": 1,
+            "max": 1,
+            "chance": 0.7426
+          },
+          {
+            "selfId": 2321,
+            "name": "Recipe: Stiletto",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1191
+          }
+        ],
+        "overall": 33.1034
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 2214,
+            "name": "Recipe: Dwarven Chain Gaiters",
+            "min": 1,
+            "max": 1,
+            "chance": 4.1557
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1960,
+            "name": "Chain Gaiters Part",
+            "min": 1,
+            "max": 1,
+            "chance": 9.1767
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1895,
+            "name": "Metallic Fiber",
+            "min": 1,
+            "max": 1,
+            "chance": 47.8498
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 838,
+    "template": {
+      "name": "Bloody Bat"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 633,
+            "max": 1287,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      },
+      {
+        "items": [
+          {
+            "selfId": 852,
+            "name": "Moonstone Earring",
+            "min": 1,
+            "max": 1,
+            "chance": 0.4173
+          },
+          {
+            "selfId": 1908,
+            "name": "Moonstone Earring Wire",
+            "min": 1,
+            "max": 1,
+            "chance": 30.6225
+          },
+          {
+            "selfId": 915,
+            "name": "Aquastone Necklace",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3124
+          },
+          {
+            "selfId": 1910,
+            "name": "Aquastone Necklace Chain",
+            "min": 1,
+            "max": 1,
+            "chance": 24.3504
+          },
+          {
+            "selfId": 883,
+            "name": "Aquastone Ring",
+            "min": 1,
+            "max": 1,
+            "chance": 0.6279
+          },
+          {
+            "selfId": 1909,
+            "name": "Aquastone Ring Wire",
+            "min": 1,
+            "max": 1,
+            "chance": 43.6695
+          }
+        ],
+        "overall": 3.8235
+      },
+      {
+        "items": [
+          {
+            "selfId": 1866,
+            "name": "Suede",
+            "min": 1,
+            "max": 1,
+            "chance": 35.8267
+          },
+          {
+            "selfId": 1871,
+            "name": "Charcoal",
+            "min": 1,
+            "max": 1,
+            "chance": 53.7401
+          },
+          {
+            "selfId": 5220,
+            "name": "Metal Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 2.1496
+          },
+          {
+            "selfId": 1885,
+            "name": "High Grade Suede",
+            "min": 1,
+            "max": 1,
+            "chance": 4.4783
+          },
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 0.4673
+          },
+          {
+            "selfId": 3004,
+            "name": "Recipe: Rind Leather Gloves",
+            "min": 1,
+            "max": 1,
+            "chance": 3.338
+          }
+        ],
+        "overall": 23.0096
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 2216,
+            "name": "Recipe: Great Helmet",
+            "min": 1,
+            "max": 1,
+            "chance": 6.4869
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1964,
+            "name": "Eldarake Temper",
+            "min": 1,
+            "max": 1,
+            "chance": 12.6854
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1866,
+            "name": "Suede",
+            "min": 1,
+            "max": 3,
+            "chance": 52.3274
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 859,
+    "template": {
+      "name": "Guardian Angel R"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 6881,
+            "max": 14050,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      },
+      {
+        "items": [
+          {
+            "selfId": 5287,
+            "name": "Sealed Dark Crystal breastplate",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2057
+          },
+          {
+            "selfId": 5520,
+            "name": "Sealed Dark Crystal Breastplate Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 30.7117
+          },
+          {
+            "selfId": 5293,
+            "name": "Sealed Tallum Plate Armor",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1407
+          },
+          {
+            "selfId": 5521,
+            "name": "Sealed Tallum Plate Armor Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 21.6714
+          },
+          {
+            "selfId": 5288,
+            "name": "Sealed Dark Crystal Gaiters",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3296
+          },
+          {
+            "selfId": 5524,
+            "name": "Sealed Dark Crystal Gaiters Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 46.9409
+          }
+        ],
+        "overall": 1.7681
+      },
+      {
+        "items": [
+          {
+            "selfId": 1872,
+            "name": "Animal Bone",
+            "min": 4,
+            "max": 12,
+            "chance": 35.7973
+          },
+          {
+            "selfId": 1867,
+            "name": "Animal Skin",
+            "min": 7,
+            "max": 21,
+            "chance": 19.0919
+          },
+          {
+            "selfId": 1881,
+            "name": "Coarse Bone Powder",
+            "min": 1,
+            "max": 1,
+            "chance": 28.6378
+          },
+          {
+            "selfId": 1875,
+            "name": "Stone of Purity",
+            "min": 1,
+            "max": 1,
+            "chance": 14.3189
+          },
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 1.8677
+          },
+          {
+            "selfId": 3035,
+            "name": "Recipe: Spiritshot A",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2864
+          }
+        ],
+        "overall": 39.1999
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5479,
+            "name": "Sealed Tallum Leather Armor Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 10.1196
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 3035,
+            "name": "Recipe: Spiritshot A",
+            "min": 1,
+            "max": 1,
+            "chance": 2.2803
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 3035,
+            "name": "Recipe: Spiritshot A",
+            "min": 1,
+            "max": 1,
+            "chance": 2.2803
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1063,
+    "template": {
+      "name": "Messenger Angel R"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 7216,
+            "max": 14682,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      },
+      {
+        "items": [
+          {
+            "selfId": 5287,
+            "name": "Sealed Dark Crystal breastplate",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2057
+          },
+          {
+            "selfId": 5520,
+            "name": "Sealed Dark Crystal Breastplate Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 30.7117
+          },
+          {
+            "selfId": 5293,
+            "name": "Sealed Tallum Plate Armor",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1407
+          },
+          {
+            "selfId": 5521,
+            "name": "Sealed Tallum Plate Armor Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 21.6714
+          },
+          {
+            "selfId": 5288,
+            "name": "Sealed Dark Crystal Gaiters",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3296
+          },
+          {
+            "selfId": 5524,
+            "name": "Sealed Dark Crystal Gaiters Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 46.9409
+          }
+        ],
+        "overall": 1.8496
+      },
+      {
+        "items": [
+          {
+            "selfId": 1864,
+            "name": "Stem",
+            "min": 36,
+            "max": 108,
+            "chance": 5.7206
+          },
+          {
+            "selfId": 1865,
+            "name": "Varnish",
+            "min": 2,
+            "max": 6,
+            "chance": 41.1886
+          },
+          {
+            "selfId": 1866,
+            "name": "Suede",
+            "min": 3,
+            "max": 9,
+            "chance": 22.8825
+          },
+          {
+            "selfId": 1873,
+            "name": "Silver Nugget",
+            "min": 4,
+            "max": 12,
+            "chance": 10.2971
+          },
+          {
+            "selfId": 1868,
+            "name": "Thread",
+            "min": 10,
+            "max": 30,
+            "chance": 19.6136
+          },
+          {
+            "selfId": 5281,
+            "name": "Recipe: Greater Blessed Spiritshot (A) Compressed Package(100%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2746
+          },
+          {
+            "selfId": 729,
+            "name": "Scroll: Enchant Weapon (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.023
+          }
+        ],
+        "overall": 36.6586
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5220,
+            "name": "Metal Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 71.5633
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5478,
+            "name": "Sealed Dark Crystal Leather Armor Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 15.0444
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1807,
+            "name": "Recipe: Soulshot: A-Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 2.3854
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1068,
+    "template": {
+      "name": "Guardian Arch Angel R"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 9880,
+            "max": 20139,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      },
+      {
+        "items": [
+          {
+            "selfId": 5287,
+            "name": "Sealed Dark Crystal breastplate",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2057
+          },
+          {
+            "selfId": 5520,
+            "name": "Sealed Dark Crystal Breastplate Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 30.7117
+          },
+          {
+            "selfId": 5293,
+            "name": "Sealed Tallum Plate Armor",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1407
+          },
+          {
+            "selfId": 5521,
+            "name": "Sealed Tallum Plate Armor Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 21.6714
+          },
+          {
+            "selfId": 5288,
+            "name": "Sealed Dark Crystal Gaiters",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3296
+          },
+          {
+            "selfId": 5524,
+            "name": "Sealed Dark Crystal Gaiters Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 46.9409
+          }
+        ],
+        "overall": 2.5364
+      },
+      {
+        "items": [
+          {
+            "selfId": 1869,
+            "name": "Iron Ore",
+            "min": 18,
+            "max": 54,
+            "chance": 7.5617
+          },
+          {
+            "selfId": 1870,
+            "name": "Coal",
+            "min": 25,
+            "max": 75,
+            "chance": 5.4444
+          },
+          {
+            "selfId": 1871,
+            "name": "Charcoal",
+            "min": 3,
+            "max": 9,
+            "chance": 45.3701
+          },
+          {
+            "selfId": 1872,
+            "name": "Animal Bone",
+            "min": 7,
+            "max": 21,
+            "chance": 25.9258
+          },
+          {
+            "selfId": 1867,
+            "name": "Animal Skin",
+            "min": 12,
+            "max": 36,
+            "chance": 15.1234
+          },
+          {
+            "selfId": 4402,
+            "name": "Blue Dimensional Stone",
+            "min": 1,
+            "max": 1,
+            "chance": 0.5444
+          },
+          {
+            "selfId": 729,
+            "name": "Scroll: Enchant Weapon (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0302
+          }
+        ],
+        "overall": 38.0312
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 3035,
+            "name": "Recipe: Spiritshot A",
+            "min": 1,
+            "max": 1,
+            "chance": 3.2712
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5485,
+            "name": "Sealed Tallum Tunic Texture",
+            "min": 1,
+            "max": 1,
+            "chance": 20.6309
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5479,
+            "name": "Sealed Tallum Leather Armor Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 14.5173
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1071,
+    "template": {
+      "name": "Seal Arch Angel R"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 10270,
+            "max": 20955,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      },
+      {
+        "items": [
+          {
+            "selfId": 5297,
+            "name": "Sealed Dark Crystal Leather Armor",
+            "min": 1,
+            "max": 1,
+            "chance": 0.208
+          },
+          {
+            "selfId": 5478,
+            "name": "Sealed Dark Crystal Leather Armor Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 30.3421
+          },
+          {
+            "selfId": 5301,
+            "name": "Sealed Tallum Leather Armor",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1421
+          },
+          {
+            "selfId": 5479,
+            "name": "Sealed Tallum Leather Armor Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 21.3508
+          },
+          {
+            "selfId": 5298,
+            "name": "Sealed Dark Crystal Leggings",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3326
+          },
+          {
+            "selfId": 5482,
+            "name": "Sealed Dark Crystal Leggings Design",
+            "min": 1,
+            "max": 1,
+            "chance": 47.6244
+          }
+        ],
+        "overall": 3.4808
+      },
+      {
+        "items": [
+          {
+            "selfId": 1894,
+            "name": "Crafted Leather",
+            "min": 1,
+            "max": 1,
+            "chance": 31.1721
+          },
+          {
+            "selfId": 4039,
+            "name": "Mold Glue",
+            "min": 1,
+            "max": 1,
+            "chance": 29.6135
+          },
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 7.7253
+          },
+          {
+            "selfId": 4044,
+            "name": "Thons",
+            "min": 1,
+            "max": 1,
+            "chance": 29.6135
+          },
+          {
+            "selfId": 4403,
+            "name": "Red Dimensional Stone",
+            "min": 1,
+            "max": 1,
+            "chance": 1.7768
+          },
+          {
+            "selfId": 729,
+            "name": "Scroll: Enchant Weapon (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0988
+          }
+        ],
+        "overall": 14.1392
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5486,
+            "name": "Sealed Dark Crystal Robe Fabric",
+            "min": 1,
+            "max": 1,
+            "chance": 15.0978
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5156,
+            "name": "Recipe: Soulshot (A) Compressed Package (100%)",
+            "min": 1,
+            "max": 1,
+            "chance": 3.402
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5489,
+            "name": "Sealed Tallum Stockings Fabric",
+            "min": 1,
+            "max": 1,
+            "chance": 33.6768
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1273,
+    "template": {
+      "name": "Cave Noble Ant 4"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 1641,
+            "max": 3268,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      },
+      {
+        "items": [
+          {
+            "selfId": 129,
+            "name": "Sword of Revolution",
+            "min": 1,
+            "max": 1,
+            "chance": 1.334
+          },
+          {
+            "selfId": 2034,
+            "name": "Sword of Revolution Blade",
+            "min": 1,
+            "max": 1,
+            "chance": 98.666
+          }
+        ],
+        "overall": 1.0734
+      },
+      {
+        "items": [
+          {
+            "selfId": 1864,
+            "name": "Stem",
+            "min": 3,
+            "max": 9,
+            "chance": 27.4693
+          },
+          {
+            "selfId": 1869,
+            "name": "Iron Ore",
+            "min": 2,
+            "max": 6,
+            "chance": 20.602
+          },
+          {
+            "selfId": 1878,
+            "name": "Braided Hemp",
+            "min": 1,
+            "max": 1,
+            "chance": 32.9631
+          },
+          {
+            "selfId": 1884,
+            "name": "Cord",
+            "min": 2,
+            "max": 6,
+            "chance": 10.1425
+          },
+          {
+            "selfId": 2154,
+            "name": "Recipe: Elven Earring",
+            "min": 1,
+            "max": 1,
+            "chance": 8.8231
+          }
+        ],
+        "overall": 48.6516
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 1864,
+            "name": "Stem",
+            "min": 1,
+            "max": 17,
+            "chance": 86.1782
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1869,
+            "name": "Iron Ore",
+            "min": 1,
+            "max": 9,
+            "chance": 77.5604
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1901,
+            "name": "Tiger's Eye Earring Stone",
+            "min": 1,
+            "max": 1,
+            "chance": 53.5638
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1419,
+    "template": {
+      "name": "Imperial Highguard A"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 4450,
+            "max": 9114,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      },
+      {
+        "items": [
+          {
+            "selfId": 5315,
+            "name": "Sealed Shield of Nightmare",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2747
+          },
+          {
+            "selfId": 5495,
+            "name": "Sealed Shield of Nightmare Fragment",
+            "min": 1,
+            "max": 1,
+            "chance": 38.5829
+          },
+          {
+            "selfId": 5312,
+            "name": "Sealed Helm of Nightmare",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1925
+          },
+          {
+            "selfId": 5527,
+            "name": "Sealed Helm of Nightmare Design",
+            "min": 1,
+            "max": 1,
+            "chance": 30.3787
+          },
+          {
+            "selfId": 5317,
+            "name": "Sealed Majestic Circlet",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1925
+          },
+          {
+            "selfId": 5528,
+            "name": "Sealed Majestic Circlet Design",
+            "min": 1,
+            "max": 1,
+            "chance": 30.3787
+          }
+        ],
+        "overall": 2.1475
+      },
+      {
+        "items": [
+          {
+            "selfId": 1868,
+            "name": "Thread",
+            "min": 3,
+            "max": 9,
+            "chance": 52.6283
+          },
+          {
+            "selfId": 1873,
+            "name": "Silver Nugget",
+            "min": 2,
+            "max": 6,
+            "chance": 15.7885
+          },
+          {
+            "selfId": 5549,
+            "name": "Metallic Thread",
+            "min": 1,
+            "max": 1,
+            "chance": 15.7885
+          },
+          {
+            "selfId": 1889,
+            "name": "Compound Braid",
+            "min": 1,
+            "max": 1,
+            "chance": 10.5257
+          },
+          {
+            "selfId": 4044,
+            "name": "Thons",
+            "min": 1,
+            "max": 1,
+            "chance": 5.2628
+          },
+          {
+            "selfId": 959,
+            "name": "Scroll: Enchant Weapon (Grade S)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0062
+          }
+        ],
+        "overall": 34.5614
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 3036,
+            "name": "Recipe: Spiritshot S",
+            "min": 1,
+            "max": 1,
+            "chance": 0.4926
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5528,
+            "name": "Sealed Majestic Circlet Design",
+            "min": 1,
+            "max": 1,
+            "chance": 13.252
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4044,
+            "name": "Thons",
+            "min": 1,
+            "max": 1,
+            "chance": 36.9466
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1437,
+    "template": {
+      "name": "Sacrifice Scarab"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 4216,
+            "max": 8604,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      },
+      {
+        "items": [
+          {
+            "selfId": 164,
+            "name": "Elysian",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1347
+          },
+          {
+            "selfId": 5533,
+            "name": "Elysian Head",
+            "min": 1,
+            "max": 1,
+            "chance": 49.8899
+          },
+          {
+            "selfId": 213,
+            "name": "Branch of The Mother Tree",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1347
+          },
+          {
+            "selfId": 5544,
+            "name": "Branch of The Mother Tree Head",
+            "min": 1,
+            "max": 1,
+            "chance": 49.8407
+          }
+        ],
+        "overall": 0.4255
+      },
+      {
+        "items": [
+          {
+            "selfId": 1871,
+            "name": "Charcoal",
+            "min": 1,
+            "max": 3,
+            "chance": 48.0241
+          },
+          {
+            "selfId": 1866,
+            "name": "Suede",
+            "min": 2,
+            "max": 6,
+            "chance": 24.0121
+          },
+          {
+            "selfId": 1877,
+            "name": "Adamantite Nugget",
+            "min": 1,
+            "max": 1,
+            "chance": 5.7629
+          },
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 1.2528
+          },
+          {
+            "selfId": 4040,
+            "name": "Mold Lubricant",
+            "min": 1,
+            "max": 1,
+            "chance": 2.8814
+          },
+          {
+            "selfId": 960,
+            "name": "Scroll: Enchant Armor (Grade S)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0576
+          },
+          {
+            "selfId": 1344,
+            "name": "Mithril Arrow",
+            "min": 100,
+            "max": 300,
+            "chance": 18.0091
+          }
+        ],
+        "overall": 30.6894
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 1877,
+            "name": "Adamantite Nugget",
+            "min": 1,
+            "max": 1,
+            "chance": 41.912
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 9.1113
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5544,
+            "name": "Branch of The Mother Tree Head",
+            "min": 1,
+            "max": 1,
+            "chance": 2.8712
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1460,
+    "template": {
+      "name": "Alpine Kukaburo 3 War A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2179,
+            "max": 4361,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4091,
+            "name": "Doom Gloves Part",
+            "min": 1,
+            "max": 1,
+            "chance": 23.1933
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5276,
+            "name": "Recipe: Greater Spiritshot (A) Compressed Package(100%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.6888
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4096,
+            "name": "Blue Wolf Gloves Fabric",
+            "min": 1,
+            "max": 1,
+            "chance": 23.1933
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1461,
+    "template": {
+      "name": "Alpine Kukaburo 3 Wiz A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2265,
+            "max": 4533,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4042,
+            "name": "Enria",
+            "min": 1,
+            "max": 1,
+            "chance": 8.9502
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1876,
+            "name": "Mithril Ore",
+            "min": 1,
+            "max": 3,
+            "chance": 53.7011
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4099,
+            "name": "Doom Boots Part",
+            "min": 1,
+            "max": 1,
+            "chance": 24.1083
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1462,
+    "template": {
+      "name": "Alpine Kukaburo 3 War A2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2179,
+            "max": 4361,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5281,
+            "name": "Recipe: Greater Blessed Spiritshot (A) Compressed Package(100%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.6888
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4114,
+            "name": "Sword of Damascus Blade",
+            "min": 1,
+            "max": 1,
+            "chance": 2.2614
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5438,
+            "name": "Recipe: Meteor Shower(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2823
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1463,
+    "template": {
+      "name": "Alpine Kukaburo 3 Wiz A2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2096,
+            "max": 4194,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4115,
+            "name": "Lance Blade",
+            "min": 1,
+            "max": 1,
+            "chance": 2.1675
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 4.3205
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1875,
+            "name": "Stone of Purity",
+            "min": 1,
+            "max": 1,
+            "chance": 33.1238
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1464,
+    "template": {
+      "name": "Alpine Kukaburo 3 War I1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 171,
+            "name": "Deadman's Glory",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1181
+          },
+          {
+            "selfId": 4116,
+            "name": "Deadman's Glory Stone",
+            "min": 1,
+            "max": 1,
+            "chance": 33.8075
+          },
+          {
+            "selfId": 175,
+            "name": "Art of Battle Axe",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1181
+          },
+          {
+            "selfId": 4117,
+            "name": "Art of Battle Axe Blade",
+            "min": 1,
+            "max": 1,
+            "chance": 33.8075
+          },
+          {
+            "selfId": 210,
+            "name": "Staff of Evil Spirits",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1181
+          },
+          {
+            "selfId": 4118,
+            "name": "Evil Spirit Head",
+            "min": 1,
+            "max": 1,
+            "chance": 32.0307
+          }
+        ],
+        "overall": 0.3288
+      },
+      {
+        "items": [
+          {
+            "selfId": 1867,
+            "name": "Animal Skin",
+            "min": 1,
+            "max": 3,
+            "chance": 48.1279
+          },
+          {
+            "selfId": 1872,
+            "name": "Animal Bone",
+            "min": 1,
+            "max": 3,
+            "chance": 32.0852
+          },
+          {
+            "selfId": 1882,
+            "name": "Leather",
+            "min": 1,
+            "max": 1,
+            "chance": 16.0426
+          },
+          {
+            "selfId": 1894,
+            "name": "Crafted Leather",
+            "min": 1,
+            "max": 1,
+            "chance": 2.533
+          },
+          {
+            "selfId": 4042,
+            "name": "Enria",
+            "min": 1,
+            "max": 1,
+            "chance": 1.2032
+          },
+          {
+            "selfId": 729,
+            "name": "Scroll: Enchant Weapon (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0081
+          }
+        ],
+        "overall": 35.2313
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4116,
+            "name": "Deadman's Glory Stone",
+            "min": 1,
+            "max": 1,
+            "chance": 2.2576
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5444,
+            "name": "Recipe: Carnage Bow(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2823
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4117,
+            "name": "Art of Battle Axe Blade",
+            "min": 1,
+            "max": 1,
+            "chance": 2.2576
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1465,
+    "template": {
+      "name": "Alpine Kukaburo 3 Wiz I1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 864,
+            "name": "Earring of Black Ore",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2194
+          },
+          {
+            "selfId": 4052,
+            "name": "Earring of Black Ore Piece",
+            "min": 1,
+            "max": 1,
+            "chance": 35.8824
+          },
+          {
+            "selfId": 926,
+            "name": "Necklace of Black Ore",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1648
+          },
+          {
+            "selfId": 4054,
+            "name": "Necklace of Black Ore Beads",
+            "min": 1,
+            "max": 1,
+            "chance": 19.9625
+          },
+          {
+            "selfId": 895,
+            "name": "Ring of Black Ore",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3291
+          },
+          {
+            "selfId": 4053,
+            "name": "Ring of Black Ore Gemstone",
+            "min": 1,
+            "max": 1,
+            "chance": 43.4418
+          }
+        ],
+        "overall": 2.6082
+      },
+      {
+        "items": [
+          {
+            "selfId": 1874,
+            "name": "Oriharukon Ore",
+            "min": 1,
+            "max": 1,
+            "chance": 3.5017
+          },
+          {
+            "selfId": 1878,
+            "name": "Braided Hemp",
+            "min": 1,
+            "max": 1,
+            "chance": 21.0102
+          },
+          {
+            "selfId": 1884,
+            "name": "Cord",
+            "min": 1,
+            "max": 1,
+            "chance": 32.3234
+          },
+          {
+            "selfId": 1889,
+            "name": "Compound Braid",
+            "min": 1,
+            "max": 1,
+            "chance": 3.5017
+          },
+          {
+            "selfId": 5220,
+            "name": "Metal Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 2.101
+          },
+          {
+            "selfId": 730,
+            "name": "Scroll: Enchant Armor (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0438
+          },
+          {
+            "selfId": 1343,
+            "name": "Silver Arrow",
+            "min": 20,
+            "max": 60,
+            "chance": 37.5182
+          }
+        ],
+        "overall": 43.1423
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5446,
+            "name": "Recipe: Bloody Orchid(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2934
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4118,
+            "name": "Evil Spirit Head",
+            "min": 1,
+            "max": 1,
+            "chance": 2.2233
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5220,
+            "name": "Metal Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 21.4805
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1466,
+    "template": {
+      "name": "Alpine Kukaburo 3 War I2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 601,
+            "name": "Boots of Doom",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1378
+          },
+          {
+            "selfId": 4099,
+            "name": "Doom Boots Part",
+            "min": 1,
+            "max": 1,
+            "chance": 24.8622
+          },
+          {
+            "selfId": 2439,
+            "name": "Blue Wolf Boots",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1378
+          },
+          {
+            "selfId": 4090,
+            "name": "Blue Wolf Boots Design",
+            "min": 1,
+            "max": 1,
+            "chance": 24.8622
+          },
+          {
+            "selfId": 2475,
+            "name": "Doom Gloves",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1378
+          },
+          {
+            "selfId": 4091,
+            "name": "Doom Gloves Part",
+            "min": 1,
+            "max": 1,
+            "chance": 24.8622
+          },
+          {
+            "selfId": 2487,
+            "name": "Blue Wolf Gloves",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1378
+          },
+          {
+            "selfId": 4096,
+            "name": "Blue Wolf Gloves Fabric",
+            "min": 1,
+            "max": 1,
+            "chance": 24.8622
+          }
+        ],
+        "overall": 3.4435
+      },
+      {
+        "items": [
+          {
+            "selfId": 1867,
+            "name": "Animal Skin",
+            "min": 1,
+            "max": 3,
+            "chance": 48.1189
+          },
+          {
+            "selfId": 1872,
+            "name": "Animal Bone",
+            "min": 1,
+            "max": 3,
+            "chance": 32.0792
+          },
+          {
+            "selfId": 1882,
+            "name": "Leather",
+            "min": 1,
+            "max": 1,
+            "chance": 16.0396
+          },
+          {
+            "selfId": 1894,
+            "name": "Crafted Leather",
+            "min": 1,
+            "max": 1,
+            "chance": 2.5326
+          },
+          {
+            "selfId": 4042,
+            "name": "Enria",
+            "min": 1,
+            "max": 1,
+            "chance": 1.203
+          },
+          {
+            "selfId": 5434,
+            "name": "Recipe: Dragon Slayer(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0267
+          }
+        ],
+        "overall": 35.2378
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4042,
+            "name": "Enria",
+            "min": 1,
+            "max": 1,
+            "chance": 8.6105
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4119,
+            "name": "Demon Dagger Edge",
+            "min": 1,
+            "max": 1,
+            "chance": 2.2614
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5452,
+            "name": "Recipe: Blood Tornado(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2823
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1467,
+    "template": {
+      "name": "Alpine Kukaburo 3 Wiz I2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 268,
+            "name": "Bellion Cestus",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3482
+          },
+          {
+            "selfId": 4120,
+            "name": "Bellion Cestus Edge",
+            "min": 1,
+            "max": 1,
+            "chance": 99.6518
+          }
+        ],
+        "overall": 0.3218
+      },
+      {
+        "items": [
+          {
+            "selfId": 1864,
+            "name": "Stem",
+            "min": 4,
+            "max": 12,
+            "chance": 12.6564
+          },
+          {
+            "selfId": 1869,
+            "name": "Iron Ore",
+            "min": 2,
+            "max": 6,
+            "chance": 10.1252
+          },
+          {
+            "selfId": 1878,
+            "name": "Braided Hemp",
+            "min": 1,
+            "max": 1,
+            "chance": 20.2503
+          },
+          {
+            "selfId": 1884,
+            "name": "Cord",
+            "min": 1,
+            "max": 1,
+            "chance": 31.1543
+          },
+          {
+            "selfId": 4039,
+            "name": "Mold Glue",
+            "min": 1,
+            "max": 1,
+            "chance": 1.6875
+          },
+          {
+            "selfId": 5440,
+            "name": "Recipe: Elysian(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0188
+          },
+          {
+            "selfId": 1343,
+            "name": "Silver Arrow",
+            "min": 30,
+            "max": 90,
+            "chance": 24.1075
+          }
+        ],
+        "overall": 41.4144
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4120,
+            "name": "Bellion Cestus Edge",
+            "min": 1,
+            "max": 1,
+            "chance": 2.1712
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5458,
+            "name": "Recipe: Halberd(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2715
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4121,
+            "name": "Bow of Peril Shaft",
+            "min": 1,
+            "max": 1,
+            "chance": 2.1639
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1468,
+    "template": {
+      "name": "Alpine Kukaburo 4 War A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 3673,
+            "max": 7352,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5220,
+            "name": "Metal Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 34.8382
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1885,
+            "name": "High Grade Suede",
+            "min": 1,
+            "max": 1,
+            "chance": 72.5796
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4052,
+            "name": "Earring of Black Ore Piece",
+            "min": 1,
+            "max": 1,
+            "chance": 30.8357
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1469,
+    "template": {
+      "name": "Alpine Kukaburo 4 Wiz A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 3504,
+            "max": 7013,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5460,
+            "name": "Recipe: Dasparion's Staff(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.454
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4053,
+            "name": "Ring of Black Ore Gemstone",
+            "min": 1,
+            "max": 1,
+            "chance": 35.6108
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5468,
+            "name": "Recipe: Elemental Sword(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.454
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1479,
+    "template": {
+      "name": "Alpine Buffalo 3 War A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2327,
+            "max": 4657,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4077,
+            "name": "Doom Shield Fragment",
+            "min": 1,
+            "max": 1,
+            "chance": 24.8161
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5444,
+            "name": "Recipe: Carnage Bow(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3015
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4078,
+            "name": "Blue Wolf Breastplate Part",
+            "min": 1,
+            "max": 1,
+            "chance": 8.0582
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1480,
+    "template": {
+      "name": "Alpine Buffalo 3 Wiz A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2419,
+            "max": 4841,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5446,
+            "name": "Recipe: Bloody Orchid(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3133
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4080,
+            "name": "Blue Wolf Gaiters Material",
+            "min": 1,
+            "max": 1,
+            "chance": 11.7952
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1889,
+            "name": "Compound Braid",
+            "min": 1,
+            "max": 1,
+            "chance": 38.2283
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1481,
+    "template": {
+      "name": "Alpine Buffalo 3 War A2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2327,
+            "max": 4657,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5550,
+            "name": "Durable Metal Plate",
+            "min": 1,
+            "max": 1,
+            "chance": 7.3555
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4081,
+            "name": "Doom Plate Armor Temper",
+            "min": 1,
+            "max": 1,
+            "chance": 5.4372
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5452,
+            "name": "Recipe: Blood Tornado(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3015
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1482,
+    "template": {
+      "name": "Alpine Buffalo 3 Wiz A2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2238,
+            "max": 4479,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4082,
+            "name": "Blue Wolf Leather Armor Texture",
+            "min": 1,
+            "max": 1,
+            "chance": 5.9949
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5458,
+            "name": "Recipe: Halberd(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2899
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4083,
+            "name": "Leather Armor of Doom Design",
+            "min": 1,
+            "max": 1,
+            "chance": 5.9949
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1483,
+    "template": {
+      "name": "Alpine Buffalo 3 War I1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 287,
+            "name": "Bow of Peril",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3493
+          },
+          {
+            "selfId": 4121,
+            "name": "Bow of Peril Shaft",
+            "min": 1,
+            "max": 1,
+            "chance": 99.6507
+          }
+        ],
+        "overall": 0.3561
+      },
+      {
+        "items": [
+          {
+            "selfId": 1871,
+            "name": "Charcoal",
+            "min": 1,
+            "max": 3,
+            "chance": 18.655
+          },
+          {
+            "selfId": 1866,
+            "name": "Suede",
+            "min": 1,
+            "max": 1,
+            "chance": 37.3101
+          },
+          {
+            "selfId": 1877,
+            "name": "Adamantite Nugget",
+            "min": 1,
+            "max": 1,
+            "chance": 2.2386
+          },
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 0.4867
+          },
+          {
+            "selfId": 4040,
+            "name": "Mold Lubricant",
+            "min": 1,
+            "max": 1,
+            "chance": 1.1193
+          },
+          {
+            "selfId": 6335,
+            "name": "Recipe: Sealed Majestic Necklace(70%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2153
+          },
+          {
+            "selfId": 1343,
+            "name": "Silver Arrow",
+            "min": 20,
+            "max": 60,
+            "chance": 39.975
+          }
+        ],
+        "overall": 41.5955
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4040,
+            "name": "Mold Lubricant",
+            "min": 1,
+            "max": 1,
+            "chance": 11.0332
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1877,
+            "name": "Adamantite Nugget",
+            "min": 1,
+            "max": 1,
+            "chance": 22.0665
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4084,
+            "name": "Blue Wolf Tunic Fabric",
+            "min": 1,
+            "max": 1,
+            "chance": 9.5874
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1484,
+    "template": {
+      "name": "Alpine Buffalo 3 Wiz I1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 2398,
+            "name": "Blue Wolf Tunic",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1011
+          },
+          {
+            "selfId": 4084,
+            "name": "Blue Wolf Tunic Fabric",
+            "min": 1,
+            "max": 1,
+            "chance": 21.1629
+          },
+          {
+            "selfId": 2399,
+            "name": "Tunic of Doom",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1011
+          },
+          {
+            "selfId": 4085,
+            "name": "Tunic of Doom Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 21.1629
+          },
+          {
+            "selfId": 2403,
+            "name": "Blue Wolf Stockings",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1613
+          },
+          {
+            "selfId": 4086,
+            "name": "Blue Wolf Stockings Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 28.5748
+          },
+          {
+            "selfId": 2404,
+            "name": "Stockings of Doom",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1613
+          },
+          {
+            "selfId": 4087,
+            "name": "Stockings of Doom Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 28.5746
+          }
+        ],
+        "overall": 1.7379
+      },
+      {
+        "items": [
+          {
+            "selfId": 1872,
+            "name": "Animal Bone",
+            "min": 1,
+            "max": 3,
+            "chance": 50.3169
+          },
+          {
+            "selfId": 1867,
+            "name": "Animal Skin",
+            "min": 1,
+            "max": 3,
+            "chance": 33.5446
+          },
+          {
+            "selfId": 1881,
+            "name": "Coarse Bone Powder",
+            "min": 1,
+            "max": 1,
+            "chance": 10.0634
+          },
+          {
+            "selfId": 1875,
+            "name": "Stone of Purity",
+            "min": 1,
+            "max": 1,
+            "chance": 5.0317
+          },
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 0.6563
+          },
+          {
+            "selfId": 6337,
+            "name": "Recipe: Sealed Majestic Earring(70%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3871
+          }
+        ],
+        "overall": 37.4031
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5460,
+            "name": "Recipe: Dasparion's Staff(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3133
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4085,
+            "name": "Tunic of Doom Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 9.9657
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5468,
+            "name": "Recipe: Elemental Sword(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3133
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1485,
+    "template": {
+      "name": "Alpine Buffalo 3 War I2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 864,
+            "name": "Earring of Black Ore",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2194
+          },
+          {
+            "selfId": 4052,
+            "name": "Earring of Black Ore Piece",
+            "min": 1,
+            "max": 1,
+            "chance": 35.8824
+          },
+          {
+            "selfId": 926,
+            "name": "Necklace of Black Ore",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1648
+          },
+          {
+            "selfId": 4054,
+            "name": "Necklace of Black Ore Beads",
+            "min": 1,
+            "max": 1,
+            "chance": 19.9625
+          },
+          {
+            "selfId": 895,
+            "name": "Ring of Black Ore",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3291
+          },
+          {
+            "selfId": 4053,
+            "name": "Ring of Black Ore Gemstone",
+            "min": 1,
+            "max": 1,
+            "chance": 43.4418
+          }
+        ],
+        "overall": 2.6794
+      },
+      {
+        "items": [
+          {
+            "selfId": 1865,
+            "name": "Varnish",
+            "min": 1,
+            "max": 3,
+            "chance": 21.3861
+          },
+          {
+            "selfId": 1870,
+            "name": "Coal",
+            "min": 2,
+            "max": 6,
+            "chance": 16.0396
+          },
+          {
+            "selfId": 1879,
+            "name": "Cokes",
+            "min": 1,
+            "max": 1,
+            "chance": 10.6931
+          },
+          {
+            "selfId": 1875,
+            "name": "Stone of Purity",
+            "min": 1,
+            "max": 1,
+            "chance": 4.2772
+          },
+          {
+            "selfId": 4040,
+            "name": "Mold Lubricant",
+            "min": 1,
+            "max": 1,
+            "chance": 1.2832
+          },
+          {
+            "selfId": 6339,
+            "name": "Recipe: Sealed Majestic Ring(70%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.4935
+          },
+          {
+            "selfId": 1343,
+            "name": "Silver Arrow",
+            "min": 20,
+            "max": 60,
+            "chance": 45.8273
+          }
+        ],
+        "overall": 36.2835
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4086,
+            "name": "Blue Wolf Stockings Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 12.9452
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4040,
+            "name": "Mold Lubricant",
+            "min": 1,
+            "max": 1,
+            "chance": 11.0332
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1875,
+            "name": "Stone of Purity",
+            "min": 1,
+            "max": 1,
+            "chance": 36.7774
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1486,
+    "template": {
+      "name": "Alpine Buffalo 3 Wiz I2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 358,
+            "name": "Blue Wolf Breastplate",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1373
+          },
+          {
+            "selfId": 4078,
+            "name": "Blue Wolf Breastplate Part",
+            "min": 1,
+            "max": 1,
+            "chance": 32.2901
+          },
+          {
+            "selfId": 2381,
+            "name": "Doom Plate Armor",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0939
+          },
+          {
+            "selfId": 4081,
+            "name": "Doom Plate Armor Temper",
+            "min": 1,
+            "max": 1,
+            "chance": 21.7877
+          },
+          {
+            "selfId": 2380,
+            "name": "Blue Wolf Gaiters",
+            "min": 1,
+            "max": 1,
+            "chance": 0.22
+          },
+          {
+            "selfId": 4080,
+            "name": "Blue Wolf Gaiters Material",
+            "min": 1,
+            "max": 1,
+            "chance": 45.471
+          }
+        ],
+        "overall": 1.1816
+      },
+      {
+        "items": [
+          {
+            "selfId": 1866,
+            "name": "Suede",
+            "min": 1,
+            "max": 1,
+            "chance": 37.0616
+          },
+          {
+            "selfId": 1871,
+            "name": "Charcoal",
+            "min": 1,
+            "max": 1,
+            "chance": 55.5924
+          },
+          {
+            "selfId": 5220,
+            "name": "Metal Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 2.2237
+          },
+          {
+            "selfId": 1885,
+            "name": "High Grade Suede",
+            "min": 1,
+            "max": 1,
+            "chance": 4.6327
+          },
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 0.4834
+          },
+          {
+            "selfId": 729,
+            "name": "Scroll: Enchant Weapon (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0062
+          }
+        ],
+        "overall": 46.9836
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4087,
+            "name": "Stockings of Doom Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 12.4498
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5470,
+            "name": "Recipe: Tallum Blade(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2899
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4088,
+            "name": "Blue Wolf Helmet Design",
+            "min": 1,
+            "max": 1,
+            "chance": 20.051
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1487,
+    "template": {
+      "name": "Alpine Buffalo 4 War A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 3923,
+            "max": 7851,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 6329,
+            "name": "Recipe: Sealed Phoenix Necklace(70%)",
+            "min": 1,
+            "max": 1,
+            "chance": 5.3449
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4089,
+            "name": "Doom Helmet Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 35.1478
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1894,
+            "name": "Crafted Leather",
+            "min": 1,
+            "max": 1,
+            "chance": 32.632
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1488,
+    "template": {
+      "name": "Alpine Buffalo 4 Wiz A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 3742,
+            "max": 7489,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4044,
+            "name": "Thons",
+            "min": 1,
+            "max": 1,
+            "chance": 29.5712
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4090,
+            "name": "Blue Wolf Boots Design",
+            "min": 1,
+            "max": 1,
+            "chance": 39.8265
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 6331,
+            "name": "Recipe: Sealed Phoenix Earring(70%)",
+            "min": 1,
+            "max": 1,
+            "chance": 6.772
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1498,
+    "template": {
+      "name": "Alpine Cougar 3 War A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2481,
+            "max": 4965,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 6337,
+            "name": "Recipe: Sealed Majestic Earring(70%)",
+            "min": 1,
+            "max": 1,
+            "chance": 3.0171
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5497,
+            "name": "Sealed Tallum Boots Lining",
+            "min": 1,
+            "max": 1,
+            "chance": 13.7944
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 6339,
+            "name": "Recipe: Sealed Majestic Ring(70%)",
+            "min": 1,
+            "max": 1,
+            "chance": 4.5256
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1499,
+    "template": {
+      "name": "Alpine Cougar 3 Wiz A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2579,
+            "max": 5161,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5508,
+            "name": "Sealed Dark Crystal Gloves Design",
+            "min": 1,
+            "max": 1,
+            "chance": 14.3386
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 729,
+            "name": "Scroll: Enchant Weapon (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0679
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1895,
+            "name": "Metallic Fiber",
+            "min": 1,
+            "max": 3,
+            "chance": 87.3628
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1500,
+    "template": {
+      "name": "Alpine Cougar 3 War A2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2481,
+            "max": 4965,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4042,
+            "name": "Enria",
+            "min": 1,
+            "max": 1,
+            "chance": 9.8055
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5509,
+            "name": "Sealed Tallum Gloves Design",
+            "min": 1,
+            "max": 1,
+            "chance": 13.7944
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5434,
+            "name": "Recipe: Dragon Slayer(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2179
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1501,
+    "template": {
+      "name": "Alpine Cougar 3 Wiz A2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 2386,
+            "max": 4775,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5520,
+            "name": "Sealed Dark Crystal Breastplate Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 3.6486
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5440,
+            "name": "Recipe: Elysian(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2096
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5521,
+            "name": "Sealed Tallum Plate Armor Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 2.5746
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1502,
+    "template": {
+      "name": "Alpine Cougar 3 War I1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 1866,
+            "name": "Suede",
+            "min": 20,
+            "max": 60,
+            "chance": 10.6798
+          },
+          {
+            "selfId": 1871,
+            "name": "Charcoal",
+            "min": 9,
+            "max": 27,
+            "chance": 35.5994
+          },
+          {
+            "selfId": 5220,
+            "name": "Metal Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 25.6315
+          },
+          {
+            "selfId": 1885,
+            "name": "High Grade Suede",
+            "min": 4,
+            "max": 12,
+            "chance": 5.9332
+          },
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 5.5721
+          },
+          {
+            "selfId": 5450,
+            "name": "Recipe: Dragon Grinder(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2373
+          },
+          {
+            "selfId": 1343,
+            "name": "Silver Arrow",
+            "min": 560,
+            "max": 1680,
+            "chance": 16.3467
+          }
+        ],
+        "overall": 48.4291
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 730,
+            "name": "Scroll: Enchant Armor (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.4903
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 1885,
+            "name": "High Grade Suede",
+            "min": 1,
+            "max": 1,
+            "chance": 49.0275
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 5.1159
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1503,
+    "template": {
+      "name": "Alpine Cougar 3 Wiz I1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 98,
+            "name": "Halberd",
+            "min": 1,
+            "max": 1,
+            "chance": 0.323
+          },
+          {
+            "selfId": 5542,
+            "name": "Halberd Edge",
+            "min": 1,
+            "max": 1,
+            "chance": 99.677
+          }
+        ],
+        "overall": 0.3056
+      },
+      {
+        "items": [
+          {
+            "selfId": 1867,
+            "name": "Animal Skin",
+            "min": 1,
+            "max": 3,
+            "chance": 48.1189
+          },
+          {
+            "selfId": 1872,
+            "name": "Animal Bone",
+            "min": 1,
+            "max": 3,
+            "chance": 32.0792
+          },
+          {
+            "selfId": 1882,
+            "name": "Leather",
+            "min": 1,
+            "max": 1,
+            "chance": 16.0396
+          },
+          {
+            "selfId": 1894,
+            "name": "Crafted Leather",
+            "min": 1,
+            "max": 1,
+            "chance": 2.5326
+          },
+          {
+            "selfId": 4042,
+            "name": "Enria",
+            "min": 1,
+            "max": 1,
+            "chance": 1.203
+          },
+          {
+            "selfId": 5456,
+            "name": "Recipe: Tallum Glaive(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0267
+          }
+        ],
+        "overall": 41.7113
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5524,
+            "name": "Sealed Dark Crystal Gaiters Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 6.0274
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5442,
+            "name": "Recipe: Soul Bow(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2265
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5525,
+            "name": "Sealed Dark Crystal Helmet Design",
+            "min": 1,
+            "max": 1,
+            "chance": 9.4534
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1504,
+    "template": {
+      "name": "Alpine Cougar 3 War I2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 288,
+            "name": "Carnage Bow",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3193
+          },
+          {
+            "selfId": 5535,
+            "name": "Carnage Bow Stave",
+            "min": 1,
+            "max": 1,
+            "chance": 99.6807
+          }
+        ],
+        "overall": 0.2974
+      },
+      {
+        "items": [
+          {
+            "selfId": 1868,
+            "name": "Thread",
+            "min": 4,
+            "max": 12,
+            "chance": 18.8457
+          },
+          {
+            "selfId": 1873,
+            "name": "Silver Nugget",
+            "min": 1,
+            "max": 1,
+            "chance": 30.1532
+          },
+          {
+            "selfId": 5549,
+            "name": "Metallic Thread",
+            "min": 1,
+            "max": 1,
+            "chance": 7.5383
+          },
+          {
+            "selfId": 1889,
+            "name": "Compound Braid",
+            "min": 1,
+            "max": 1,
+            "chance": 5.0255
+          },
+          {
+            "selfId": 4044,
+            "name": "Thons",
+            "min": 1,
+            "max": 1,
+            "chance": 2.5128
+          },
+          {
+            "selfId": 5462,
+            "name": "Recipe: Branch of The Mother Tree(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0279
+          },
+          {
+            "selfId": 1343,
+            "name": "Silver Arrow",
+            "min": 30,
+            "max": 90,
+            "chance": 35.8966
+          }
+        ],
+        "overall": 32.9335
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5448,
+            "name": "Recipe: Soul Separator(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2179
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5526,
+            "name": "Sealed Tallum Helm Design",
+            "min": 1,
+            "max": 1,
+            "chance": 9.0946
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 729,
+            "name": "Scroll: Enchant Weapon (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0654
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1505,
+    "template": {
+      "name": "Alpine Cougar 3 Wiz I2"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 235,
+            "name": "Bloody Orchid",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3202
+          },
+          {
+            "selfId": 5536,
+            "name": "Bloody Orchid Head",
+            "min": 1,
+            "max": 1,
+            "chance": 99.6798
+          }
+        ],
+        "overall": 0.2852
+      },
+      {
+        "items": [
+          {
+            "selfId": 1869,
+            "name": "Iron Ore",
+            "min": 1,
+            "max": 3,
+            "chance": 22.5169
+          },
+          {
+            "selfId": 1864,
+            "name": "Stem",
+            "min": 1,
+            "max": 3,
+            "chance": 67.5507
+          },
+          {
+            "selfId": 1880,
+            "name": "Steel",
+            "min": 1,
+            "max": 1,
+            "chance": 6.7551
+          },
+          {
+            "selfId": 5550,
+            "name": "Durable Metal Plate",
+            "min": 1,
+            "max": 1,
+            "chance": 0.9007
+          },
+          {
+            "selfId": 4043,
+            "name": "Asofe",
+            "min": 1,
+            "max": 1,
+            "chance": 2.2517
+          },
+          {
+            "selfId": 5464,
+            "name": "Recipe: Dark Legion's Edge(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.0249
+          }
+        ],
+        "overall": 41.2363
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 4043,
+            "name": "Asofe",
+            "min": 1,
+            "max": 1,
+            "chance": 18.8604
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5550,
+            "name": "Durable Metal Plate",
+            "min": 1,
+            "max": 1,
+            "chance": 7.5442
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5532,
+            "name": "Meteor Shower Head",
+            "min": 1,
+            "max": 1,
+            "chance": 1.908
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1506,
+    "template": {
+      "name": "Alpine Cougar 4 War A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 4183,
+            "max": 8371,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5450,
+            "name": "Recipe: Dragon Grinder(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3673
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5535,
+            "name": "Carnage Bow Stave",
+            "min": 1,
+            "max": 1,
+            "chance": 3.3842
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5456,
+            "name": "Recipe: Tallum Glaive(60%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3673
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
+    "selfId": 1507,
+    "template": {
+      "name": "Alpine Cougar 4 Wiz A1"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 3990,
+            "max": 7985,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5536,
+            "name": "Bloody Orchid Head",
+            "min": 1,
+            "max": 1,
+            "chance": 3.2189
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 730,
+            "name": "Scroll: Enchant Armor (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.7884
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 4041,
+            "name": "Mold Hardener",
+            "min": 1,
+            "max": 1,
+            "chance": 8.227
+          }
+        ],
+        "overall": 100
+      }
+    ]
   }
 ]
