@@ -50,10 +50,7 @@ use l2_hot_world_core::npc_ai::{
     NPC_CHASE_GIVEUP_RANGE, NPC_CHASE_MAX_Z_DIFF, NPC_COMBAT_START_DELAY_MS,
 };
 use l2_party_core::roster::{allocate_party_loot, split_party_adena};
-use l2_party_core::shares::{
-    party_kill_rewards, shares_for_levels_with_rate_and_rng, shares_for_levels_with_rate_and_rolls,
-    PARTY_REWARD_RADIUS,
-};
+use l2_party_core::shares::{shares_for_levels_with_rate_and_rng, PARTY_REWARD_RADIUS};
 use l2_skills_core::lifecycle::{aggro_hate_for_skill, aggro_reduce_amount};
 
 use l2_c4_protocol::wire::PacketReader;
@@ -322,11 +319,11 @@ fn check_new_2_1_individual_level_gap(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     // Core positive control: Lv20 + Lv35 party squared-level weights = 400 / 1625 = 0.24615.
-    let rewards = party_kill_rewards(&[20.0, 35.0], 1000.0, 100.0, 1.0, 1.0, &[1.0, 1.0]);
+    let rewards = shares_for_levels_with_rate_and_rng(&[20.0, 35.0], 1000.0, 100.0, 1.0, |_| 0);
     if rewards.len() != 2 {
-        return Err(fail_ev("party_kill_rewards returned wrong count", format!("{rewards:?}")));
+        return Err(fail_ev("party share allocation returned wrong count", format!("{rewards:?}")));
     }
-    let ratio = rewards[0].share_exp as f64 / (rewards[0].share_exp + rewards[1].share_exp).max(1) as f64;
+    let ratio = rewards[0].exp as f64 / (rewards[0].exp + rewards[1].exp).max(1) as f64;
     if !(0.20..=0.35).contains(&ratio) {
         return Err(fail_ev("unexpected squared-level share ratio", format!("ratio={ratio:.4}")));
     }
@@ -423,19 +420,19 @@ fn check_new_2_2_remainder_distribution(
 ) -> Result<String, (String, Option<String>)> {
     // Pure positive & negative controls:
     // Divisible-by-3 pool with bonus=1.39 (300 * 1.39 = 417 => 139 each).
-    let even = shares_for_levels_with_rate_and_rolls(&[20.0, 20.0, 20.0], 300.0, 30.0, 1.0, &[], &[]);
+    let even = shares_for_levels_with_rate_and_rng(&[20.0, 20.0, 20.0], 300.0, 30.0, 1.0, |_| 0);
     if even.len() != 3 || even[0].exp != even[1].exp || even[1].exp != even[2].exp || even[0].exp == 0 {
         return Err(fail_ev("divisible pool was not equal", format!("{even:?}")));
     }
     // Non-divisible pool with neutralized bonus (101 / 3 = 33 rem 2; 10 / 3 = 3 rem 1).
     let unit_rate = 1.0 / 1.39;
-    let rolled = shares_for_levels_with_rate_and_rolls(
+    let mut rolls = [1usize, 2, 2].into_iter();
+    let rolled = shares_for_levels_with_rate_and_rng(
         &[20.0, 20.0, 20.0],
         101.0,
         10.0,
         unit_rate,
-        &[1, 2],
-        &[2],
+        |_| rolls.next().unwrap_or(0),
     );
     if rolled != vec![
         l2_party_core::PartyShare { index: 0, exp: 33, sp: 3 },
