@@ -15216,6 +15216,21 @@
           "price": 61
         }
       ]
+    },
+    {
+      "npcId": 8210,
+      "category": "race_gatekeeper",
+      "list": "Position",
+      "routes": [
+        {
+          "id": 1,
+          "name": "Monster Derby Track",
+          "x": 12661,
+          "y": 181687,
+          "z": -3560,
+          "price": 0
+        }
+      ]
     }
   ]
 }
