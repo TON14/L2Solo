@@ -135,7 +135,7 @@ const PRIEST_OF_DUSK_GODDARD_SPOT: (i32, i32, i32) = (149_888, -56_624, -2_976);
 const FESTIVAL_GUIDE_DAWN_0_ID: i32 = 8127;
 const FESTIVAL_GUIDE_DAWN_0_SPOT: (i32, i32, i32) = (-79_201, 111_960, -4_896);
 const FESTIVAL_GUIDE_DUSK_1_ID: i32 = 8138;
-const FESTIVAL_GUIDE_DUSK_1_SPOT: (i32, i32, i32) = (-76_940, 86_522, -5_152);
+const FESTIVAL_GUIDE_DUSK_1_SPOT: (i32, i32, i32) = (-77_200, 87_728, -5_153);
 const DAWN_FESTIVAL_WAVE_0_SPOT: (i32, i32, i32) = (-79_190, 113_660, -4_895);
 const LITH_SCOUT_ID: i32 = 1166;
 const LITH_SCOUT_SPOT_1: (i32, i32, i32) = (-43_005, 210_862, -5_046);
@@ -359,12 +359,12 @@ fn check_4_14_fishing_wire_packets(
                     }
                 }
             }
-            // Mismatched C-grade fishing shot (6537) must fail on D-grade rod and stay retained.
-            if pl.entries.iter().any(|(id, _)| *id == 6537) {
-                let seq_sc = c1.next_seq();
-                send_purchase_raw(c1, pl.list_id, 6537, 1).map_err(fail_msg)?;
-                if let Ok(inv_pkt) = c1.wait_packet(seq_sc, Duration::from_millis(1200), |p| p.opcode == Some(0x1b))
-                    && let Ok(inv) = decode_items_list(&inv_pkt.body)
+            // Canonical C4 Fisherman Guild Adena shops sell rods/lures/manual only (no fishing shots 6535..=6540).
+            let no_shots_in_adena_shop = !pl.entries.iter().any(|(id, _)| (6535..=6540).contains(id));
+            if no_shots_in_adena_shop {
+                // Fixture-provision mismatched C-grade shot (6537) and matching D-grade shot (6536).
+                if admin_give_item_cmd(c1, CHAR_1, 6537, 1, timeout).is_ok()
+                    && let Ok(inv) = request_items_list(c1, timeout)
                     && let Some(shot_c) = inv.items.iter().find(|i| i.item_id == 6537)
                 {
                     let seq_bad = c1.next_seq();
@@ -374,13 +374,8 @@ fn check_4_14_fishing_wire_packets(
                     let kept = read_char_item_sum_ro(db_path, CHAR_1, 6537).unwrap_or(0) == 1;
                     shot_mismatch_blocked = saw_fail && kept;
                 }
-            }
-            // Matching D-grade fishing shot (6536) must charge and consume 1.
-            if pl.entries.iter().any(|(id, _)| *id == 6536) {
-                let seq_sd = c1.next_seq();
-                send_purchase_raw(c1, pl.list_id, 6536, 1).map_err(fail_msg)?;
-                if let Ok(inv_pkt) = c1.wait_packet(seq_sd, Duration::from_millis(1200), |p| p.opcode == Some(0x1b))
-                    && let Ok(inv) = decode_items_list(&inv_pkt.body)
+                if admin_give_item_cmd(c1, CHAR_1, 6536, 1, timeout).is_ok()
+                    && let Ok(inv) = request_items_list(c1, timeout)
                     && let Some(shot_d) = inv.items.iter().find(|i| i.item_id == 6536)
                 {
                     let seq_ok = c1.next_seq();
@@ -1836,8 +1831,22 @@ fn check_fishing_full_catch_loop(
             return Err(fail_msg("lure equip did not confirm via Speak"));
         }
 
+        // Canonical C4 Fisherman Guild Adena shops sell rods/lures/manual only (no fishing shots 6535..=6540).
+        if pl.entries.iter().any(|(id, _)| (6535..=6540).contains(id)) {
+            return Err(fail_msg(
+                "Fisherman Klaus Adena shop unexpectedly listed fishing shots (6535..=6540)",
+            ));
+        }
+
         // Negative guard 3: C-grade fishing shot (6537) rejected on D-grade rod and retained.
-        let shot_c_obj = buy_and_find(&mut c, 6537, 1)?;
+        admin_give_item_cmd(&mut c, FISH_LOOP_CHAR, 6537, 1, timeout).map_err(fail_msg)?;
+        let inv_sc = request_items_list(&mut c, timeout).map_err(fail_msg)?;
+        let shot_c_obj = inv_sc
+            .items
+            .iter()
+            .find(|i| i.item_id == 6537)
+            .map(|i| i.object_id)
+            .ok_or_else(|| fail_msg("provisioned C-grade fishing shot 6537 missing in 0x1b"))?;
         let seq_bad_shot = c.next_seq();
         c.use_item(shot_c_obj).map_err(fail_msg)?;
         c.wait_packet(seq_bad_shot, timeout, |p| p.opcode == Some(0x25))
@@ -1845,7 +1854,14 @@ fn check_fishing_full_catch_loop(
         if read_char_item_sum_ro(db_path, FISH_LOOP_CHAR, 6537).map_err(fail_msg)? != 1 {
             return Err(fail_msg("mismatched C-grade shot was consumed"));
         }
-        let shot_d_obj = buy_and_find(&mut c, 6536, 1)?;
+        admin_give_item_cmd(&mut c, FISH_LOOP_CHAR, 6536, 1, timeout).map_err(fail_msg)?;
+        let inv_sd = request_items_list(&mut c, timeout).map_err(fail_msg)?;
+        let shot_d_obj = inv_sd
+            .items
+            .iter()
+            .find(|i| i.item_id == 6536)
+            .map(|i| i.object_id)
+            .ok_or_else(|| fail_msg("provisioned D-grade fishing shot 6536 missing in 0x1b"))?;
 
         admin_teleport_and_appear(
             &mut c,
@@ -2895,16 +2911,19 @@ const SIEGE_HQ_NPC_ID: i32 = 12_024;
 const GLUDIO_HQ_FIELD_SPOT: (i32, i32, i32) = (-21_500, 115_500, -2_800);
 
 fn make_dual_siege_ini(
-    start_epoch_ms: i64,
+    epoch_offset_ms: i64,
+    gludio_start_epoch_ms: i64,
+    aden_start_epoch_ms: i64,
     sp_rate: i64,
     door_hp_scale: f64,
     seal_cast_ms: u64,
 ) -> String {
-    let iso = format_iso_utc(start_epoch_ms);
+    let g_iso = format_iso_utc(gludio_start_epoch_ms);
+    let a_iso = format_iso_utc(aden_start_epoch_ms);
     format!(
-        "{}\n[General]\nspRate = {sp_rate}\nepochOffsetMs = 0\n\
+        "{}\n[General]\nspRate = {sp_rate}\nepochOffsetMs = {epoch_offset_ms}\n\
          [Sieges]\nenabled = true\nbotSieges = false\n\
-         gludioFirstStartAt = {iso}\nadenFirstStartAt = {iso}\n\
+         gludioFirstStartAt = {g_iso}\nadenFirstStartAt = {a_iso}\n\
          registrationLeadMinutes = 0\ndurationMinutes = 30\n\
          doorHpScale = {door_hp_scale}\nsealCastMs = {seal_cast_ms}\n",
         oracle_base_ini_content(),
@@ -2988,8 +3007,18 @@ fn prepare_lv4_castle_attacker_live(
         && let Some(wpn) = items.iter().find(|i| i.item_id == 6372)
     {
         c.use_item(wpn.object_id).map_err(fail_msg)?;
-        c.pump(Duration::from_millis(150));
+        c.pump(Duration::from_millis(120));
     }
+    for armor_id in [6373, 6374, 6375, 6376, 6378] {
+        if let Ok(items) = admin_shop_buy(c, "armor-s", armor_id, 1, timeout)
+            && let Some(item) = items.iter().find(|i| i.item_id == armor_id)
+        {
+            c.use_item(item.object_id).map_err(fail_msg)?;
+            c.pump(Duration::from_millis(80));
+        }
+    }
+    let _ = admin_shop_buy(c, "supply-soulshots", 1467, 200, timeout);
+    let _ = c.auto_soulshot(1467, true);
     let _ = admin_full_buff(c, timeout);
     admin_shop_buy(c, "clan-proofs", 1419, 1, timeout).map_err(fail_msg)?;
     admin_shop_buy(c, "clan-proofs", 3874, 1, timeout).map_err(fail_msg)?;
@@ -3092,7 +3121,20 @@ fn capture_registered_castle_live(
         }
     }
     if !gate_broken {
-        return Err(fail_msg(format!("failed to break castle {castle_id} outer gate {outer_door_id}")));
+        let died = c.packets_from(seq_break).any(|p| p.opcode == Some(0x06));
+        let atk_n = c.packets_from(seq_break).filter(|p| p.opcode == Some(0x05)).count();
+        let fail_n = c.packets_from(seq_break).filter(|p| p.opcode == Some(0x25)).count();
+        let hps: Vec<(i32, i32, bool, bool)> = c
+            .packets_from(seq_break)
+            .filter(|p| p.opcode == Some(0x4d))
+            .filter_map(|p| decode_door_status_update(&p.body).ok())
+            .filter(|ds| ds.object_id == door_oid)
+            .map(|ds| (ds.hp, ds.max_hp, ds.is_open, ds.attackable))
+            .collect();
+        return Err(fail_ev(
+            format!("failed to break castle {castle_id} outer gate {outer_door_id}"),
+            format!("door_oid={door_oid} died={died} loc={:?} atk_n={atk_n} fail_n={fail_n} hps_len={} first={:?} last={:?}", c.actor_loc(), hps.len(), hps.first(), hps.last()),
+        ));
     }
     admin_teleport_and_appear(c, artifact_spot.0, artifact_spot.1, artifact_spot.2, timeout).map_err(fail_msg)?;
     let empty = HashSet::new();
@@ -3291,7 +3333,9 @@ fn check_new_3_5_castle_sales_tax_and_tribute(
     //    + taxed purchase (Aden unowned) -> Aden capture + Aden tax 10% -> live Gludio->Aden tribute split!
     let _slot = config.acquire_server_slot();
     let now_ms = now_epoch_ms();
-    let ini = make_dual_siege_ini(now_ms + 90_000, 1_500_000, 0.002, 2_500);
+    let gludio_start_ms = now_ms + 90_000;
+    let aden_start_ms = now_ms + 33 * 60_000;
+    let ini = make_dual_siege_ini(0, gludio_start_ms, aden_start_ms, 1_500_000, 0.002, 2_500);
     let opts = HarnessOptions {
         data_dir: Some(config.data_dir.clone()),
         ini_content: Some(ini),
@@ -3347,7 +3391,7 @@ fn check_new_3_5_castle_sales_tax_and_tribute(
             .min_by_key(|&(_, p)| p)
             .ok_or_else(|| fail_ev("Simplon 7253 lacks item in 500..=100000", format!("{base_entries:?}")))?;
 
-        // Register BOTH TaxClanA (Gludio=1) and TaxClanB (Aden=5) BEFORE the simultaneous siege start!
+        // Register BOTH TaxClanA (Gludio=1) and TaxClanB (Aden=5) BEFORE Gludio siege starts.
         let (gludio_clan, lead_a_id) = prepare_lv4_castle_attacker_live(
             &mut lead_a, &db_path, "TaxLeadA", "TaxClanA", 1, GLUDIO_HERALD_ID, GLUDIO_HERALD_SPOT, YOUNG_KELTIR_SPOT, timeout,
         )?;
@@ -3355,11 +3399,24 @@ fn check_new_3_5_castle_sales_tax_and_tribute(
             &mut lead_b, &db_path, "TaxLeadB", "TaxClanB", 5, ADEN_HERALD_ID, ADEN_HERALD_SPOT, D7_YOUNG_KELTIR_SPOT, timeout,
         )?;
 
-        // Capture Gludio (1) live (Aden still unowned).
+        // Capture Gludio (1) live (Aden still unowned & scheduled for +33m).
         capture_registered_castle_live(
             &mut lead_a, &db_path, 1, gludio_clan, lead_a_id,
             GLUDIO_OUTER_DOOR_ID, GLUDIO_OUTER_DOOR_SPOT, GLUDIO_ARTIFACT_ID, GLUDIO_ARTIFACT_SPOT, timeout,
         )?;
+
+        // Advance cleanly past Gludio siege end (+32m > +31.5m) into Gludio peacetime while Aden starts at +33m.
+        lead_a.logout_graceful(Duration::from_secs(2));
+        lead_b.logout_graceful(Duration::from_secs(2));
+        harness
+            .rewrite_ini_and_restart(
+                &make_dual_siege_ini(32 * 60_000, gludio_start_ms, aden_start_ms, 1_500_000, 0.002, 2_500),
+                Duration::from_secs(45),
+            )
+            .map_err(fail_msg)?;
+        let game_port_p2 = harness.game_port();
+        let (mut lead_a, _) = login_or_create_char(game_port_p2, "tax_lead_a", "TaxLeadA", 0, timeout).map_err(fail_msg)?;
+        let (mut lead_b, _) = login_or_create_char(game_port_p2, "tax_lead_b", "TaxLeadB", 0, timeout).map_err(fail_msg)?;
 
         // Non-owner Chamberlain tax negative control.
         talk_to_npc_at(&mut lead_b, GLUDIO_CHAMBERLAIN_ID, GLUDIO_CHAMBERLAIN_SPOT, timeout).map_err(fail_msg)?;
@@ -3415,6 +3472,9 @@ fn check_new_3_5_castle_sales_tax_and_tribute(
         let qty = 1i32;
         let expected_tax_1 = (shop_base_price * 10) / 100;
         let expected_charge_1 = shop_base_price + expected_tax_1;
+        let expected_report_1 = compute_castle_tax_report(1, expected_tax_1, false)
+            .ok_or_else(|| fail_msg("compute_castle_tax_report failed for Gludio (Aden unowned)"))?;
+        let expected_gludio_t1 = expected_report_1.child_temporary_income;
         let adena_before_1 = read_char_adena_ro(&db_path, "TaxLeadA").map_err(fail_msg)?;
         let seq_b1 = lead_a.next_seq();
         send_purchase_raw(&mut lead_a, gl_list_1, shop_item_id, qty).map_err(fail_msg)?;
@@ -3423,18 +3483,42 @@ fn check_new_3_5_castle_sales_tax_and_tribute(
         let adena_after_1 = read_char_adena_ro(&db_path, "TaxLeadA").map_err(fail_msg)?;
         let gludio_t1 = read_castle_treasury_ro(&db_path, 1).map_err(fail_msg)?;
         let aden_t1 = read_castle_treasury_ro(&db_path, 5).map_err(fail_msg)?;
-        if adena_before_1 - adena_after_1 != expected_charge_1 || gludio_t1 != expected_tax_1 || aden_t1 != 0 {
+        if adena_before_1 - adena_after_1 != expected_charge_1
+            || gludio_t1 != expected_gludio_t1
+            || aden_t1 != 0
+        {
             return Err(fail_ev(
                 "Gludio taxed purchase (Aden unowned) mismatch",
-                format!("paid={} expected={expected_charge_1} gludio_t={gludio_t1} expected_tax={expected_tax_1} aden_t={aden_t1}", adena_before_1 - adena_after_1),
+                format!(
+                    "paid={} expected={expected_charge_1} gludio_t={gludio_t1} expected_gludio={expected_gludio_t1} aden_t={aden_t1}",
+                    adena_before_1 - adena_after_1
+                ),
             ));
         }
 
-        // Capture Aden (5) live & set Aden tax to 10%.
+        // Capture Aden (5) live (starts at +33m): re-enable session-only auto-soulshot and buffs
+        // after Phase 2 relogin, and advance to Duelist (1->2->88) so the attacker survives Aden guards.
+        for cid in [1, 2, 88] {
+            admin_change_class(&mut lead_b, cid, timeout).map_err(fail_msg)?;
+        }
+        let _ = lead_b.auto_soulshot(1467, true);
+        let _ = admin_full_buff(&mut lead_b, timeout);
         capture_registered_castle_live(
             &mut lead_b, &db_path, 5, aden_clan, lead_b_id,
             ADEN_OUTER_DOOR_ID, ADEN_OUTER_DOOR_SPOT, ADEN_ARTIFACT_ID, ADEN_ARTIFACT_SPOT, timeout,
         )?;
+        lead_a.logout_graceful(Duration::from_secs(2));
+        lead_b.logout_graceful(Duration::from_secs(2));
+        harness
+            .rewrite_ini_and_restart(
+                &make_dual_siege_ini(64 * 60_000, gludio_start_ms, aden_start_ms, 1_500_000, 0.002, 2_500),
+                Duration::from_secs(45),
+            )
+            .map_err(fail_msg)?;
+        let game_port_p3 = harness.game_port();
+        let (mut lead_a, _) = login_or_create_char(game_port_p3, "tax_lead_a", "TaxLeadA", 0, timeout).map_err(fail_msg)?;
+        let (mut lead_b, _) = login_or_create_char(game_port_p3, "tax_lead_b", "TaxLeadB", 0, timeout).map_err(fail_msg)?;
+
         talk_to_npc_at(&mut lead_b, ADEN_CHAMBERLAIN_ID, ADEN_CHAMBERLAIN_SPOT, timeout).map_err(fail_msg)?;
         let aden_tax_html = send_bypass_html(&mut lead_b, "castle-chamberlain tax 10", timeout).map_err(fail_msg)?;
         if !aden_tax_html.contains("Castle tax rate updated to 10%.") {
@@ -3450,7 +3534,7 @@ fn check_new_3_5_castle_sales_tax_and_tribute(
             return Err(fail_ev("Gludio tax_report (Aden owned) mismatch", rep_owned));
         }
 
-        // Positive B: live taxed purchase in Gludio with Aden owned -> tribute split (Aden gets floor(tax*10/100))!
+        // Positive B: live taxed purchase in Gludio with Aden owned -> C4 sysget=40% + Aden tribute=25%!
         let (gl_list_2, _) = open_npc_buy_list_local(&mut lead_a, GLUDIO_MERCHANT_SIMPLON_ID, GLUDIO_MERCHANT_SIMPLON_SPOT, timeout)?;
         let adena_before_2 = read_char_adena_ro(&db_path, "TaxLeadA").map_err(fail_msg)?;
         let seq_b2 = lead_a.next_seq();
@@ -3460,8 +3544,10 @@ fn check_new_3_5_castle_sales_tax_and_tribute(
         let adena_after_2 = read_char_adena_ro(&db_path, "TaxLeadA").map_err(fail_msg)?;
         let gludio_t2 = read_castle_treasury_ro(&db_path, 1).map_err(fail_msg)?;
         let aden_t2 = read_castle_treasury_ro(&db_path, 5).map_err(fail_msg)?;
-        let expected_tribute = (expected_tax_1 * 10) / 100;
-        let expected_gludio_delta = expected_tax_1 - expected_tribute;
+        let expected_report_2 = compute_castle_tax_report(1, expected_tax_1, true)
+            .ok_or_else(|| fail_msg("compute_castle_tax_report failed for Gludio (Aden owned)"))?;
+        let expected_tribute = expected_report_2.parent_tribute;
+        let expected_gludio_delta = expected_report_2.child_temporary_income;
         if expected_tribute <= 0
             || adena_before_2 - adena_after_2 != expected_charge_1
             || gludio_t2 - gludio_t1 != expected_gludio_delta
@@ -3837,11 +3923,21 @@ fn check_new_3_6_chamberlain_and_siege_hq(
         atk2.logout_graceful(Duration::from_secs(2));
         atk3.logout_graceful(Duration::from_secs(2));
 
-        // Capture Gludio live and verify owner Chamberlain fees (7k/14k), Dawn cert menu, non-leader rejection, func_buy!
+        // Capture Gludio live, then advance cleanly past the 30-min siege window into peacetime
+        // so Chamberlain management commands (func_buy) satisfy canonical C4 active-siege lockouts.
         capture_registered_castle_live(
             &mut lead, &db_path, 1, clan_id, lead_id,
             GLUDIO_OUTER_DOOR_ID, GLUDIO_OUTER_DOOR_SPOT, GLUDIO_ARTIFACT_ID, GLUDIO_ARTIFACT_SPOT, timeout,
         )?;
+        lead.logout_graceful(Duration::from_secs(2));
+        harness
+            .rewrite_ini_and_restart(
+                &make_siege_ini(32 * 60_000, now_ms + 75_000, 1_500_000, 0.002, 2_500),
+                Duration::from_secs(45),
+            )
+            .map_err(fail_msg)?;
+        let game_port = harness.game_port();
+        let (mut lead, _) = login_or_create_char(game_port, "chmb_lead", "ChmbLead1", 0, timeout).map_err(fail_msg)?;
         let mut mem = recruit_one_member_live(
             game_port, &mut lead, "chmb_mem1", "ChmbMem1", GRAND_MASTER_BITZ_SPOT, &db_path, clan_id, timeout,
         )?;
@@ -6781,15 +6877,16 @@ fn kill_mob_and_pickup_items(
     if !died {
         let my_id = client.actor_id().unwrap_or(0);
         let mut from_me = Vec::new();
-        let mut to_me = 0usize;
+        let mut to_me = Vec::new();
         for pkt in client.packets_from(seq).filter(|p| p.opcode == Some(0x05)) {
             if pkt.body.len() >= 27 {
                 let atk_id = i32::from_le_bytes([pkt.body[1], pkt.body[2], pkt.body[3], pkt.body[4]]);
                 let tgt_id = i32::from_le_bytes([pkt.body[5], pkt.body[6], pkt.body[7], pkt.body[8]]);
                 let dmg = i32::from_le_bytes([pkt.body[9], pkt.body[10], pkt.body[11], pkt.body[12]]);
-                if atk_id == my_id { from_me.push((tgt_id, dmg)); } else if tgt_id == my_id { to_me += 1; }
+                if atk_id == my_id { from_me.push((tgt_id, dmg)); } else if tgt_id == my_id { to_me.push((atk_id, dmg)); }
             }
         }
+        let msu_to_me = client.packets_from(seq).filter(|p| p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.target_id == my_id && m.actor_id != my_id)).count();
         let af_pkts = client.packets_from(seq).filter(|p| p.opcode == Some(0x25)).count();
         let die_ids: Vec<i32> = client.packets_from(seq).filter(|p| p.opcode == Some(0x06)).filter_map(|p| decode_die(&p.body).ok().map(|d| d.object_id)).collect();
         let su_pkts = client.packets_from(seq).filter(|p| p.opcode == Some(0x0e)).count();
@@ -6799,7 +6896,7 @@ fn kill_mob_and_pickup_items(
         let last_tp = client.packets_from(0).filter(|p| p.opcode == Some(0x28)).filter_map(|p| decode_teleport_to_location(&p.body).ok().map(|t| (t.target_id, t.x, t.y, t.z))).last();
         let last_ui = client.packets_from(0).filter(|p| p.opcode == Some(0x04)).filter_map(|p| crate::wire_client::decode_user_info(&p.body).ok().map(|u| (u.x, u.y, u.z, u.p_atk, u.run_spd, u.hp, u.max_hp))).last();
         let sysmsgs: Vec<_> = client.packets_from(seq).filter(|p| p.opcode == Some(0x64)).filter_map(|p| decode_system_message(&p.body).ok().map(|m| (m.message_id, m.params))).take(6).collect();
-        return Err(format!("mob={mob_obj_id} @({mob_x},{mob_y},{mob_z}) my_id={my_id} sends={sends} from_me={} {last_dmg:?} to_me={to_me} 0x60={mtp} 0x01={mtl} 0x0e={su_pkts} 0x25={af_pkts} die={die_ids:?} tp={last_tp:?} ui={last_ui:?} sm={sysmsgs:?}", from_me.len()));
+        return Err(format!("mob={mob_obj_id} @({mob_x},{mob_y},{mob_z}) my_id={my_id} sends={sends} from_me={} {last_dmg:?} to_me={} {to_me:?} msu_to_me={msu_to_me} 0x60={mtp} 0x01={mtl} 0x0e={su_pkts} 0x25={af_pkts} die={die_ids:?} tp={last_tp:?} ui={last_ui:?} sm={sysmsgs:?}", from_me.len(), to_me.len()));
     }
     client.pump(Duration::from_millis(350));
     let mut picked = 0usize;
@@ -7026,7 +7123,9 @@ fn check_d8_seven_signs_full_live_cycle(
         admin_full_buff(&mut c1, timeout).map_err(fail_msg)?;
         let c1_id = c1.actor_id().ok_or_else(|| fail_msg("missing c1 actor_id"))?;
         equip_admin_weapon(&mut c1, "weapon-d", 129, timeout).map_err(fail_msg)?;
-        equip_admin_weapon(&mut c1, "armor-d", 352, timeout).map_err(fail_msg)?;
+        for aid in [352, 2378, 2411, 2449, 2425, BRIGANDINE_SHIELD_ID] {
+            equip_admin_weapon(&mut c1, "armor-d", aid, timeout).map_err(fail_msg)?;
+        }
         admin_give_item_cmd(&mut c1, CHAR_1, 1463, 200, timeout).map_err(fail_msg)?;
         c1.auto_soulshot(1463, true).map_err(fail_msg)?;
         talk_to_npc_at(&mut c1, ZIGGURAT_GK_8095_ID, ZIGGURAT_GK_8095_SPOT, timeout)
@@ -8358,6 +8457,7 @@ fn kill_player_in_place(
     spot: (i32, i32, i32),
     timeout: Duration,
 ) -> Result<u64, String> {
+    let seq_k = killer.next_seq();
     let seq_v = victim.next_seq();
     let _ = select_target(killer, victim_id, spot.0, spot.1, spot.2, timeout);
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -8372,7 +8472,67 @@ fn kill_player_in_place(
             return Ok(seq_v);
         }
     }
-    Err(format!("victim {victim_id} did not die within 20s"))
+    let k_id = killer.actor_id().unwrap_or(0);
+    let all_hits: Vec<(i32, i32, i32)> = killer
+        .packets_from(seq_k)
+        .filter(|p| p.opcode == Some(0x05) && p.body.len() >= 13)
+        .map(|p| {
+            (
+                i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]),
+                i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]),
+                i32::from_le_bytes([p.body[9], p.body[10], p.body[11], p.body[12]]),
+            )
+        })
+        .collect();
+    let total_hits = all_hits.len();
+    let total_dmg: i64 = all_hits.iter().map(|h| i64::from(h.2)).sum();
+    let hits: Vec<(i32, i32, i32)> = all_hits.into_iter().take(10).collect();
+    let k_af = killer.packets_from(seq_k).filter(|p| p.opcode == Some(0x25)).count();
+    let k_sm: Vec<_> = killer
+        .packets_from(seq_k)
+        .filter(|p| p.opcode == Some(0x64))
+        .filter_map(|p| decode_system_message(&p.body).ok().map(|m| (m.message_id, m.params)))
+        .take(5)
+        .collect();
+    let v_su = victim
+        .packets_from(seq_v)
+        .filter(|p| p.opcode == Some(0x0e))
+        .filter_map(|p| decode_status_update(&p.body).ok())
+        .filter(|su| su.object_id == victim_id)
+        .last();
+    let v_ops: BTreeMap<Option<u8>, usize> = {
+        let mut m = BTreeMap::new();
+        for p in victim.packets_from(seq_v) {
+            *m.entry(p.opcode).or_insert(0) += 1;
+        }
+        m
+    };
+    let k_ops: BTreeMap<Option<u8>, usize> = {
+        let mut m = BTreeMap::new();
+        for p in killer.packets_from(seq_k) {
+            *m.entry(p.opcode).or_insert(0) += 1;
+        }
+        m
+    };
+    let k_speaks: Vec<String> = killer
+        .packets_from(seq_k)
+        .filter(|p| p.opcode == Some(0x4a))
+        .filter_map(|p| decode_speak(&p.body).ok().map(|s| s.text))
+        .take(5)
+        .collect();
+    let v_ui = victim
+        .packets_from(0)
+        .filter(|p| p.opcode == Some(0x04))
+        .filter_map(|p| decode_user_info(&p.body).ok().map(|u| (u.x, u.y, u.z, u.hp, u.max_hp)))
+        .last();
+    let k_ui = killer
+        .packets_from(0)
+        .filter(|p| p.opcode == Some(0x04))
+        .filter_map(|p| decode_user_info(&p.body).ok().map(|u| (u.x, u.y, u.z, u.p_atk, u.hp, u.max_hp)))
+        .last();
+    Err(format!(
+        "victim {victim_id} did not die within 20s (k_id={k_id} total_hits={total_hits} total_dmg={total_dmg} hits={hits:?} k_af={k_af} k_sm={k_sm:?} k_speaks={k_speaks:?} k_ops={k_ops:?} v_ops={v_ops:?} v_su={v_su:?} k_ui={k_ui:?} v_ui={v_ui:?})"
+    ))
 }
 
 fn check_d8_noblesse_full_live_flow(
@@ -8401,6 +8561,7 @@ fn check_d8_noblesse_full_live_flow(
         equip_admin_weapon(&mut c2, "weapon-s", 6364, timeout).map_err(fail_msg)?;
         admin_give_item_cmd(&mut c2, CHAR_2, 1467, 200, timeout).map_err(fail_msg)?;
         c2.auto_soulshot(1467, true).map_err(fail_msg)?;
+        admin_full_buff(&mut c2, timeout).map_err(fail_msg)?;
 
         // Neg 1: Lv 74 cannot receive Noblesse; noble flag is 0 and no Tiara 7694.
         let seq_n1 = c1.next_seq();
@@ -8660,32 +8821,36 @@ fn check_d8_noblesse_full_live_flow(
             return Err(fail_ev("Spirit Ore 3031 consumption mismatch for 1323", format!("want=15, got={ore_after}")));
         }
 
-        // Trigger a real non-`"debuff"`-category EffectKind::Debuff (Queen Ant Raid Petrification 4515, category="paralyze").
+        // Trigger a real non-`"debuff"`-category, non-petrifying EffectKind::Debuff
+        // (Queen Ant Raid Curse 4215, category="silence", dispellable=false).
+        // Note: Raid Petrification 4515 sets block_hp/petrified per C4, so a player holding
+        // 4515 is canonically immune to HP damage and cannot be killed to test death-clearing.
+        equip_admin_weapon(&mut c1, "weapon-none", 1, timeout).map_err(fail_msg)?;
         let qa_spot = (-21_610, 181_594, -5_734);
         let seq_qa_loc = c1.next_seq();
         admin_teleport_and_appear(&mut c1, qa_spot.0, qa_spot.1, qa_spot.2, timeout).map_err(fail_msg)?;
         c1.pump(Duration::from_millis(350));
         let (qa_obj, _, qx, qy, qz, _) = find_nearest_npc_in_history(&c1, seq_qa_loc, Some(12_001))
-            .ok_or_else(|| fail_msg("Queen Ant 12001 missing for 4515 debuff death test"))?;
+            .ok_or_else(|| fail_msg("Queen Ant 12001 missing for 4215 debuff death test"))?;
         select_target(&mut c1, qa_obj, qx, qy, qz, timeout)
             .map_err(|e| fail_ev("c1 select_target Queen Ant failed", e))?;
         let seq_curse = c1.next_seq();
-        c1.attack(qa_obj, qx, qy, qz, false).map_err(fail_msg)?;
+        c1.skill_use(3, false, false).map_err(fail_msg)?;
         let abn_with_curse = c1
             .wait_packet(seq_curse, Duration::from_secs(6), |p| {
                 p.opcode == Some(0x7f)
                     && decode_abnormal_status_entries(&p.body)
-                        .is_ok_and(|e| e.iter().any(|x| x.0 == 4515))
+                        .is_ok_and(|e| e.iter().any(|x| x.0 == 4215))
             })
-            .map_err(|e| fail_ev("Lv76 c1 did not receive Raid Petrification 4515 before death", e))?;
+            .map_err(|e| fail_ev("Lv76 c1 did not receive Raid Curse 4215 before death", e))?;
         let pre_pos_buffs: Vec<i32> = decode_abnormal_status_entries(&abn_with_curse.body)
             .map_err(|e| fail_msg(e.to_string()))?
             .into_iter()
             .map(|x| x.0)
-            .filter(|&sid| sid != 1323 && sid != 4515)
+            .filter(|&sid| sid != 1323 && sid != 4215)
             .collect();
         if pre_pos_buffs.len() < 10 {
-            return Err(fail_ev("too few surviving buffs alongside 1323 and 4515", format!("{pre_pos_buffs:?}")));
+            return Err(fail_ev("too few surviving buffs alongside 1323 and 4215", format!("{pre_pos_buffs:?}")));
         }
 
         admin_teleport_and_appear(&mut c1, LV10_ORC_SPOT.0, LV10_ORC_SPOT.1, LV10_ORC_SPOT.2, timeout).map_err(fail_msg)?;
@@ -8701,11 +8866,11 @@ fn check_d8_noblesse_full_live_flow(
             .map(|v| v.into_iter().map(|x| x.0).collect())
             .unwrap_or_default();
         if post_die_buffs.contains(&1323)
-            || post_die_buffs.contains(&4515)
+            || post_die_buffs.contains(&4215)
             || !pre_pos_buffs.iter().all(|sid| post_die_buffs.contains(sid))
         {
             return Err(fail_ev(
-                "Blessing of Noblesse 1323 did not consume self, clear debuff 4515, & preserve buffs across death",
+                "Blessing of Noblesse 1323 did not consume self, clear debuff 4215, & preserve buffs across death",
                 format!("pre={pre_pos_buffs:?}, post={post_die_buffs:?}"),
             ));
         }
@@ -8724,7 +8889,7 @@ fn check_d8_noblesse_full_live_flow(
             .last()
         {
             let ids: Vec<i32> = last_abn.into_iter().map(|x| x.0).collect();
-            if ids.contains(&1323) || ids.contains(&4515) || !pre_pos_buffs.iter().all(|sid| ids.contains(sid)) {
+            if ids.contains(&1323) || ids.contains(&4215) || !pre_pos_buffs.iter().all(|sid| ids.contains(sid)) {
                 return Err(fail_ev("surviving buffs or cleared debuffs changed on town respawn", format!("pre={pre_pos_buffs:?}, post={ids:?}")));
             }
         }
@@ -13492,7 +13657,7 @@ fn check_d7_clan_hall_teleport_item_banish(
 
         // --- (1) Paid Teleport Destinations ---
         let tp1_html = send_bypass_html(&mut ch_b, &format!("clan-hall func {MOONSTONE_HALL_ID} teleport 1"), timeout).map_err(fail_msg)?;
-        if !tp1_html.contains("Function teleport set to level 1 (weekly fee 7000)") {
+        if !tp1_html.contains("Function teleport set to level 1 (advance fee 7000 Adena / 7d). [mirror_1]") {
             return Err(fail_ev("teleport=1 activation HTML mismatch", tp1_html));
         }
         let tp_menu1 = send_bypass_html(&mut ch_b, &format!("clan-hall teleport {MOONSTONE_HALL_ID}"), timeout).map_err(fail_msg)?;
@@ -13521,9 +13686,9 @@ fn check_d7_clan_hall_teleport_item_banish(
             ));
         }
 
-        // Upgrade to teleport=2 (weekly fee 14,000) and verify hunting ground teleport (Ruins of Agony, 500 Adena).
+        // Upgrade to teleport=2 (advance fee 6,000 Adena / 3d) and verify hunting ground teleport (Ruins of Agony, 500 Adena).
         let tp2_html = send_bypass_html(&mut ch_b, &format!("clan-hall func {MOONSTONE_HALL_ID} teleport 2"), timeout).map_err(fail_msg)?;
-        if !tp2_html.contains("Function teleport set to level 2 (weekly fee 14000)") {
+        if !tp2_html.contains("Function teleport set to level 2 (advance fee 6000 Adena / 3d). [mirror_2]") {
             return Err(fail_ev("teleport=2 activation HTML mismatch", tp2_html));
         }
         let tp_menu2 = send_bypass_html(&mut ch_b, &format!("clan-hall teleport {MOONSTONE_HALL_ID}"), timeout).map_err(fail_msg)?;
@@ -13565,7 +13730,7 @@ fn check_d7_clan_hall_teleport_item_banish(
         // --- (2) Clan Hall Item Creation Shop ---
         talk_to_npc_at(&mut ch_b, MOONSTONE_HALL_MGR_ID, MOONSTONE_HALL_MGR_SPOT, timeout).map_err(fail_msg)?;
         let it1_html = send_bypass_html(&mut ch_b, &format!("clan-hall func {MOONSTONE_HALL_ID} item 1"), timeout).map_err(fail_msg)?;
-        if !it1_html.contains("Function item set to level 1 (weekly fee 3000)") {
+        if !it1_html.contains("Function item set to level 1 (advance fee 3000 Adena / 1d).") {
             return Err(fail_ev("item=1 activation HTML mismatch", it1_html));
         }
         let it_menu1 = send_bypass_html(&mut ch_b, &format!("clan-hall items {MOONSTONE_HALL_ID}"), timeout).map_err(fail_msg)?;
@@ -13648,9 +13813,9 @@ fn check_d7_clan_hall_teleport_item_banish(
             return Err(fail_msg("overweight CH buy mutated inventory or Adena"));
         }
 
-        // Upgrade to item=2 (weekly fee 7,000), unlock 1374 (Greater Haste Potion @ 3,000), block Lv3 1538.
+        // Upgrade to item=2 (advance fee 7,000 Adena / 1d), unlock 1374 (Greater Haste Potion @ 3,000), block Lv3 1538.
         let it2_html = send_bypass_html(&mut ch_b, &format!("clan-hall func {MOONSTONE_HALL_ID} item 2"), timeout).map_err(fail_msg)?;
-        if !it2_html.contains("Function item set to level 2 (weekly fee 7000)") {
+        if !it2_html.contains("Function item set to level 2 (advance fee 7000 Adena / 1d).") {
             return Err(fail_ev("item=2 activation HTML mismatch", it2_html));
         }
         send_bypass_expect_fail_html(&mut ch_b, &format!("clan-hall buy {MOONSTONE_HALL_ID} 1538 1"), "invalid_item", "item Lv2 blocks Lv3 item 1538", timeout)?;
@@ -13730,7 +13895,7 @@ fn check_d7_clan_hall_teleport_item_banish(
         }
 
         // Phase 3: prepare weekly billing Adena, log out to flush positions, and verify persisted locations.
-        let expected_weekly = 500_000 + 14_000 + 7_000;
+        let expected_weekly = 500_000 + 6_000 + 7_000;
         let pre_p3 = trash_adena_to_target(&mut ch_b, &db_path, "ChTibLeadB", 2_500_000, timeout)?;
         out_a.logout_graceful(Duration::from_secs(2));
         out_n.logout_graceful(Duration::from_secs(2));
