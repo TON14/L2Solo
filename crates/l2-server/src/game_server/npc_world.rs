@@ -1118,6 +1118,14 @@ pub(super) fn sample_territory_point(
     ((sx / count) as i32, (sy / count) as i32, z)
 }
 
+/// Castle default teleporters (`12325..=12341`) carry canonical `Monster`
+/// template kind in data catalogs, so normalize spawned instances to
+/// non-attackable `Citizen` templates to prevent players or bots from attacking them.
+#[inline]
+fn is_castle_default_teleporter(self_id: u32) -> bool {
+    (12325..=12341).contains(&self_id)
+}
+
 pub(super) fn spawn_instance_from_blueprint(
     npc_world: &mut NpcWorld,
     hot_world: &mut HotWorldEngine,
@@ -1134,7 +1142,17 @@ pub(super) fn spawn_instance_from_blueprint_with_geodata(
     blueprint: &Arc<SpawnBlueprint>,
     geodata: Option<&mut super::geodata::NativeGeodata>,
 ) -> Option<(u32, i32, i32, i32)> {
-    let tmpl = &blueprint.template;
+    let tmpl: Arc<NpcTemplate> = if is_castle_default_teleporter(blueprint.template.self_id)
+        && blueprint.template.is_attackable()
+    {
+        let mut cloned = (*blueprint.template).clone();
+        cloned.kind = "Citizen".to_string();
+        cloned.hostile = false;
+        Arc::new(cloned)
+    } else {
+        Arc::clone(&blueprint.template)
+    };
+    let tmpl = &tmpl;
     let (loc_x, loc_y, loc_z, head) = if let Some(c) = blueprint.fixed_coord {
         let roll = if tmpl.kind == "Monster" && c.head == 0 {
             npc_world.rng.next_f64()
@@ -5911,5 +5929,89 @@ mod random_spawn_tests {
         assert_eq!(removed, 4);
         let third = spawn_dynamic_extra_by_trigger(&wd, trigger, &mut nw, &mut hot, &mut grid);
         assert_eq!(third, 4, "re-trigger after despawn must cleanly respawn all 4");
+    }
+
+    #[test]
+    fn castle_default_teleporters_spawn_as_non_attackable_citizen() {
+        let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let wd = LoadedWorldData::load_from_dir(&data_dir).expect("load world data");
+        let mut nw = NpcWorld::new(7);
+        let mut hot = HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        let mut grid = SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        let bounds: Arc<[NpcTerritoryBound]> = Arc::from(Vec::new());
+
+        for self_id in 12325..=12341_u32 {
+            let mut tmpl = wd
+                .npc_templates
+                .get(&self_id)
+                .unwrap_or_else(|| panic!("missing teleporter template {self_id}"))
+                .as_ref()
+                .clone();
+            assert_eq!(tmpl.kind, "Monster", "canonical template {self_id} should be Monster");
+            tmpl.hostile = true;
+            let bp = Arc::new(SpawnBlueprint {
+                template: Arc::new(tmpl),
+                fixed_coord: Some(crate::data_loader::NpcSpawnCoord {
+                    loc_x: -18968,
+                    loc_y: 112081,
+                    loc_z: -2724,
+                    head: 16384,
+                }),
+                bounds: Arc::clone(&bounds),
+                respawn_sec: 10800,
+                bias_sec: 0,
+                period: SpawnPeriod::Always,
+                aggro_radius: 500.0,
+                clan_name: Arc::from(""),
+                help_radius: 0.0,
+                has_spoils: false,
+            });
+            let (oid, _, _, _) =
+                spawn_instance_from_blueprint(&mut nw, &mut hot, &mut grid, &bp)
+                    .expect("teleporter must spawn");
+            let npc = nw.npcs.get(&oid).expect("spawned teleporter instance");
+            assert_eq!(npc.template.kind, "Citizen", "{self_id} must clone to Citizen");
+            assert!(!npc.template.hostile, "{self_id} must be non-hostile");
+            assert!(!npc.template.is_attackable(), "{self_id} must not be attackable");
+            let snap = hot.get_entity(oid).expect("hot entity");
+            assert_eq!(snap.flags & FLAG_HOSTILE, 0, "{self_id} must not carry FLAG_HOSTILE");
+            assert_eq!(snap.aggro_radius, 0.0, "{self_id} must have zero aggro radius");
+        }
+
+        // Negative control: hostile Monster template stays attackable and hostile.
+        let mut control_tmpl = wd
+            .npc_templates
+            .get(&5198)
+            .expect("control Gremlin template")
+            .as_ref()
+            .clone();
+        control_tmpl.kind = "Monster".to_string();
+        control_tmpl.hostile = true;
+        let control_bp = Arc::new(SpawnBlueprint {
+            template: Arc::new(control_tmpl),
+            fixed_coord: Some(crate::data_loader::NpcSpawnCoord {
+                loc_x: -18968,
+                loc_y: 112081,
+                loc_z: -2724,
+                head: 0,
+            }),
+            bounds,
+            respawn_sec: 60,
+            bias_sec: 0,
+            period: SpawnPeriod::Always,
+            aggro_radius: 500.0,
+            clan_name: Arc::from(""),
+            help_radius: 0.0,
+            has_spoils: false,
+        });
+        let (control_oid, _, _, _) =
+            spawn_instance_from_blueprint(&mut nw, &mut hot, &mut grid, &control_bp)
+                .expect("control mob must spawn");
+        let control = nw.npcs.get(&control_oid).expect("control instance");
+        assert_eq!(control.template.kind, "Monster");
+        assert!(control.template.is_attackable());
+        let control_snap = hot.get_entity(control_oid).expect("control hot entity");
+        assert_ne!(control_snap.flags & FLAG_HOSTILE, 0);
+        assert_eq!(control_snap.aggro_radius, 500.0);
     }
 }

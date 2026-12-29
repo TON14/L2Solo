@@ -8331,11 +8331,11 @@ mod tests {
 
         // Verify the NPC reward catalog is loaded in DataCache.npcRewards order:
         // quest-NPC rewards, rewards.json (minus 135), all 52 per-zone files, and
-        // the GrandBosses.epicDrops overlay. The catalog has 3769 unique NPC rows
+        // the GrandBosses.epicDrops overlay. The catalog has 3808 unique NPC rows
         // (+3 Grand Bosses: Baium 12372, Zaken 12374, Valakas 12899;
-        // +293 c4_missing_active_npcs.json incl. NPC 860; +98 c4_unspawned_npcs.json).
-        assert_eq!(world.static_world.reward_rows_len(), 3769);
-        assert_eq!(world.static_world.rewards_len(), 3769);
+        // +293 c4_missing_active_npcs.json incl. NPC 860; +137 c4_unspawned_npcs.json).
+        assert_eq!(world.static_world.reward_rows_len(), 3808);
+        assert_eq!(world.static_world.rewards_len(), 3808);
         let gremlin_reward = world.static_world.get_reward(5198).expect("Gremlin reward");
         assert_eq!(gremlin_reward.rewards.len(), 1);
         let gremlin_adena = &gremlin_reward.rewards[0];
@@ -8867,7 +8867,7 @@ mod tests {
         // + 33 templates in c4_missing_active_npcs.json (1 divine + 27 castle_guard + 5 human) = 4,142
         // (race_stat stays 1,242; undead stays 1,046).
         // + 711 templates in c4_unspawned_templates.json (697 non-empty race = 4,839;
-        //   +282 race_stat = 1,524; +37 undead = 1,083).
+        //   +300 race_stat = 1,542; +37 undead = 1,083).
         assert_eq!(
             templates.iter().filter(|t| !t.race.is_empty()).count(),
             4839,
@@ -8878,7 +8878,7 @@ mod tests {
                 .iter()
                 .filter(|t| l2_hot_combat_core::race_stat(&t.race).is_some())
                 .count(),
-            1524,
+            1542,
             "templates mapping to a race bonus stat"
         );
         assert_eq!(
@@ -9664,10 +9664,18 @@ mod tests {
             }
         }
 
-        // Handoffs: 13187..=13192 are Citizen; 860 Seal Angel present; Anakazel/Halisha/Sepulcher mobile mobs hostile.
+        // Handoffs: 13187..=13192 carry canonical Monster kind (cloned to Citizen at spawn
+        // by sepulchers.rs); 12325..=12341 carry canonical Monster kind (cloned to Citizen
+        // at spawn by npc_world.rs); 860 Seal Angel present; Anakazel/Halisha are non-hostile
+        // while Sepulcher mobile mobs remain hostile with explicit zero aggro range.
         for id in 13187..=13192_u32 {
             let t = world.npc_templates.get(&id).expect("sepulcher keeper template");
-            assert_eq!(t.kind, "Citizen", "expected {id} to be Citizen");
+            assert_eq!(t.kind, "Monster", "expected {id} to have canonical Monster kind");
+            assert!(!t.hostile, "expected {id} to be non-hostile");
+        }
+        for id in 12325..=12341_u32 {
+            let t = world.npc_templates.get(&id).expect("castle default teleporter template");
+            assert_eq!(t.kind, "Monster", "expected {id} to have canonical Monster kind");
             assert!(!t.hostile, "expected {id} to be non-hostile");
         }
         let seal_angel = world.npc_templates.get(&860).expect("860 Seal Angel template");
@@ -9675,12 +9683,55 @@ mod tests {
         assert_eq!(seal_angel.level, 73);
         assert!(seal_angel.hostile);
         assert_eq!(seal_angel.race, "divine");
-        for id in (10333..=10338_u32).chain([10339, 10342, 10346, 10349, 12955, 13047, 13065]) {
+        for id in (10333..=10338_u32).chain([10339, 10342, 10346, 10349]) {
+            assert!(
+                !world.npc_templates.get(&id).expect("boss template").hostile,
+                "expected {id} to be non-hostile"
+            );
+        }
+        for id in [12955_u32, 13047, 13065] {
             assert!(
                 world.npc_templates.get(&id).expect("template").hostile,
                 "expected {id} to be hostile"
             );
+            assert_eq!(
+                world.npc_aggro_ranges.get(&id).copied(),
+                Some(0.0),
+                "expected {id} to have explicit zero aggro range"
+            );
         }
+        for (id, expected_clan) in [
+            (12578_u32, "door_clan, innadrile_siege_clan"),
+            (12798, "door_clan, godad_siege_clan"),
+            (12722, "door_clan, mercenary_siege_clan"),
+        ] {
+            let clan = world.npc_clans.get(&id).expect("siege clan metadata");
+            assert_eq!(clan.clan_name, expected_clan, "clan for {id}");
+            assert_eq!(clan.help_radius, 1200.0, "help_radius for {id}");
+        }
+        for (npc_id, skill_id, level) in [
+            (12672_u32, 4078_u32, 3_u32),
+            (12675, 4087, 3),
+            (12677, 4244, 3),
+            (12681, 4073, 4),
+            (12725, 4027, 1),
+            (12726, 4026, 1),
+            (13226, 4572, 3),
+        ] {
+            assert!(
+                world
+                    .npc_combat_skills
+                    .get(&npc_id)
+                    .is_some_and(|skills| skills.iter().any(|s| s.self_id == skill_id && s.level == level)),
+                "expected NPC {npc_id} combat skills to include {skill_id} lv {level}"
+            );
+        }
+        let slash = world.npc_combat_skills[&13226]
+            .iter()
+            .find(|s| s.self_id == 4572)
+            .expect("13226 must carry 4572");
+        assert_eq!(slash.power, 438.0, "4572 lv 3 canonical power");
+        assert_eq!(slash.reuse_ms, 30_000.0, "4572 canonical reuse_ms");
         assert!(
             !world.npc_templates.get(&13031).expect("controller 13031").hostile,
             "immobile room controller 13031 must stay non-hostile"

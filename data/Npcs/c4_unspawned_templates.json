@@ -4216,7 +4216,7 @@
       "sp": 993
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -4279,7 +4279,7 @@
       "sp": 91
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -4720,7 +4720,7 @@
       "sp": 69
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -6925,7 +6925,7 @@
       "sp": 207
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -6988,7 +6988,7 @@
       "sp": 243
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -7051,7 +7051,7 @@
       "sp": 141
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -7114,7 +7114,7 @@
       "sp": 255
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -7177,7 +7177,7 @@
       "sp": 376
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -7303,7 +7303,7 @@
       "sp": 830
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -12973,7 +12973,7 @@
       "sp": 0
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -15997,7 +15997,7 @@
       "sp": 0
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -16060,7 +16060,7 @@
       "sp": 0
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -16123,7 +16123,7 @@
       "sp": 0
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -16186,7 +16186,7 @@
       "sp": 0
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -16249,7 +16249,7 @@
       "sp": 0
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -16312,7 +16312,7 @@
       "sp": 0
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -17320,7 +17320,7 @@
       "sp": 0
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -17635,7 +17635,7 @@
       "sp": 0
     },
     "traits": {
-      "race": "bug",
+      "race": "insect",
       "undead": false
     }
   },
@@ -27833,7 +27833,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -27896,7 +27896,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -27959,7 +27959,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -28022,7 +28022,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -28085,7 +28085,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -28148,7 +28148,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -28211,7 +28211,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -28274,7 +28274,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -28337,7 +28337,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -28400,7 +28400,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -28463,7 +28463,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -28526,7 +28526,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -28589,7 +28589,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, innadrile_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -32495,7 +32495,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -32558,7 +32558,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -32621,7 +32621,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -32747,7 +32747,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -32810,7 +32810,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -32873,7 +32873,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -32936,7 +32936,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33062,7 +33062,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33125,7 +33125,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33188,7 +33188,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33251,7 +33251,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33377,7 +33377,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33440,7 +33440,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33503,7 +33503,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33566,7 +33566,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33692,7 +33692,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33755,7 +33755,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33818,7 +33818,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -33881,7 +33881,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34007,7 +34007,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34070,7 +34070,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34133,7 +34133,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34196,7 +34196,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34322,7 +34322,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34385,7 +34385,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34448,7 +34448,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34511,7 +34511,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34637,7 +34637,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34700,7 +34700,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34763,7 +34763,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34826,7 +34826,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -34952,7 +34952,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -35015,7 +35015,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -35078,7 +35078,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, mercenary_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -35708,7 +35708,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -35771,7 +35771,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -35834,7 +35834,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -35897,7 +35897,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -35960,7 +35960,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36023,7 +36023,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36086,7 +36086,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36149,7 +36149,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36212,7 +36212,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36275,7 +36275,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36338,7 +36338,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36401,7 +36401,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36464,7 +36464,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36527,7 +36527,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36590,7 +36590,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
@@ -36653,7 +36653,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "door_clan",
+      "clanName": "door_clan, godad_siege_clan",
       "helpRadius": 1200
     },
     "rewards": {
