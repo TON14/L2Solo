@@ -33,7 +33,7 @@ pub use effects::{
     HP_REGEN_UP_SKILL_IDS, STACK_FAMILY_ORDER_STATS,
     is_effect_active,
     limit_packet_effects, npc_effect_adjusted, ordered_effect_indices, resolve_effect_stack_order,
-    select_slot_evictions, should_persist_effect_all, skill_reflect_allowed, skill_reflects,
+    select_slot_evictions, should_persist_effect_all, skill_reflect_allowed,
     residence_regen_rate,
     EffectImpairments, EffectKind,
     EffectStackMeta, EffectStatModifiers, ABNORMAL_MASK_BLEED, ABNORMAL_MASK_PARALYZE,

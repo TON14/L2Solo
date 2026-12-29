@@ -24,19 +24,6 @@ pub mod pet_rules;
 pub mod pvp;
 pub mod skills_buffs;
 
-/// Integer weight penalty grade `0..=4` as `u32`.
-#[inline]
-pub fn weight_penalty_grade_u64(load: u64, max_load: u64) -> u32 {
-    u32::from(weight_penalty_grade(load, max_load))
-}
-
-/// Floating-point weight penalty grade `0..=4` with exact NaN/Inf/integer/ratio semantics
-/// (`50% / 66.6% / 80% / 100%` thresholds via `canonical_weight_penalty_grade_f64`).
-#[inline]
-pub fn weight_penalty_grade_f64(load: f64, max_load: f64) -> u32 {
-    u32::from(canonical_weight_penalty_grade_f64(load, max_load))
-}
-
 /// Canonical C4 v2.1 Weight Penalty (Skill `4270`) grade `0..=4` using exact
 /// cross-multiplied integer arithmetic matching `C4Spec.Stats.weightGrade`:
 /// - `< 50%` -> `0`
@@ -105,15 +92,6 @@ pub fn canonical_weight_penalty_grade_f64(load: f64, max_load: f64) -> u8 {
     } else {
         0
     }
-}
-
-/// Canonical C4 v2.1 Weight Penalty effects matching `C4Spec.Stats`:
-/// `(grade, run_spd_pct, regen_pct, blocks_combat, blocks_move)`.
-/// Run speed: `(100, 100, 50, 50, 0)`, regen: `(100, 50, 50, 50, 10)`,
-/// combat never blocked, Lv4 blocks movement.
-#[inline]
-pub fn canonical_weight_penalty_effects(load: f64, max_load: f64) -> (u8, u32, u32, bool, bool) {
-    canonical_weight_penalty_effects_with_bonus(load, max_load, 0.0)
 }
 
 /// Canonical C4 v2.1 Weight Penalty grade with a `p_weight_penalty` threshold
@@ -366,19 +344,6 @@ pub fn calc_resurrect_restore_pct(base_power: f64, caster_wit: i32) -> f64 {
     } else {
         let cap = (base_power + 20.0).min(100.0);
         scaled.clamp(base_power, cap)
-    }
-}
-
-/// Chronicle 4 debuff target base-stat resistance multiplier: `max(0, 2 - sqrt(statBonus))`.
-/// When `resist_stat == STAT_NONE` (or invalid), returns `1.0`.
-#[inline]
-pub fn debuff_stat_resist_multiplier(resist_stat: u8, target_stat_val: i32) -> f64 {
-    match resist_stat {
-        STAT_CON | STAT_MEN | STAT_WIT => {
-            let bonus = base_stat_mod(resist_stat, target_stat_val).max(0.0);
-            (2.0 - bonus.sqrt()).max(0.0)
-        }
-        _ => 1.0,
     }
 }
 
@@ -1015,9 +980,6 @@ mod tests {
             50.0, false, 0.0, 1.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_CON, 43,
         );
         assert!((rate - 37.0).abs() < 1e-9, "got {rate}");
-        // Retained helper still computes multiplicative resistance.
-        let mult = debuff_stat_resist_multiplier(STAT_CON, 43);
-        assert!((mult - 0.743019486).abs() < 1e-6);
 
         // Vulnerability 1.2x on high base chance must still clamp to 95.0 (C4 [0%, 95%] range).
         let clamped = calc_skill_effect_success_rate(
@@ -1220,50 +1182,21 @@ mod tests {
     }
 
     #[test]
-    fn weight_penalty_grade_f64_and_u64_cover_thresholds_and_edge_cases() {
-        assert_eq!(weight_penalty_grade_u64(0, 1000), 0);
-        assert_eq!(weight_penalty_grade_u64(499, 1000), 0);
-        assert_eq!(weight_penalty_grade_u64(500, 1000), 1);
-        assert_eq!(weight_penalty_grade_u64(665, 1000), 1);
-        assert_eq!(weight_penalty_grade_u64(666, 1000), 2);
-        assert_eq!(weight_penalty_grade_u64(45_953, 69_000), 1);
-        assert_eq!(weight_penalty_grade_u64(45_954, 69_000), 2);
-        assert_eq!(weight_penalty_grade_u64(2, 3), 2);
-        assert_eq!(weight_penalty_grade_u64(799, 1000), 2);
-        assert_eq!(weight_penalty_grade_u64(800, 1000), 3);
-        assert_eq!(weight_penalty_grade_u64(999, 1000), 3);
-        assert_eq!(weight_penalty_grade_u64(1000, 1000), 4);
-        assert_eq!(weight_penalty_grade_u64(1500, 1000), 4);
-        assert_eq!(weight_penalty_grade_u64(500, 0), 0);
-
-        assert_eq!(weight_penalty_grade_f64(0.0, 100.0), 0);
-        assert_eq!(weight_penalty_grade_f64(49.6, 100.0), 0);
-        assert_eq!(weight_penalty_grade_f64(50.0, 100.0), 1);
-        assert_eq!(weight_penalty_grade_f64(66.5, 100.0), 1);
-        assert_eq!(weight_penalty_grade_f64(66.6, 100.0), 2);
-        assert_eq!(weight_penalty_grade_f64(66.7, 100.0), 2);
-        assert_eq!(weight_penalty_grade_f64(79.9, 100.0), 2);
-        assert_eq!(weight_penalty_grade_f64(80.0, 100.0), 3);
-        assert_eq!(weight_penalty_grade_f64(99.6, 100.0), 3);
-        assert_eq!(weight_penalty_grade_f64(100.0, 100.0), 4);
-        assert_eq!(weight_penalty_grade_f64(150.0, 100.0), 4);
-        assert_eq!(weight_penalty_grade_f64(500.0, 0.0), 0);
-        assert_eq!(weight_penalty_grade_f64(0.0, 0.0), 0);
-        assert_eq!(weight_penalty_grade_f64(-10.0, 100.0), 0);
-        assert_eq!(weight_penalty_grade_f64(f64::NAN, 100.0), 0);
-        assert_eq!(weight_penalty_grade_f64(50.0, f64::NAN), 0);
-        assert_eq!(weight_penalty_grade_f64(f64::INFINITY, f64::INFINITY), 0);
-        assert_eq!(weight_penalty_grade_f64(50.0, f64::INFINITY), 0);
-        assert_eq!(weight_penalty_grade_f64(f64::INFINITY, 100.0), 4);
-        // Fractional ratio just below/at 333/500 (66.6%)
-        assert_eq!(weight_penalty_grade_f64(0.665_999, 1.0), 1);
-        assert_eq!(weight_penalty_grade_f64(0.666_000, 1.0), 2);
-        // Very tiny positive max_load producing non-finite ratio -> grade 4
-        assert_eq!(weight_penalty_grade_f64(1e300, 1e-300), 4);
-    }
-
-    #[test]
     fn canonical_weight_penalty_matches_c4_333_500_thresholds_and_effects() {
+        assert_eq!(weight_penalty_grade(0, 1000), 0);
+        assert_eq!(weight_penalty_grade(499, 1000), 0);
+        assert_eq!(weight_penalty_grade(500, 1000), 1);
+        assert_eq!(weight_penalty_grade(665, 1000), 1);
+        assert_eq!(weight_penalty_grade(666, 1000), 2);
+        assert_eq!(weight_penalty_grade(45_953, 69_000), 1);
+        assert_eq!(weight_penalty_grade(45_954, 69_000), 2);
+        assert_eq!(weight_penalty_grade(2, 3), 2);
+        assert_eq!(weight_penalty_grade(799, 1000), 2);
+        assert_eq!(weight_penalty_grade(800, 1000), 3);
+        assert_eq!(weight_penalty_grade(999, 1000), 3);
+        assert_eq!(weight_penalty_grade(1000, 1000), 4);
+        assert_eq!(weight_penalty_grade(1500, 1000), 4);
+        assert_eq!(weight_penalty_grade(500, 0), 0);
         assert_eq!(canonical_weight_penalty_grade_u64(0, 1000), 0);
         assert_eq!(canonical_weight_penalty_grade_u64(499, 1000), 0);
         assert_eq!(canonical_weight_penalty_grade_u64(500, 1000), 1);
@@ -1275,15 +1208,35 @@ mod tests {
         assert_eq!(canonical_weight_penalty_grade_u64(1000, 1000), 4);
         assert_eq!(canonical_weight_penalty_grade_u64(7505 * 6, 67620), 1);
         assert_eq!(canonical_weight_penalty_grade_u64(7506 * 6, 67620), 2);
+        assert_eq!(canonical_weight_penalty_grade_f64(0.0, 100.0), 0);
+        assert_eq!(canonical_weight_penalty_grade_f64(49.6, 100.0), 0);
+        assert_eq!(canonical_weight_penalty_grade_f64(50.0, 100.0), 1);
         assert_eq!(canonical_weight_penalty_grade_f64(665.9, 1000.0), 1);
         assert_eq!(canonical_weight_penalty_grade_f64(666.0, 1000.0), 2);
+        assert_eq!(canonical_weight_penalty_grade_f64(66.5, 100.0), 1);
+        assert_eq!(canonical_weight_penalty_grade_f64(66.6, 100.0), 2);
+        assert_eq!(canonical_weight_penalty_grade_f64(66.7, 100.0), 2);
+        assert_eq!(canonical_weight_penalty_grade_f64(79.9, 100.0), 2);
+        assert_eq!(canonical_weight_penalty_grade_f64(80.0, 100.0), 3);
+        assert_eq!(canonical_weight_penalty_grade_f64(99.6, 100.0), 3);
+        assert_eq!(canonical_weight_penalty_grade_f64(100.0, 100.0), 4);
+        assert_eq!(canonical_weight_penalty_grade_f64(150.0, 100.0), 4);
+        assert_eq!(canonical_weight_penalty_grade_f64(500.0, 0.0), 0);
+        assert_eq!(canonical_weight_penalty_grade_f64(0.0, 0.0), 0);
+        assert_eq!(canonical_weight_penalty_grade_f64(-10.0, 100.0), 0);
         assert_eq!(canonical_weight_penalty_grade_f64(f64::NAN, 100.0), 0);
+        assert_eq!(canonical_weight_penalty_grade_f64(50.0, f64::NAN), 0);
+        assert_eq!(canonical_weight_penalty_grade_f64(f64::INFINITY, f64::INFINITY), 0);
+        assert_eq!(canonical_weight_penalty_grade_f64(50.0, f64::INFINITY), 0);
         assert_eq!(canonical_weight_penalty_grade_f64(f64::INFINITY, 100.0), 4);
-        assert_eq!(canonical_weight_penalty_effects(10.0, 100.0), (0, 100, 100, false, false));
-        assert_eq!(canonical_weight_penalty_effects(50.0, 100.0), (1, 100, 50, false, false));
-        assert_eq!(canonical_weight_penalty_effects(666.0, 1000.0), (2, 50, 50, false, false));
-        assert_eq!(canonical_weight_penalty_effects(80.0, 100.0), (3, 50, 50, false, false));
-        assert_eq!(canonical_weight_penalty_effects(100.0, 100.0), (4, 0, 10, false, true));
+        assert_eq!(canonical_weight_penalty_grade_f64(0.665_999, 1.0), 1);
+        assert_eq!(canonical_weight_penalty_grade_f64(0.666_000, 1.0), 2);
+        assert_eq!(canonical_weight_penalty_grade_f64(1e300, 1e-300), 4);
+        assert_eq!(canonical_weight_penalty_effects_with_bonus(10.0, 100.0, 0.0), (0, 100, 100, false, false));
+        assert_eq!(canonical_weight_penalty_effects_with_bonus(50.0, 100.0, 0.0), (1, 100, 50, false, false));
+        assert_eq!(canonical_weight_penalty_effects_with_bonus(666.0, 1000.0, 0.0), (2, 50, 50, false, false));
+        assert_eq!(canonical_weight_penalty_effects_with_bonus(80.0, 100.0, 0.0), (3, 50, 50, false, false));
+        assert_eq!(canonical_weight_penalty_effects_with_bonus(100.0, 100.0, 0.0), (4, 0, 10, false, true));
     }
 
     #[test]

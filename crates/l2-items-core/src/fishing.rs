@@ -125,14 +125,7 @@ impl FishingGrade {
 
     /// Fishing shot item skill ID corresponding to this grade (`2181..=2186`).
     pub const fn shot_skill_id(self) -> i32 {
-        match self {
-            Self::None => 2181,
-            Self::D => 2182,
-            Self::C => 2183,
-            Self::B => 2184,
-            Self::A => 2185,
-            Self::S => 2186,
-        }
+        FISHING_SHOT_SKILL_IDS[self as usize]
     }
 }
 
@@ -165,7 +158,7 @@ pub const fn fishing_shot_grade(self_id: i32) -> Option<FishingGrade> {
 /// Returns the charge skill ID (`2181..=2186`) for a fishing shot item ID.
 pub const fn fishing_shot_skill_id(self_id: i32) -> Option<i32> {
     match fishing_shot_grade(self_id) {
-        Some(grade) => Some(grade.shot_skill_id()),
+        Some(grade) => Some(FISHING_SHOT_SKILL_IDS[grade as usize]),
         None => None,
     }
 }

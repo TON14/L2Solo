@@ -955,7 +955,12 @@ pub const SPAWN_AGGRO_DELAY_BUCKETS: u32 = 5;
 /// `{3000, 4000, 5000, 6000, 7000}` ms.
 #[inline]
 pub const fn sample_spawn_aggro_delay_ms(roll: u32) -> u64 {
-    SPAWN_AGGRO_DELAY_MIN_MS + ((roll % SPAWN_AGGRO_DELAY_BUCKETS) as u64) * 1_000
+    let delay = SPAWN_AGGRO_DELAY_MIN_MS + ((roll % SPAWN_AGGRO_DELAY_BUCKETS) as u64) * 1_000;
+    if delay > SPAWN_AGGRO_DELAY_MAX_MS {
+        SPAWN_AGGRO_DELAY_MAX_MS
+    } else {
+        delay
+    }
 }
 
 /// Whether a newly spawned attackable with `spawn_at_ms` and sampled `delay_ms`

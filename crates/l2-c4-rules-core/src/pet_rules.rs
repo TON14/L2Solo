@@ -92,25 +92,6 @@ pub fn evaluate_pet_hunger_lifecycle_with_delays(
     PetHungerAction::None
 }
 
-/// Evaluates pet starvation / offline-owner recall transitions in C4 precedence order:
-/// offline owner recall (`60 s`) > starvation delete (`300 s`) > starvation warning (`240 s`).
-#[inline]
-pub fn evaluate_pet_hunger_lifecycle(
-    fed: i64,
-    starving_elapsed_ms: Option<u64>,
-    warning_sent: bool,
-    owner_offline_elapsed_ms: Option<u64>,
-) -> PetHungerAction {
-    evaluate_pet_hunger_lifecycle_with_delays(
-        fed,
-        starving_elapsed_ms,
-        warning_sent,
-        owner_offline_elapsed_ms,
-        PET_STARVATION_WARN_MS,
-        PET_STARVATION_DELETE_MS,
-    )
-}
-
 /// Exact ECMAScript `Math.round(x)` semantics (ties round toward `+infinity`).
 #[inline]
 fn js_round(x: f64) -> f64 {
@@ -477,57 +458,6 @@ pub struct PetXpRatesOutcome {
     pub max_exp: i64,
 }
 
-/// Applies EXP/SP rate multipliers to `(gain_exp, gain_sp)` and adds them to
-/// `(current_exp, current_sp)`, clamping to `max_exp` (from `table`) and `i32::MAX` for SP.
-pub fn apply_pet_xp_gain(
-    table: &[(i64, i64)],
-    current_exp: i64,
-    current_sp: i64,
-    gain_exp: i64,
-    gain_sp: i64,
-    exp_rate: f64,
-    sp_rate: f64,
-) -> PetXpRatesOutcome {
-    let cur_exp = current_exp.max(0);
-    let cur_sp = current_sp.max(0);
-    if table.is_empty() {
-        return PetXpRatesOutcome {
-            exp_gain: 0,
-            sp_gain: 0,
-            exp_after: cur_exp,
-            sp_after: cur_sp,
-            level: 1,
-            max_exp: cur_exp,
-        };
-    }
-    let max_exp = pet_max_exp(table);
-    let safe_exp_rate = if exp_rate.is_finite() {
-        exp_rate.max(0.0)
-    } else {
-        0.0
-    };
-    let safe_sp_rate = if sp_rate.is_finite() {
-        sp_rate.max(0.0)
-    } else {
-        0.0
-    };
-    let exp_gain = js_round(gain_exp.max(0) as f64 * safe_exp_rate).max(0.0) as i64;
-    let sp_gain = js_round(gain_sp.max(0) as f64 * safe_sp_rate).max(0.0) as i64;
-    let exp_after = cur_exp.saturating_add(exp_gain).min(max_exp);
-    let sp_after = cur_sp
-        .saturating_add(sp_gain)
-        .min(i64::from(i32::MAX));
-    let level = pet_level_for_exp(table, exp_after);
-    PetXpRatesOutcome {
-        exp_gain,
-        sp_gain,
-        exp_after,
-        sp_after,
-        level,
-        max_exp,
-    }
-}
-
 /// Applies EXP/SP rate multipliers and actor `exp_mul` to fractional base gains
 /// *before* rounding to `i64` (preserving values such as `0.4 * 10.0 = 4`).
 /// Returns `current_exp` unchanged when `table` is empty.
@@ -595,19 +525,6 @@ pub fn apply_pet_xp_gain_f64(
         level,
         max_exp,
     }
-}
-
-/// Conformance-vector entry point for `pet.xp_rates_and_caps`, where `exp`/`sp`
-/// serve as both starting balance and raw gain amount.
-#[inline]
-pub fn apply_pet_xp_rates_and_caps(
-    table: &[(i64, i64)],
-    exp: i64,
-    sp: i64,
-    exp_rate: f64,
-    sp_rate: f64,
-) -> PetXpRatesOutcome {
-    apply_pet_xp_gain(table, exp, sp, exp, sp, exp_rate, sp_rate)
 }
 
 /// Half-basis-point factor for pet death EXP loss (linear ramp 2000 -> 800).
@@ -808,7 +725,7 @@ mod tests {
 
     #[test]
     fn xp_rates_and_caps_clamp_to_max_exp() {
-        let out = apply_pet_xp_gain(SAMPLE_TABLE, 1000, 5, 5000, 10, 2.0, 3.0);
+        let out = apply_pet_xp_gain_f64(SAMPLE_TABLE, 1000, 5, 5000.0, 10.0, 2.0, 3.0, 1.0);
         assert_eq!(out.max_exp, 3835);
         assert_eq!(out.exp_gain, 10000);
         assert_eq!(out.sp_gain, 30);
@@ -888,7 +805,7 @@ mod tests {
         assert_eq!(split_nan.owner_exp, 0);
         assert_eq!(split_nan.pet_exp, 0);
 
-        let empty_out = apply_pet_xp_gain(&[], 420, 9, 100, 5, 2.0, 2.0);
+        let empty_out = apply_pet_xp_gain_f64(&[], 420, 9, 100.0, 5.0, 2.0, 2.0, 1.0);
         assert_eq!(empty_out.exp_after, 420);
         assert_eq!(empty_out.sp_after, 9);
 
@@ -929,12 +846,12 @@ mod tests {
         assert!(!should_pet_autofeed_fullness(55, 100));
         assert!(!should_pet_autofeed_fullness(0, 0));
 
-        assert_eq!(evaluate_pet_hunger_lifecycle(10, Some(300_000), false, None), PetHungerAction::None);
-        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(239_999), false, None), PetHungerAction::None);
-        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(240_000), false, None), PetHungerAction::WarnStarving);
-        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(240_000), true, None), PetHungerAction::None);
-        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(300_000), true, None), PetHungerAction::DeleteStarved);
-        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(300_000), false, Some(59_999)), PetHungerAction::DeleteStarved);
-        assert_eq!(evaluate_pet_hunger_lifecycle(0, Some(300_000), false, Some(60_000)), PetHungerAction::RecallOfflineOwner);
+        assert_eq!(evaluate_pet_hunger_lifecycle_with_delays(10, Some(300_000), false, None, PET_STARVATION_WARN_MS, PET_STARVATION_DELETE_MS), PetHungerAction::None);
+        assert_eq!(evaluate_pet_hunger_lifecycle_with_delays(0, Some(239_999), false, None, PET_STARVATION_WARN_MS, PET_STARVATION_DELETE_MS), PetHungerAction::None);
+        assert_eq!(evaluate_pet_hunger_lifecycle_with_delays(0, Some(240_000), false, None, PET_STARVATION_WARN_MS, PET_STARVATION_DELETE_MS), PetHungerAction::WarnStarving);
+        assert_eq!(evaluate_pet_hunger_lifecycle_with_delays(0, Some(240_000), true, None, PET_STARVATION_WARN_MS, PET_STARVATION_DELETE_MS), PetHungerAction::None);
+        assert_eq!(evaluate_pet_hunger_lifecycle_with_delays(0, Some(300_000), true, None, PET_STARVATION_WARN_MS, PET_STARVATION_DELETE_MS), PetHungerAction::DeleteStarved);
+        assert_eq!(evaluate_pet_hunger_lifecycle_with_delays(0, Some(300_000), false, Some(59_999), PET_STARVATION_WARN_MS, PET_STARVATION_DELETE_MS), PetHungerAction::DeleteStarved);
+        assert_eq!(evaluate_pet_hunger_lifecycle_with_delays(0, Some(300_000), false, Some(60_000), PET_STARVATION_WARN_MS, PET_STARVATION_DELETE_MS), PetHungerAction::RecallOfflineOwner);
     }
 }

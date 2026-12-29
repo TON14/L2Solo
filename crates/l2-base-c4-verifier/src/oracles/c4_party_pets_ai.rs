@@ -38,7 +38,7 @@ use l2_c4_rules_core::pet_rules::{
 };
 use l2_c4_rules_core::{evaluate_kill_reward_eligibility, KillRewardCandidate, KILL_REWARD_3D_RANGE_SQ};
 use l2_geodata_core::{
-    region_x_of, region_y_of, CellSlot, DynamicBarriers, GeodataWorld, LosOutcome,
+    region_x_of, region_y_of, CellSlot, DynamicBarriers, GeodataWorld, LosOutcome, RegionData,
 };
 use l2_hot_combat_core::effects::{cubic_slots, cubic_slots_capped, life_cubic_pair_heal_chance_pct};
 use l2_hot_world_core::aggro_rules::{
@@ -10031,7 +10031,10 @@ fn check_new_4_8_geodata_los_and_doors(
     let index = vec![0i32; 65_536];
     let zb = (-3000i16).to_le_bytes();
     let bytes = vec![0u8, zb[0], zb[1]];
-    if clear_geo.register_region(20, 18, index, bytes).is_err() {
+    let clear_region = std::sync::Arc::new(
+        RegionData::new(index, bytes).map_err(|e| fail_ev("build flat positive-control region failed", e.to_string()))?,
+    );
+    if clear_geo.register_shared_region(20, 18, clear_region).is_err() {
         return Err(fail_ev("register flat positive-control region failed", "region (20,18)".to_string()));
     }
     let clear_los = clear_geo.has_line_of_sight_with(

@@ -14,6 +14,7 @@ use crate::{
     AdapterFn, Outcome,
 };
 use super::d4::cmp_value;
+use l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket;
 use l2_c4_rules_core::{
     base_stat_mod, calc_magic_success_rate, debuff_resist_stat_code, enchant_stat_bonus,
     is_magic_weapon, magic_resist_outcome, resolve_effect_level_depend, weapon_enchant_class,
@@ -41,7 +42,7 @@ use l2_cold_world_core::rng::{js_round as cold_js_round, SliceRng};
 use l2_hot_combat_core::effects::{
     abnormal_mask_for_key, can_attack, can_cast, can_move, can_use_basic_action,
     check_effect_displacement, residence_regen_rate, resolve_effect_stack_order,
-    select_slot_evictions, skill_reflects, EffectImpairments, EffectKind, EffectStackMeta,
+    select_slot_evictions, EffectImpairments, EffectKind, EffectStackMeta,
     BUFF_LIMIT, DEBUFF_RESERVED_SLOTS, HP_REGEN_UP_SKILL_IDS, PARTY_PACKET_LIMIT,
     SELF_PACKET_LIMIT, STACK_FAMILY_ORDER_STATS,
 };
@@ -71,8 +72,8 @@ use l2_items_core::equipment_skills_data::StatKv;
 use l2_items_core::item_skills::{resolve as resolve_item_skill, ItemSkillDef, ITEM_SKILLS};
 use l2_skills_core::lifecycle::{
     aggro_hate_for_skill, aggro_reduce_amount, calc_heal_clamped, calc_heal_percent,
-    calc_heal_with_gain_mul, select_bane_effects, select_cancel_effects, select_negate_effects,
-    select_skill_targets, CleanEffectEntry, TargetCandidate,
+    calc_heal_with_gain_mul, select_bane_effects, select_cancel_effects_with_vuln,
+    select_negate_effects, select_skill_targets, CleanEffectEntry, TargetCandidate,
 };
 use l2_skills_core::skill_rules::{hits_area, provokes_npc, resolve_rule};
 use l2_skills_core::weapon_mask::compute_weapon_mask;
@@ -999,7 +1000,14 @@ fn effect_damage_reflection(vector: &Value) -> Outcome {
         let chance = f_or(inputs, "chance", 0.0);
         let roll = f_or(inputs, "roll", 1.0);
         let mut diffs = Vec::new();
-        compare_b(exp, "reflectsSkill", skill_reflects(chance, roll), &mut diffs);
+        let reflects = roll.is_finite()
+            && chance.is_finite()
+            && (if chance <= 100.0 {
+                c4_skill_reflect_applies_bucket(true, 1, 0.0, chance, 0.0, roll * 100.0)
+            } else {
+                roll * 100.0 < chance
+            });
+        compare_b(exp, "reflectsSkill", reflects, &mut diffs);
         return finish(diffs);
     }
     if s(inputs, "audit") == Some("reflect stat entries") {
@@ -3241,11 +3249,13 @@ fn skill_cleanse_cancel_bane(vector: &Value) -> Outcome {
                 .map(|vs| vs.iter().filter_map(as_f64).collect())
                 .unwrap_or_default();
             let max_c = u(options, "maxCancelled").unwrap_or(0) as usize;
-            let sel = select_cancel_effects(
+            let sel = select_cancel_effects_with_vuln(
                 &entries,
                 max_c,
                 &rolls,
                 b_or(options, "landed", true),
+                0.0,
+                1.0,
             );
             let mut diffs = Vec::new();
             if let Some(er) = expected.get("removed") {
@@ -5911,7 +5921,7 @@ fn req_condition_flags(vector: &Value) -> Outcome {
 }
 
 fn skill_toggle_lifecycle(vector: &Value) -> Outcome {
-    use l2_c4_rules_core::{should_stop_toggle, toggle_mp_drain};
+use l2_c4_rules_core::{should_stop_toggle, toggle_mp_drain};
     let (Some(inputs), Some(exp)) = (inputs_of(vector), expected_of(vector)) else {
         return Outcome::Unsupported("skill.toggle_lifecycle: missing inputs/expected".into());
     };

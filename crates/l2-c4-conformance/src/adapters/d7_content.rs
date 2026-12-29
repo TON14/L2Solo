@@ -3211,7 +3211,7 @@ pub(crate) fn quest_authored_reward_data(vector: &Value) -> Outcome {
             )
         }
         "authored-06-q303" => {
-            let Some(def) = low_level_defs::find(303) else {
+            let Some(def) = low_level_defs::definitions().iter().find(|d| d.id == 303) else {
                 return Outcome::Unsupported("quest.authored_reward_data: Q303 missing".into());
             };
             let reward = def.reward.as_ref();

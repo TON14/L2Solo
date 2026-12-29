@@ -257,9 +257,9 @@ pub fn flags_attacker(target_karma: i32) -> bool {
 pub fn pk_kill_karma_for_count(pk_count: i32) -> i32 {
     let pk = pk_count.clamp(0, 10_000);
     if pk < 100 {
-        ((f64::from(pk - 1) * 0.5 + 1.0) * 240.0) as i32
+        ((f64::from(pk - 1) * 0.5 + 1.0) * f64::from(PK_KILL_MIN_KARMA)) as i32
     } else if pk < 180 {
-        ((f64::from(pk + 1) * 0.125 + 37.5) * 240.0) as i32
+        ((f64::from(pk + 1) * 0.125 + 37.5) * f64::from(PK_KILL_MIN_KARMA)) as i32
     } else {
         PK_KILL_MAX_KARMA
     }

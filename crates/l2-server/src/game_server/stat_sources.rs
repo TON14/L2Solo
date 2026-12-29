@@ -29,7 +29,7 @@ use crate::persistence::{CharacterRecord, ItemRecord};
 use super::effects::{ActiveEffect, EffectConditionalRequires};
 use super::f64_to_i32;
 
-use l2_c4_rules_core::{grade_rank_index as rank_index, EXPERTISE_SKILL_ID, GRADE_PENALTY_RATE};
+use l2_c4_rules_core::{grade_rank_index as rank_index, EXPERTISE_SKILL_ID};
 
 /// What a passive/armor-set/item-skill rule may inspect about the actor
 /// (`SkillRequirements.js` gear + situation).
@@ -395,34 +395,62 @@ fn non_hp_passive_condition_met(condition: Option<&ConditionDef>, situation: &St
     let Some(condition) = condition else {
         return true;
     };
+    let mut flags = 0u32;
     if let Some(night) = condition.night {
-        if situation.night != night {
-            return false;
-        }
+        flags |= if night {
+            l2_c4_rules_core::COND_NIGHT
+        } else {
+            l2_c4_rules_core::COND_NOT_NIGHT
+        };
     }
-    true
+    l2_c4_rules_core::condition_flags_hold(
+        flags,
+        situation.seated,
+        situation.night,
+        situation.moving,
+        situation.walking,
+        situation.hp,
+        situation.max_hp,
+        None,
+    )
 }
 
 fn non_hp_cond_stat_condition_met(
     condition: &CondStatConditionDef,
     situation: &StatSituation,
 ) -> bool {
+    let mut flags = 0u32;
     if let Some(moving) = condition.moving {
-        if situation.moving != moving {
-            return false;
-        }
+        flags |= if moving {
+            l2_c4_rules_core::COND_MOVING
+        } else {
+            l2_c4_rules_core::COND_NOT_MOVING
+        };
     }
     if let Some(walking) = condition.walking {
-        if situation.walking != walking {
-            return false;
-        }
+        flags |= if walking {
+            l2_c4_rules_core::COND_WALKING
+        } else {
+            l2_c4_rules_core::COND_NOT_WALKING
+        };
     }
     if let Some(seated) = condition.seated {
-        if situation.seated != seated {
-            return false;
-        }
+        flags |= if seated {
+            l2_c4_rules_core::COND_SEATED
+        } else {
+            l2_c4_rules_core::COND_NOT_SEATED
+        };
     }
-    true
+    l2_c4_rules_core::condition_flags_hold(
+        flags,
+        situation.seated,
+        situation.night,
+        situation.moving,
+        situation.walking,
+        situation.hp,
+        situation.max_hp,
+        None,
+    )
 }
 
 fn push_threshold(out: &mut Vec<f64>, threshold: f64) {
@@ -1234,19 +1262,18 @@ pub(super) fn expertise_penalty_grade(world_data: &LoadedWorldData, ch: &Charact
         .iter()
         .find(|&&(skill_id, _)| skill_id == EXPERTISE_SKILL_ID)
         .map_or(0, |&(_, level)| level.max(0));
-    let equipped_rank = ch
-        .items
-        .iter()
-        .filter(|item| item.equipped)
-        .map(|item| {
-            world_data
-                .static_world
-                .get_item_meta(item.self_id)
-                .map_or(0, |meta| rank_index(&meta.rank))
-        })
-        .max()
-        .unwrap_or(0);
-    (equipped_rank - expertise).max(0)
+    let mut best_rank = 0;
+    let mut best_grade: &str = "";
+    for item in ch.items.iter().filter(|item| item.equipped) {
+        if let Some(meta) = world_data.static_world.get_item_meta(item.self_id) {
+            let r = rank_index(&meta.rank);
+            if r > best_rank {
+                best_rank = r;
+                best_grade = meta.rank.as_str();
+            }
+        }
+    }
+    l2_c4_rules_core::expertise_penalty_level(best_grade, expertise)
 }
 
 /// `C4GradePenalty.sync`: wearing an item above the learned Expertise level
@@ -1256,7 +1283,9 @@ fn apply_grade_penalty(
     world_data: &LoadedWorldData,
     ch: &CharacterRecord,
 ) {
-    if expertise_penalty_grade(world_data, ch) > 0 {
+    let penalty_level = expertise_penalty_grade(world_data, ch);
+    if penalty_level > 0 {
+        let rate = l2_c4_rules_core::grade_penalty_multiplier(penalty_level);
         for key in [
             "pAtkSpdMul",
             "castSpdMul",
@@ -1267,7 +1296,7 @@ fn apply_grade_penalty(
             "regMp",
             "regCp",
         ] {
-            mods.apply_stat(key, GRADE_PENALTY_RATE);
+            mods.apply_stat(key, rate);
         }
     }
 }

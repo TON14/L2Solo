@@ -24,14 +24,15 @@ use l2_c4_rules_core::skills_buffs::{
 };
 use l2_c4_rules_core::{
     armor_enchant_def_bonus, base_stat_bonus_pct, base_stat_mod, calc_magic_success_rate,
-    calc_resurrect_restore_pct, calc_skill_effect_success_rate, canonical_weight_penalty_effects,
+    calc_resurrect_restore_pct, calc_skill_effect_success_rate,
+    canonical_weight_penalty_effects_with_bonus,
     canonical_weight_penalty_grade_f64, clamp_cast_spd, clamp_crit_rate, clamp_patk_spd,
-    clamp_run_spd, debuff_resist_stat_code, debuff_stat_resist_multiplier,
+    clamp_run_spd, debuff_resist_stat_code,
     default_weapon_enchant_chance_pct, enchant_stat_bonus, evaluate_kill_reward_eligibility,
     expertise_penalty_level, grade_penalty_multiplier, grade_rank_index, is_magic_weapon,
     magic_resist_outcome, plan_npc_death_drop, resolve_effect_level_depend, weapon_enchant_class,
     weapon_enchant_matk_bonus, weapon_enchant_patk_bonus, weight_penalty_blocks_combat,
-    weight_penalty_blocks_move, weight_penalty_grade_f64, weight_penalty_regen_pct,
+    weight_penalty_blocks_move, weight_penalty_regen_pct,
     weight_penalty_run_spd_pct, KillRewardCandidate, NpcDeathDropCandidate, NpcDeathDropInput,
     DEFAULT_PLAYER_DROP_LIMIT, DEFAULT_PLAYER_RATE_DROP_PCT, GRADE_A, GRADE_B, GRADE_C, GRADE_D,
     GRADE_NONE, GRADE_S, MAGIC_OUTCOME_FULL, MAGIC_OUTCOME_HALF, MAX_CAST_SPD, MAX_CRIT_RATE,
@@ -1670,8 +1671,13 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                 resolve_effect_level_depend(*level_depend, effect, effect_trait, trait_name);
             let resolved_trait_mod = trait_mod
                 .unwrap_or_else(|| trait_resist_modifier(*trait_resist_pct, *trait_vuln));
-            let stat_resist_multiplier =
-                debuff_stat_resist_multiplier(resist_stat_code, *target_base_stat);
+            let stat_resist_multiplier = match resist_stat_code {
+                STAT_CON | STAT_MEN | STAT_WIT => {
+                    let bonus = base_stat_mod(resist_stat_code, *target_base_stat).max(0.0);
+                    (2.0 - bonus.sqrt()).max(0.0)
+                }
+                _ => 1.0,
+            };
             let land_rate_pct = calc_skill_effect_success_rate(
                 *base_rate,
                 *is_magic,
@@ -3076,7 +3082,7 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             let (_, castle_hp_mul, _) = evaluate_castle_regen("hp", *castle_hp_level);
             let (_, castle_mp_mul, _) = evaluate_castle_regen("mp", *castle_mp_level);
             let weight_regen_pct = match (*weight_load, *weight_max_load) {
-                (Some(l), Some(m)) => canonical_weight_penalty_effects(l, m).2,
+                (Some(l), Some(m)) => canonical_weight_penalty_effects_with_bonus(l, m, 0.0).2,
                 (None, None) => 100,
                 _ => {
                     return Err(
@@ -3462,16 +3468,16 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             require_finite("load", *load)?;
             require_finite("max_load", *max_load)?;
             let _ = parse_grade_id(equipped_grade)?;
-            let legacy_grade = weight_penalty_grade_f64(*load, *max_load);
-            let legacy_grade_u8 = u8::try_from(legacy_grade).unwrap_or(4);
             let canonical_grade = canonical_weight_penalty_grade_f64(*load, *max_load);
+            let legacy_grade = u32::from(canonical_grade);
+            let legacy_grade_u8 = canonical_grade;
             let (
                 eff_grade,
                 canonical_run_spd_pct,
                 canonical_regen_pct,
                 canonical_blocks_combat,
                 canonical_blocks_move,
-            ) = canonical_weight_penalty_effects(*load, *max_load);
+            ) = canonical_weight_penalty_effects_with_bonus(*load, *max_load, 0.0);
             let equipped_rank = grade_rank_index(equipped_grade);
             let grade_penalty_level = expertise_penalty_level(equipped_grade, *expertise_level);
             let grade_penalty_mul = grade_penalty_multiplier(grade_penalty_level);

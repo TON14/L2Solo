@@ -733,6 +733,7 @@ version = "0.1.0"
 dependencies = [
  "l2-sim-clock",
  "l2-spatial-core",
+ "l2-stat-core",
 ]
 
 [[package]]

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use l2_c4_protocol::wire::PacketWriter;
 use l2_c4_rules_core::{plan_npc_death_drop, NpcDeathDropCandidate, NpcDeathDropInput};
-use l2_geodata_core::{region_x_of, region_y_of, DynamicBarriers, GeodataWorld, LosOutcome};
+use l2_geodata_core::{region_x_of, region_y_of, DynamicBarriers, GeodataWorld, LosOutcome, RegionData};
 use l2_hot_combat_core::damage_modifiers::{
-    target_modifier, DamageModifierStats, TargetModifierHit,
+    race_stat, target_modifier_from_parts, DamageModifierStats, DamageTrait, TargetModifierHit,
 };
 use l2_hot_combat_core::effects::{residence_regen_rate, EffectStatModifiers};
 use l2_hot_combat_core::WeaponKind;
@@ -1046,7 +1046,16 @@ fn audit_damage_modifier_vectors(vectors_dir: &Path) -> Result<usize, String> {
             race: hit_v.get("race").and_then(Value::as_str).unwrap_or(""),
             undead: hit_v.get("undead").and_then(Value::as_bool).unwrap_or(false),
         };
-        let actual = target_modifier(hit, &target, &attacker);
+        let actual = target_modifier_from_parts(
+            hit.magic,
+            hit.skill,
+            DamageTrait::from_trait_name(hit.trait_name),
+            hit.weapon_kind,
+            race_stat(hit.race),
+            hit.undead,
+            &target,
+            &attacker,
+        );
         if (actual - exp_mod).abs() > 1e-6 {
             return Err(format!("{id}: target_modifier={actual} != expected {exp_mod}"));
         }
@@ -1521,9 +1530,13 @@ fn audit_goe_barrier_vectors(vectors_dir: &Path, data_dir: &Path) -> Result<usiz
         for (px, py) in [(from.0, from.1), (to.0, to.1)] {
             let rx = region_x_of(format!("{px:.0}").parse::<i32>().map_err(|_| format!("{id}: px"))?);
             let ry = region_y_of(format!("{py:.0}").parse::<i32>().map_err(|_| format!("{id}: py"))?);
+            let region = std::sync::Arc::new(
+                RegionData::new(vec![0i32; 65536], vec![0u8, zb[0], zb[1]])
+                    .map_err(|e| format!("{id}: RegionData({rx},{ry}): {e}"))?,
+            );
             world
-                .register_region(rx, ry, vec![0i32; 65536], vec![0u8, zb[0], zb[1]])
-                .map_err(|e| format!("{id}: register_region({rx},{ry}): {e}"))?;
+                .register_shared_region(rx, ry, region)
+                .map_err(|e| format!("{id}: register_shared_region({rx},{ry}): {e}"))?;
         }
         world
             .set_garden_of_eva_doors(doors.clone())
@@ -2171,8 +2184,11 @@ fn validate_l2j_region_file(geo_dir: &Path, world_x: i32, world_y: i32) -> Resul
         return Err(format!("{fname}: trailing bytes ({offset} != {})", bytes.len()));
     }
     let mut gw = GeodataWorld::new();
-    gw.register_region(rx, ry, index, bytes)
-        .map_err(|e| format!("{fname}: register_region failed: {e}"))?;
+    let region = std::sync::Arc::new(
+        RegionData::new(index, bytes).map_err(|e| format!("{fname}: RegionData failed: {e}"))?,
+    );
+    gw.register_shared_region(rx, ry, region)
+        .map_err(|e| format!("{fname}: register_shared_region failed: {e}"))?;
     if !gw.has_loaded_region(world_x, world_y) {
         return Err(format!("{fname}: has_loaded_region({world_x},{world_y}) returned false"));
     }
