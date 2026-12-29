@@ -1021,7 +1021,8 @@ impl QuestHandler for ClanQuestHandler {
                 html: "<html><body>Cleo:<br>Seek Sir Eric Rodemai and gather six Imperial Keys for the Imperial Coffer.</body></html>".to_string(),
             },
             (Self::Q503_ID, QuestStatus::Started, 7868)
-                if ctx.item_counts.get(&3868).copied().unwrap_or(0) >= 1 =>
+                if ctx.item_counts.get(&3868).copied().unwrap_or(0) >= 1
+                    && ctx.item_counts.get(&3869).copied().unwrap_or(0) < 1 =>
             {
                 QuestOutcome::HtmlOnly {
                     html: "<html><body>Sir Eric Rodemai:<br>Take the Scepter of Judgment back to Sir Gustav Athebaldt.<br><a action=\"bypass -h quest 503 rodemai\">Receive Scepter of Judgment</a></body></html>".to_string(),
@@ -1269,7 +1270,8 @@ impl QuestHandler for ClanQuestHandler {
                 }
             }
             (Self::Q503_ID, QuestStatus::Started, "rodemai")
-                if ctx.item_counts.get(&3868).copied().unwrap_or(0) >= 1 =>
+                if ctx.item_counts.get(&3868).copied().unwrap_or(0) >= 1
+                    && ctx.item_counts.get(&3869).copied().unwrap_or(0) < 1 =>
             {
                 QuestOutcome::ApplyStep {
                     step: Self::step_with(
@@ -5147,11 +5149,52 @@ mod tests {
         handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "501", "blood"], &mut out);
         assert_eq!(item_count(&runtime.store, 3835), 0);
 
+        // Drive 4 real Box of Athrea kills (5173..=5176) through runtime `on_npc_kill`.
+        for (idx, chest_npc) in [5173u32, 5174, 5175, 5176].into_iter().enumerate() {
+            out.clear();
+            on_npc_kill(
+                &runtime.world_data,
+                &runtime.store,
+                &mut st,
+                conn_id,
+                chest_npc,
+                QuestHookTarget::none(),
+                &mut out,
+            );
+            let want = (idx + 1).to_string();
+            assert_eq!(
+                quest_record(&st.sessions[&conn_id].quest_states, 501)
+                    .unwrap()
+                    .variables
+                    .get("athrea_hits")
+                    .map(String::as_str),
+                Some(want.as_str()),
+                "chest {chest_npc} must increment athrea_hits to {want}"
+            );
+        }
+        // Boundary control: 5th chest kill must not increment past 4.
+        out.clear();
+        on_npc_kill(
+            &runtime.world_data,
+            &runtime.store,
+            &mut st,
+            conn_id,
+            5177,
+            QuestHookTarget::none(),
+            &mut out,
+        );
+        assert_eq!(
+            quest_record(&st.sessions[&conn_id].quest_states, 501)
+                .unwrap()
+                .variables
+                .get("athrea_hits")
+                .map(String::as_str),
+            Some("4"),
+            "athrea_hits must cap at 4"
+        );
+        // Unit-level negative controls: chest on_kill returns None at athrea_hits == 4 or 3835 >= 1.
         let q501 = ClanQuestHandler {
             quest_id: ClanQuestHandler::Q501_ID,
-        };
-        let names = WorldNameLookup {
-            world_data: &runtime.world_data,
         };
         let mut always_zero = || 0.0_f64;
         let mut ctx501 = ActorContext {
@@ -5159,7 +5202,10 @@ mod tests {
             class_id: 0,
             race: 0,
             status: QuestStatus::Started,
-            variables: BTreeMap::from([("cond".to_string(), "1".to_string())]),
+            variables: BTreeMap::from([
+                ("cond".to_string(), "1".to_string()),
+                ("athrea_hits".to_string(), "4".to_string()),
+            ]),
             item_counts: std::collections::HashMap::new(),
             unequipped_item_counts: std::collections::HashMap::new(),
             newbie_flag: 0,
@@ -5167,48 +5213,11 @@ mod tests {
             newbie_policy: NewbiePolicy::Strict,
             quest_adena_rate: 1.0,
         };
-        for chest_npc in [5173, 5174, 5175, 5176] {
-            let QuestOutcome::ApplyStep { step, .. } = q501.on_kill(&ctx501, chest_npc, &mut always_zero) else {
-                panic!("expected athrea_hits increment for chest {chest_npc}");
-            };
-            ctx501.variables = step.variables;
-        }
-        assert_eq!(ctx501.variables.get("athrea_hits").map(String::as_str), Some("4"));
-        let QuestOutcome::ApplyStep { step: blood_step, .. } =
-            q501.on_event(&ctx501, "blood", &names, &mut always_zero)
-        else {
-            panic!("expected Blood of Eva grant after 4 Athrea chest hits");
-        };
-        assert_eq!(blood_step.gives, vec![(3835, 1)]);
+        assert!(matches!(q501.on_kill(&ctx501, 5173, &mut always_zero), QuestOutcome::None));
+        ctx501.variables.insert("athrea_hits".to_string(), "1".to_string());
+        ctx501.item_counts.insert(3835, 1);
+        assert!(matches!(q501.on_kill(&ctx501, 5173, &mut always_zero), QuestOutcome::None));
 
-        // Sync athrea_hits via the real production step commit helper (keeps _rev in sync).
-        let prev_row = quest_record(&st.sessions[&conn_id].quest_states, 501)
-            .unwrap()
-            .clone();
-        let athrea_step = QuestStepSpec {
-            takes: Vec::new(),
-            gives: Vec::new(),
-            exp: 0,
-            sp: 0,
-            status: QuestStatus::Started,
-            variables: BTreeMap::from([
-                ("cond".to_string(), "1".to_string()),
-                ("athrea_hits".to_string(), "4".to_string()),
-            ]),
-            beginner_received: None,
-        };
-        assert!(apply_step_and_notify(
-            &runtime.world_data,
-            &runtime.store,
-            &mut st,
-            conn_id,
-            char_id,
-            501,
-            Some(&prev_row),
-            &athrea_step,
-            None,
-            &mut out,
-        ));
         out.clear();
         handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "501", "blood"], &mut out);
         assert_eq!(item_count(&runtime.store, 3835), 1, "Blood of Eva (3835) granted by Athrea");
@@ -5251,6 +5260,12 @@ mod tests {
         handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "accept"], &mut out);
         assert_eq!(quest_record(&st.sessions[&conn_id].quest_states, 503).unwrap().state, "started");
 
+        // Negative control: wrong-NPC bypass ("fritz" while talking to Lutz 7762) must be ignored.
+        talk_as(&mut st, 7762, "Corpse Of Lutz");
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "fritz"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3840), 0, "wrong-NPC corpse bypass must fail");
+
         for (npc_id, name, ev) in [
             (7761u32, "Corpse Of Fritz", "fritz"),
             (7762, "Corpse Of Lutz", "lutz"),
@@ -5282,6 +5297,28 @@ mod tests {
         assert_eq!(item_count(&runtime.store, 3871), 0, "Black Anvil Coin consumed by Balthazar");
         assert_eq!(item_count(&runtime.store, 3838), 1, "Recipe: Titan's Powerstone (3838) granted");
 
+        // Negative control: "recipe" while already holding 3838 must not consume another 3871.
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 3871,
+                    name: "Black Anvil Coin".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "recipe"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3871), 1, "coin must not be consumed when holding 3838");
+        assert_eq!(item_count(&runtime.store, 3838), 1, "must not duplicate recipe 3838");
+
         // Verify Q503 mob drop table for 282, 285, 5178, 654 (fallback to 3844), and 5179.
         let q503 = ClanQuestHandler {
             quest_id: ClanQuestHandler::Q503_ID,
@@ -5311,8 +5348,15 @@ mod tests {
             panic!("expected Nebulite Crystal (3844) once 3846 is capped");
         };
         assert_eq!(neb_step.gives, vec![(3844, 1)]);
+        // Boundary control: Drake (285) falls back to 3841 once 3839 is capped at 10.
+        let mut ctx_drake = base_ctx.clone();
+        ctx_drake.item_counts.insert(3839, 10);
+        let QuestOutcome::ApplyStep { step: drake_step, .. } = q503.on_kill(&ctx_drake, 285, &mut always_zero) else {
+            panic!("expected Drake Egg (3841) once 3839 is capped");
+        };
+        assert_eq!(drake_step.gives, vec![(3841, 1)]);
 
-        // Imperial Coffer (7765) trades 6x 3847 -> 3869.
+        // Imperial Coffer (7765): negative control with 5 keys (< 6), then positive with 6 keys -> 3869.
         runtime
             .store
             .lock()
@@ -5322,7 +5366,7 @@ mod tests {
                 AddItemSpec {
                     self_id: 3847,
                     name: "Imperial Key".to_string(),
-                    amount: 6,
+                    amount: 5,
                     enchant: 0,
                     slot: 0,
                     stackable: true,
@@ -5332,8 +5376,51 @@ mod tests {
         talk_as(&mut st, 7765, "Imperial Coffer");
         out.clear();
         handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "coffer"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3847), 5, "5 keys must not be consumed");
+        assert_eq!(item_count(&runtime.store, 3869), 0, "5 keys must not open coffer");
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 3847,
+                    name: "Imperial Key".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "coffer"], &mut out);
         assert_eq!(item_count(&runtime.store, 3847), 0, "6x Imperial Key consumed");
         assert_eq!(item_count(&runtime.store, 3869), 1, "Scepter of Judgment granted by Coffer");
+
+        // Negative control: "rodemai" while already holding 3869 must not consume 3868 or duplicate 3869.
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 3868,
+                    name: "Gustav's 3rd Letter".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        talk_as(&mut st, 7868, "Sir Eric Rodemai");
+        out.clear();
+        handle_bypass_quest(&runtime, &mut st, conn_id, &["quest", "503", "rodemai"], &mut out);
+        assert_eq!(item_count(&runtime.store, 3868), 1, "letter 3868 must not be consumed when holding 3869");
+        assert_eq!(item_count(&runtime.store, 3869), 1, "must not duplicate scepter 3869");
         assert!(
             l2_clan_core::clan_rules_ext::Q503_REWARD_ITEMS.contains(&3838),
             "non-consumed recipe 3838 must be exported in Q503_REWARD_ITEMS"

@@ -1678,13 +1678,13 @@ maxBots = 48
                 && b.get("vitals")
                     .and_then(|v| v.get("hpPct"))
                     .and_then(Value::as_f64)
-                    .unwrap_or(100.0)
+                    .unwrap_or(0.0)
                     >= 50.0
                 && b.get("vitals")
                     .and_then(|v| v.get("hp"))
-                    .and_then(Value::as_i64)
-                    .unwrap_or(1)
-                    > 0
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    > 0.0
         })
         .filter_map(|b| {
             let id = b.get("id").and_then(Value::as_i64)? as i32;
