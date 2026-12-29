@@ -439,6 +439,8 @@ pub struct QuestCatalogEntry {
     pub all_npcs: Vec<i32>,
     pub kill_npcs: Vec<i32>,
     pub attack_npcs: Vec<i32>,
+    #[serde(default)]
+    pub incoming_skill_npcs: Vec<i32>,
     pub reward_items: Vec<i32>,
     pub awards_exp_sp: Option<bool>,
     pub client_journal: bool,
@@ -2293,6 +2295,22 @@ fn declarative_quest_entry(def: &l2_quest_core::declarative::DeclarativeQuestDef
         .iter()
         .flat_map(|st| st.prices.iter().map(|&(id, _)| id))
         .collect();
+    let taken_items: BTreeSet<i32> = def
+        .stages
+        .iter()
+        .flat_map(|st| {
+            st.takes
+                .iter()
+                .chain(st.choices.iter().flat_map(|ch| ch.takes.iter()))
+                .map(|&(id, _)| id)
+        })
+        .chain(
+            def.exchanges
+                .iter()
+                .flat_map(|ex| ex.takes.iter().map(|&(id, _)| id)),
+        )
+        .filter(|&id| id != l2_quest_core::declarative::ADENA_ITEM_ID)
+        .collect();
     if let Some(br) = &def.beginner_reward {
         if br.soulshots > 0 {
             reward_items.insert(l2_quest_core::beginner_reward::SOULSHOT);
@@ -2309,12 +2327,25 @@ fn declarative_quest_entry(def: &l2_quest_core::declarative::DeclarativeQuestDef
             collect_reward_def_stats(r, &mut reward_items, &mut has_exp_sp);
         }
         for &(item_id, _) in &ex.gives {
-            if item_id != 0 && !def.quest_items.contains(&item_id) && !priced_items.contains(&item_id) {
+            if item_id != 0
+                && !def.quest_items.contains(&item_id)
+                && !priced_items.contains(&item_id)
+                && !taken_items.contains(&item_id)
+            {
                 reward_items.insert(item_id);
             }
         }
     }
     for st in &def.stages {
+        for &(item_id, _) in &st.gives {
+            if item_id != 0
+                && !def.quest_items.contains(&item_id)
+                && !priced_items.contains(&item_id)
+                && !taken_items.contains(&item_id)
+            {
+                reward_items.insert(item_id);
+            }
+        }
         if !st.prices.is_empty()
             || st.bonus_adena > 0
             || !st.owned_bonuses.is_empty()
@@ -2362,6 +2393,7 @@ fn declarative_quest_entry(def: &l2_quest_core::declarative::DeclarativeQuestDef
         all_npcs: sort_dedup_i32(meta.npcs),
         kill_npcs: sort_dedup_i32(meta.kill_npcs),
         attack_npcs: Vec::new(),
+        incoming_skill_npcs: Vec::new(),
         reward_items: reward_items.into_iter().collect(),
         awards_exp_sp: Some(has_exp_sp),
         client_journal: true,
@@ -2402,6 +2434,7 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                     all_npcs,
                     kill_npcs,
                     attack_npcs: Vec::new(),
+                    incoming_skill_npcs: Vec::new(),
                     reward_items: if ch.reward.adena > 0 {
                         vec![l2_quest_core::declarative::ADENA_ITEM_ID]
                     } else {
@@ -2427,13 +2460,19 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                         l2_clan_core::clan_rules_ext::ALLIANCE_NPC_KALIS as i32,
                     ]),
                     kill_npcs: sort_dedup_i32(
-                        l2_clan_core::clan_rules_ext::ALLIANCE_HERBS
+                        l2_clan_core::clan_rules_ext::Q501_KILL_NPCS
                             .iter()
-                            .map(|h| h.npc_id as i32)
+                            .map(|&npc| npc as i32)
                             .collect(),
                     ),
                     attack_npcs: Vec::new(),
-                    reward_items: vec![3874],
+                    incoming_skill_npcs: Vec::new(),
+                    reward_items: sort_dedup_i32(
+                        l2_clan_core::clan_rules_ext::Q501_REWARD_ITEMS
+                            .iter()
+                            .map(|&id| id as i32)
+                            .collect(),
+                    ),
                     awards_exp_sp: Some(
                         l2_clan_core::clan_rules_ext::ALLIANCE_SP_REWARD > 0
                             || l2_clan_core::clan_rules_ext::CLAN_QUEST_EXP_REWARD > 0,
@@ -2447,13 +2486,19 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                     start_npcs: vec![7760],
                     all_npcs: sort_dedup_i32(vec![7760, 7645, 7764, 7868]),
                     kill_npcs: sort_dedup_i32(
-                        l2_clan_core::clan_rules_ext::AMBITION_KILL_NPCS
+                        l2_clan_core::clan_rules_ext::Q503_KILL_NPCS
                             .iter()
                             .map(|&npc| npc as i32)
                             .collect(),
                     ),
                     attack_npcs: Vec::new(),
-                    reward_items: vec![3870],
+                    incoming_skill_npcs: Vec::new(),
+                    reward_items: sort_dedup_i32(
+                        l2_clan_core::clan_rules_ext::Q503_REWARD_ITEMS
+                            .iter()
+                            .map(|&id| id as i32)
+                            .collect(),
+                    ),
                     awards_exp_sp: Some(
                         l2_clan_core::clan_rules_ext::AMBITION_SP_REWARD > 0
                             || l2_clan_core::clan_rules_ext::CLAN_QUEST_EXP_REWARD > 0,
@@ -2479,7 +2524,8 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                         all_npcs: sort_dedup_i32(m.npcs.to_vec()),
                         kill_npcs: sort_dedup_i32(m.kill_npcs.to_vec()),
                         attack_npcs: Vec::new(),
-                        reward_items: Vec::new(),
+                        incoming_skill_npcs: Vec::new(),
+                        reward_items: scripted::reward_items(id),
                         awards_exp_sp: None,
                         client_journal: true,
                     },
@@ -2501,8 +2547,11 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                         all_npcs: sort_dedup_i32(m.npcs.to_vec()),
                         kill_npcs: sort_dedup_i32(m.kill_npcs.to_vec()),
                         attack_npcs: sort_dedup_i32(mid_quest::attack_npcs(id).to_vec()),
-                        reward_items: Vec::new(),
-                        awards_exp_sp: None,
+                        incoming_skill_npcs: sort_dedup_i32(
+                            mid_quest::incoming_skill_npcs(id).to_vec(),
+                        ),
+                        reward_items: mid_quest::reward_items(id),
+                        awards_exp_sp: mid_quest::awards_exp_sp(id),
                         client_journal: !matches!(id, 201..=208 | 255),
                     },
                 );
@@ -2523,8 +2572,9 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                         all_npcs: sort_dedup_i32(m.npcs.to_vec()),
                         kill_npcs: sort_dedup_i32(m.kill_npcs.to_vec()),
                         attack_npcs: sort_dedup_i32(m.attack_npcs.to_vec()),
-                        reward_items: Vec::new(),
-                        awards_exp_sp: None,
+                        incoming_skill_npcs: Vec::new(),
+                        reward_items: second_prof::reward_items(id),
+                        awards_exp_sp: second_prof::awards_exp_sp(id),
                         client_journal: true,
                     },
                 );
@@ -2542,6 +2592,7 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                 all_npcs: Vec::new(),
                 kill_npcs: Vec::new(),
                 attack_npcs: Vec::new(),
+                incoming_skill_npcs: Vec::new(),
                 reward_items: Vec::new(),
                 awards_exp_sp: None,
                 client_journal: true,
@@ -2560,6 +2611,7 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                 all_npcs: Vec::new(),
                 kill_npcs: sort_dedup_i32(third_profession::kill_npcs()),
                 attack_npcs: Vec::new(),
+                incoming_skill_npcs: Vec::new(),
                 reward_items: Vec::new(),
                 awards_exp_sp: None,
                 client_journal: false,
@@ -9705,7 +9757,41 @@ const BOAT_DEFS: &[BoatDef] = &[
         assert_eq!(by_id[&362].awards_exp_sp, Some(false));
         assert_eq!(by_id[&296].min_level, Some(15));
         assert_eq!(by_id[&296].reward_items, vec![57]);
-        assert!(by_id[&264].reward_items.contains(&57));
+        assert_eq!(
+            by_id[&264].reward_items,
+            vec![35, 57, 734, 735, 737, 4633, 5140]
+        );
+        assert_eq!(
+            by_id[&266].reward_items,
+            vec![1060, 1061, 1336, 1337, 1338, 1339, 2176, 3032]
+        );
+        assert_eq!(by_id[&271].reward_items, vec![1061, 1506, 1507]);
+        assert_eq!(by_id[&380].reward_items, vec![5959, 5960]);
+        assert!(!by_id[&347].reward_items.contains(&4285));
+        assert!(by_id[&347].reward_items.contains(&57) && by_id[&347].reward_items.contains(&4393));
+        assert!(by_id[&365].reward_items.contains(&57));
+        assert_eq!(by_id[&501].reward_items, vec![3874, 3889]);
+        assert_eq!(by_id[&503].reward_items, vec![3870]);
+        for qid in [25, 211, 216, 221] {
+            assert_eq!(by_id[&qid].awards_exp_sp, Some(true), "expected awards_exp_sp=true for Q{qid}");
+        }
+        assert!(by_id[&367].kill_npcs.is_empty());
+        assert!(by_id[&367].attack_npcs.is_empty());
+        assert_eq!(by_id[&367].incoming_skill_npcs, vec![1035]);
+        assert_eq!(by_id[&501].kill_npcs.len(), 8);
+        for chest in 5173..=5177 {
+            assert!(by_id[&501].kill_npcs.contains(&chest));
+        }
+        assert_eq!(by_id[&503].kill_npcs.len(), 11);
+        assert!(by_id[&503].kill_npcs.contains(&282) && by_id[&503].kill_npcs.contains(&285));
+        for qid in [
+            23, 25, 32, 38, 101, 102, 103, 104, 105, 106, 107, 108, 211, 216, 221, 267, 299, 327,
+            348, 364, 365, 371, 374, 378, 381, 383, 420, 627,
+        ] {
+            assert!(!by_id[&qid].reward_items.is_empty(), "empty reward_items for Q{qid}");
+        }
+        let q367_json = serde_json::to_value(by_id[&367]).expect("serialize Q367");
+        assert_eq!(q367_json["incomingSkillNpcs"], serde_json::json!([1035]));
         assert!(by_id[&294].reward_items.contains(&57));
         assert!(by_id[&295].reward_items.contains(&57));
         assert!(by_id[&319].reward_items.contains(&57) && by_id[&319].reward_items.contains(&1060));

@@ -56,6 +56,22 @@ fn give_echo_crystals(out: &mut ScriptedOutcome) {
     }
 }
 
+pub fn reward_items(id: i32) -> Vec<i32> {
+    let mut items: Vec<i32> = match id {
+        101 => vec![738, 1060],
+        102 => vec![743, 744, 1060, 1835, 2509],
+        103 => vec![975, 1060, 1835, 2509],
+        104 => vec![747, 1060, 1835, 2509],
+        105 => vec![754, 981, 1060, 1835, 2509],
+        106 => vec![989, 1060, 1835, 2509],
+        107 => vec![57, 1060, 1510],
+        108 => vec![1060, 1511],
+        _ => return Vec::new(),
+    };
+    items.extend_from_slice(&ECHO_CRYSTALS);
+    items
+}
+
 pub fn meta(id: i32) -> Option<ScriptedMeta> {
     match id {
         101 => Some(ScriptedMeta {

@@ -16,6 +16,12 @@ pub const IDS: &[i32] = &[605, 606, 607, 608, 609, 610, 611, 612, 613, 614, 615,
 
 const KEY_OF_THIEF: i32 = 1661;
 const DIVINE_STONE_OF_WISDOM: i32 = 7081;
+const UDANS_EYE: i32 = 8684;
+const ASEFAS_EYE: i32 = 8685;
+const EYE_DESPAWN_MS: i32 = 10_000;
+
+const KETRA_BETRAYAL_BOSSES: &[i32] = &[10299, 10302];
+const VARKA_BETRAYAL_BOSSES: &[i32] = &[10309, 10312];
 
 const KETRA_MARKS: &[i32] = &[7211, 7212, 7213, 7214, 7215];
 const VARKA_MARKS: &[i32] = &[7221, 7222, 7223, 7224, 7225];
@@ -42,44 +48,49 @@ const KETRA_MOLAR_MOBS: &[i32] = &[
     1324, 1327, 1328, 1329, 1331, 1332, 1334, 1336, 1338, 1339, 1340, 1342, 1343, 1345, 1347,
 ];
 
-const VARKA_WITH_KETRA_ALL: &[i32] = &[
+const Q605_KILL_WITH_BETRAYAL: &[i32] = &[
+    1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
+    1345, 1346, 1347, 1348, 1349, 10299, 10302, 1350, 1351, 1353, 1354, 1355, 1357, 1358, 1360,
+    1361, 1362, 1364, 1365, 1366, 1368, 1369, 1370, 1371, 1372, 1373, 1374, 1375,
+];
+const Q611_KILL_WITH_BETRAYAL: &[i32] = &[
     1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
     1345, 1346, 1347, 1348, 1349, 1350, 1351, 1353, 1354, 1355, 1357, 1358, 1360, 1361, 1362, 1364,
-    1365, 1366, 1368, 1369, 1370, 1371, 1372, 1373, 1374, 1375,
+    1365, 1366, 1368, 1369, 1370, 1371, 1372, 1373, 1374, 1375, 10309, 10312,
 ];
 const Q607_KILL_WITH_BETRAYAL: &[i32] = &[
     1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
-    1345, 1346, 1347, 1348, 1349, 10309,
+    1345, 1346, 1347, 1348, 1349, 10299, 10302, 10309,
 ];
 const Q608_KILL_WITH_BETRAYAL: &[i32] = &[
     1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
-    1345, 1346, 1347, 1348, 1349, 10312,
+    1345, 1346, 1347, 1348, 1349, 10299, 10302, 10312,
 ];
 const Q610_KILL_WITH_BETRAYAL: &[i32] = &[
     1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
-    1345, 1346, 1347, 1348, 1349, 10316,
+    1345, 1346, 1347, 1348, 1349, 10299, 10302, 10316,
 ];
 const Q613_KILL_WITH_BETRAYAL: &[i32] = &[
     1350, 1351, 1353, 1354, 1355, 1357, 1358, 1360, 1361, 1362, 1364, 1365, 1366, 1368, 1369, 1370,
-    1371, 1372, 1373, 1374, 1375, 10299,
+    1371, 1372, 1373, 1374, 1375, 10299, 10309, 10312,
 ];
 const Q614_KILL_WITH_BETRAYAL: &[i32] = &[
     1350, 1351, 1353, 1354, 1355, 1357, 1358, 1360, 1361, 1362, 1364, 1365, 1366, 1368, 1369, 1370,
-    1371, 1372, 1373, 1374, 1375, 10302,
+    1371, 1372, 1373, 1374, 1375, 10302, 10309, 10312,
 ];
 const Q616_KILL_WITH_BETRAYAL: &[i32] = &[
     1350, 1351, 1353, 1354, 1355, 1357, 1358, 1360, 1361, 1362, 1364, 1365, 1366, 1368, 1369, 1370,
-    1371, 1372, 1373, 1374, 1375, 10306,
+    1371, 1372, 1373, 1374, 1375, 10306, 10309, 10312,
 ];
 const VARKA_WAR_WITH_BETRAYAL: &[i32] = &[
     1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
-    1345, 1346, 1347, 1348, 1349, 1350, 1353, 1354, 1355, 1357, 1358, 1360, 1362, 1364, 1365, 1366,
-    1368, 1369, 1371, 1373,
+    1345, 1346, 1347, 1348, 1349, 10299, 10302, 1350, 1353, 1354, 1355, 1357, 1358, 1360, 1362,
+    1364, 1365, 1366, 1368, 1369, 1371, 1373,
 ];
 const KETRA_WAR_WITH_BETRAYAL: &[i32] = &[
     1324, 1327, 1328, 1329, 1331, 1332, 1334, 1336, 1338, 1339, 1340, 1342, 1343, 1345, 1347, 1350,
     1351, 1353, 1354, 1355, 1357, 1358, 1360, 1361, 1362, 1364, 1365, 1366, 1368, 1369, 1370, 1371,
-    1372, 1373, 1374, 1375,
+    1372, 1373, 1374, 1375, 10309, 10312,
 ];
 
 const KETRA_ALLIANCE_NPCS: &[i32] = &[8371];
@@ -294,17 +305,17 @@ fn quest_items_for(id: i32) -> &'static [i32] {
 
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
     let (name, npcs, start_npcs, kill_npcs): (&str, &[i32], &[i32], &[i32]) = match id {
-        605 => ("Alliance with Ketra Orcs", KETRA_ALLIANCE_NPCS, KETRA_ALLIANCE_NPCS, VARKA_WITH_KETRA_ALL),
+        605 => ("Alliance with Ketra Orcs", KETRA_ALLIANCE_NPCS, KETRA_ALLIANCE_NPCS, Q605_KILL_WITH_BETRAYAL),
         606 => ("War with Varka Silenos", KETRA_WAR_NPCS, KETRA_WAR_NPCS, VARKA_WAR_WITH_BETRAYAL),
         607 => ("Prove Your Courage!", KETRA_WAR_NPCS, KETRA_WAR_NPCS, Q607_KILL_WITH_BETRAYAL),
         608 => ("Slay the Enemy Commander!", KETRA_WAR_NPCS, KETRA_WAR_NPCS, Q608_KILL_WITH_BETRAYAL),
-        609 => ("Magical Power of Water - Part 1", KETRA_MAGIC1_NPCS, KETRA_ALLIANCE_NPCS, KETRA_ALL),
+        609 => ("Magical Power of Water - Part 1", KETRA_MAGIC1_NPCS, KETRA_ALLIANCE_NPCS, Q605_KILL_WITH_BETRAYAL),
         610 => ("Magical Power of Water - Part 2", KETRA_MAGIC2_NPCS, KETRA_MAGIC2_NPCS, Q610_KILL_WITH_BETRAYAL),
-        611 => ("Alliance with Varka Silenos", VARKA_ALLIANCE_NPCS, VARKA_ALLIANCE_NPCS, VARKA_WITH_KETRA_ALL),
+        611 => ("Alliance with Varka Silenos", VARKA_ALLIANCE_NPCS, VARKA_ALLIANCE_NPCS, Q611_KILL_WITH_BETRAYAL),
         612 => ("War with Ketra Orcs", VARKA_WAR_NPCS, VARKA_WAR_NPCS, KETRA_WAR_WITH_BETRAYAL),
         613 => ("Prove Your Courage!", VARKA_WAR_NPCS, VARKA_WAR_NPCS, Q613_KILL_WITH_BETRAYAL),
         614 => ("Slay the Enemy Commander!", VARKA_WAR_NPCS, VARKA_WAR_NPCS, Q614_KILL_WITH_BETRAYAL),
-        615 => ("Magical Power of Fire - Part 1", VARKA_MAGIC1_NPCS, VARKA_ALLIANCE_NPCS, VARKA_ALL),
+        615 => ("Magical Power of Fire - Part 1", VARKA_MAGIC1_NPCS, VARKA_ALLIANCE_NPCS, Q611_KILL_WITH_BETRAYAL),
         616 => ("Magical Power of Fire - Part 2", VARKA_MAGIC2_NPCS, VARKA_MAGIC2_NPCS, Q616_KILL_WITH_BETRAYAL),
         _ => return None,
     };
@@ -316,7 +327,9 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
         kill_npcs,
         quest_items: quest_items_for(id),
         quest_spawns: match id {
+            609 => &[UDANS_EYE],
             610 => &[10316],
+            615 => &[ASEFAS_EYE],
             616 => &[10306],
             _ => &[],
         },
@@ -325,10 +338,52 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
         needs_adena_rate: false,
         needs_nearby_talk_npc: false,
         needs_active_npc_talk: true,
-        needs_owned_spawns: matches!(id, 610 | 616),
+        needs_owned_spawns: matches!(id, 609 | 610 | 615 | 616),
         needs_pk_and_sin_eater: false,
         needs_active_quest_count: false,
     })
+}
+
+pub fn attack_npcs(id: i32) -> &'static [i32] {
+    match id {
+        609 => VARKA_ALL,
+        615 => KETRA_ALL,
+        _ => &[],
+    }
+}
+
+fn magic1_eye_alert(f: &FactionSpec, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
+    if !ctx.is_started() || has_any(ctx, f.enemy_marks) || ctx.cond() != 2 {
+        return MidQuestOutcome::none();
+    }
+    let (enemy_mobs, eye_npc) = if f.magic1_qid == 609 {
+        (VARKA_ALL, UDANS_EYE)
+    } else {
+        (KETRA_ALL, ASEFAS_EYE)
+    };
+    if !enemy_mobs.contains(&npc_id) {
+        return MidQuestOutcome::none();
+    }
+    let mut out = MidQuestOutcome::none();
+    out.apply_step(step_spec(
+        Vec::new(),
+        Vec::new(),
+        0,
+        QuestStatus::Started,
+        with_cond(3),
+    ))
+    .spawn_at_actor(eye_npc, EYE_DESPAWN_MS);
+    out
+}
+
+pub fn on_attack(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
+    let Some(f) = faction_for(id) else {
+        return MidQuestOutcome::none();
+    };
+    if id != f.magic1_qid {
+        return MidQuestOutcome::none();
+    }
+    magic1_eye_alert(f, ctx, npc_id)
 }
 
 pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
@@ -719,21 +774,37 @@ pub fn on_talk(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
                 "Use a Key of Thief to open the enemy box quietly and bring back the stolen totem.",
                 &link(id, "brief", "Understood"),
             )),
-            (2, npc) if npc == f.enemy_box && ctx.has(KEY_OF_THIEF) && !ctx.has(f.stolen_totem) => {
+            (2 | 3, npc) if npc == f.enemy_box && ctx.has(KEY_OF_THIEF) && !ctx.has(f.stolen_totem) => {
                 MidQuestOutcome::html_only(page(
                     "Locked Box",
                     "Use one Key of Thief to slip open the box and retrieve the totem.",
                     &link(id, "steal", "Open with Key of Thief"),
                 ))
             }
-            (2, npc) if npc == f.enemy_box && !ctx.has(f.stolen_totem) => {
+            (2 | 3, npc) if npc == f.enemy_box && !ctx.has(f.stolen_totem) => {
                 MidQuestOutcome::html_only(page(
                     "Locked Box",
                     "You need a Key of Thief to unlock this box.",
                     "",
                 ))
             }
-            (3, npc) if npc == f.shaman && ctx.has(f.stolen_totem) => MidQuestOutcome::html_only(page(
+            (3, npc) if npc == f.shaman => {
+                let mut out = MidQuestOutcome::none();
+                out.apply_step(step_spec(
+                    Vec::new(),
+                    Vec::new(),
+                    0,
+                    QuestStatus::Started,
+                    with_cond(2),
+                ))
+                .sound(SOUND_MIDDLE);
+                out.with_html(page(
+                    f.label,
+                    "You were spotted! Slip back into the enemy camp quietly and try again.",
+                    "",
+                ))
+            }
+            (4, npc) if npc == f.shaman && ctx.has(f.stolen_totem) => MidQuestOutcome::html_only(page(
                 f.label,
                 "Well done! Take this totem and a Divine Stone of Wisdom.",
                 &link(id, "finish", "Hand over stolen totem"),
@@ -901,7 +972,7 @@ pub fn on_event(
                     .sound(SOUND_ACCEPT);
                 out.with_html(page(f.label, "Speak with the shaman for your infiltration orders.", ""))
             }
-            "brief" if ctx.is_started() && npc == f.shaman && ctx.cond() == 1 => {
+            "brief" if ctx.is_started() && npc == f.shaman && matches!(ctx.cond(), 1 | 3) => {
                 let mut out = MidQuestOutcome::none();
                 out.apply_step(step_spec(Vec::new(), Vec::new(), 0, QuestStatus::Started, with_cond(2)))
                     .sound(SOUND_MIDDLE);
@@ -924,7 +995,7 @@ pub fn on_event(
                     vec![(f.stolen_totem, 1)],
                     0,
                     QuestStatus::Started,
-                    with_cond(3),
+                    with_cond(4),
                 ))
                 .sound(SOUND_ITEMGET);
                 out.with_html(page(
@@ -933,10 +1004,32 @@ pub fn on_event(
                     "",
                 ))
             }
+            "steal"
+                if ctx.is_started()
+                    && npc == f.enemy_box
+                    && ctx.cond() == 3
+                    && ctx.has(KEY_OF_THIEF)
+                    && !ctx.has(f.stolen_totem) =>
+            {
+                let mut out = MidQuestOutcome::none();
+                out.apply_step(step_spec(
+                    vec![(KEY_OF_THIEF, 1)],
+                    Vec::new(),
+                    0,
+                    QuestStatus::Started,
+                    with_cond(3),
+                ))
+                .sound(SOUND_MIDDLE);
+                out.with_html(page(
+                    "Locked Box",
+                    "The camp guards noticed you! Return to the shaman before trying again.",
+                    "",
+                ))
+            }
             "finish"
                 if ctx.is_started()
                     && npc == f.shaman
-                    && ctx.cond() == 3
+                    && ctx.cond() == 4
                     && ctx.has(f.stolen_totem) =>
             {
                 let mut out = MidQuestOutcome::none();
@@ -1056,14 +1149,14 @@ pub fn on_kill(
     let Some(f) = faction_for(id) else {
         return MidQuestOutcome::none();
     };
-    // C4 betrayal penalty: slaying an allied faction member downgrades/strips the alliance mark
-    // and terminates the active faction quest.
-    let allied_mobs = if f.alliance_qid == 605 {
-        KETRA_ALL
+    // C4 betrayal penalty: slaying an allied faction member or allied raid boss
+    // downgrades/strips the alliance mark and terminates the active faction quest.
+    let (allied_mobs, allied_bosses) = if f.alliance_qid == 605 {
+        (KETRA_ALL, KETRA_BETRAYAL_BOSSES)
     } else {
-        VARKA_ALL
+        (VARKA_ALL, VARKA_BETRAYAL_BOSSES)
     };
-    if allied_mobs.contains(&npc_id) {
+    if allied_mobs.contains(&npc_id) || allied_bosses.contains(&npc_id) {
         let mut takes = Vec::new();
         for &iid in quest_items_for(id) {
             let c = ctx.count(iid);
@@ -1094,6 +1187,9 @@ pub fn on_kill(
     }
     if has_any(ctx, f.enemy_marks) {
         return MidQuestOutcome::none();
+    }
+    if id == f.magic1_qid {
+        return magic1_eye_alert(f, ctx, npc_id);
     }
     if id == f.alliance_qid {
         return alliance_on_kill(f, ctx, npc_id, rng);

@@ -215,6 +215,14 @@ const fn starter_meta(
     }
 }
 
+pub fn reward_items(id: i32) -> Vec<i32> {
+    match id {
+        32 => vec![6843, 7680, 7683],
+        38 => vec![45, 57, 605, 627, 1123],
+        _ => Vec::new(),
+    }
+}
+
 pub fn meta(id: i32) -> Option<ScriptedMeta> {
     match id {
         1 => Some(starter_meta(

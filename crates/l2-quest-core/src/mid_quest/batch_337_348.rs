@@ -1286,6 +1286,18 @@ fn q348_on_kill(ctx: &MidQuestContext, npc_id: i32, rng: &mut impl FnMut() -> f6
 // Dispatch & Metadata
 // =========================================================================
 
+pub fn reward_items(id: i32) -> Vec<i32> {
+    match id {
+        348 => {
+            let mut items = Vec::with_capacity(1 + Q348_BONUS_REWARDS.len());
+            items.push(ADENA_ITEM_ID);
+            items.extend(Q348_BONUS_REWARDS.iter().map(|&(item_id, _)| item_id));
+            items
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
     match id {
         337 => Some(MidQuestMeta {
