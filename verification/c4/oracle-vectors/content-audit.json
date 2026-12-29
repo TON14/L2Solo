@@ -109,7 +109,7 @@
       },
       "expected": {
         "hashes": {
-          "data/World/c4_castle_services.json": "5e3a8ec666379ca5134fbcc9d7b3e5e1e5d7584397e8d291f64218f227ad09fd",
+          "data/World/c4_castle_services.json": "17d4d935507ebd654bc2a1dd69c5b685b4cdeb9cde1331d1a23c600ce48066c6",
           "data/World/c4_seven_signs.json": "af3586363129db328c54e17570d98d8e92056435d0632756a17fa57f6d6e1d55",
           "data/ClanHalls/catalog.json": "d5d6636c34d400263da6c64e50864abdbc1080a56efe78701b1b076ff8476361",
           "data/ClanHalls/doors.json": "f4ee2ea02c79c9986902744a7430d1c55c90f2cfb6d5f9be6b090af5613d333e",
