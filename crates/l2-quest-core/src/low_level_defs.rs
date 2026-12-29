@@ -1619,10 +1619,6 @@ pub fn definitions() -> &'static [DeclarativeQuestDef] {
     DEFS.get_or_init(build_definitions).as_slice()
 }
 
-pub fn find(id: i32) -> Option<&'static DeclarativeQuestDef> {
-    definitions().iter().find(|d| d.id == id)
-}
-
 pub fn export_json() -> String {
     JsonValue::Array(definitions().iter().map(definition_to_json).collect()).to_json_string()
 }
@@ -1631,6 +1627,10 @@ pub fn export_json() -> String {
 mod tests {
     use super::*;
     use crate::declarative::validate;
+
+    fn find(id: i32) -> Option<&'static DeclarativeQuestDef> {
+        definitions().iter().find(|d| d.id == id)
+    }
 
     #[test]
     fn all_36_low_level_definitions_validate() {

@@ -181,7 +181,7 @@ pub(super) fn on_npc_killed(
     else {
         return;
     };
-    if !is_attackable {
+    if !l2_cold_world_core::rewards::should_roll_corpse_rewards(is_attackable, false) {
         return;
     }
     let Some((conn_id, killer_char, killer_level, killer_alive)) =

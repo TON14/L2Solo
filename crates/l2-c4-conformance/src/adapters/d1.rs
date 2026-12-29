@@ -4689,12 +4689,15 @@ fn pet_xp_rates_and_caps(vector: &Value) -> Outcome {
     let Some(table) = tables.get(&npc_id) else {
         return Outcome::Unsupported(format!("pet.xp_rates_and_caps: no table for npcId {npc_id}"));
     };
-    let out = l2_c4_rules_core::pet_rules::apply_pet_xp_rates_and_caps(
+    let out = l2_c4_rules_core::pet_rules::apply_pet_xp_gain_f64(
         table,
         exp,
         sp,
+        exp.max(0) as f64,
+        sp.max(0) as f64,
         jf(inputs, "expRate").unwrap_or(1.0),
         jf(inputs, "spRate").unwrap_or(1.0),
+        1.0,
     );
     let mut diffs = Vec::new();
     for (key, actual) in [

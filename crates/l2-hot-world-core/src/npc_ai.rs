@@ -120,10 +120,7 @@ pub fn npc_should_forget_target(distance_2d: f64) -> bool {
 /// or vertical gap (`|dz| > 500`). Non-finite inputs return `true`.
 #[inline]
 pub fn npc_should_forget_target_3d(distance_3d: f64, dz: f64) -> bool {
-    !distance_3d.is_finite()
-        || !dz.is_finite()
-        || distance_3d >= NPC_CHASE_GIVEUP_RANGE
-        || dz.abs() > NPC_CHASE_MAX_Z_DIFF
+    npc_should_forget_target(distance_3d) || !dz.is_finite() || dz.abs() > NPC_CHASE_MAX_Z_DIFF
 }
 
 /// Whether a raid-boss minion has exceeded its `500u` leash to its living leader.
@@ -263,8 +260,8 @@ pub fn decide_npc_combat_action(input: &NpcCombatLoopInput) -> (&'static str, Op
     if !input.target_valid || input.target_dead || input.target_fake_dead {
         return ("end_fight", None);
     }
-    if input.distance_2d.is_some_and(npc_should_forget_target)
-        || input.elapsed_ms.is_some_and(npc_attack_timed_out)
+    if input.distance_2d.is_some_and(|d| npc_should_forget_target(d))
+        || input.elapsed_ms.is_some_and(|ms| npc_attack_timed_out(ms))
     {
         return ("forget_target_retarget", Some("end_fight"));
     }

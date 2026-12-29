@@ -1517,7 +1517,9 @@ fn verify_authored_quest_reward(
             check_reward_fields(vid, expected, e, s, a, &non_mark, true, diffs)?;
         }
         (303, _) => {
-            let def = l2_quest_core::low_level_defs::find(303)
+            let def = l2_quest_core::low_level_defs::definitions()
+                .iter()
+                .find(|d| d.id == 303)
                 .ok_or_else(|| format!("{vid}: Q303 missing from low_level_defs"))?;
             let r = def.reward.as_ref().ok_or_else(|| format!("{vid}: Q303 missing RewardDef"))?;
             check_reward_fields(vid, expected, r.exp, r.sp, r.adena, &r.items, true, diffs)?;

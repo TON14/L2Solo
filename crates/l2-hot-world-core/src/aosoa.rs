@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use l2_spatial_core::{FlowField25D, SpatialGrid2D};
 
-use crate::aggro_rules::FESTIVAL_SWARM_AGGRO_RANGE;
+use crate::aggro_rules::{spawn_aggro_eligible_with_delay, FESTIVAL_SWARM_AGGRO_RANGE};
 use crate::multi_rate::{assign_lod_tier, is_tier_due, period_for_tier, NUM_TIERS, TIER_FULL_32HZ};
 
 pub const LANES: usize = 16;
@@ -671,16 +671,12 @@ impl HotWorldEngine {
                 // x1.0 walking, and x0.7 running; NPCs keep template regen unscaled.
                 let state_mul = if (flags & FLAG_NPC) != 0 {
                     1.0f64
-                } else if (flags & FLAG_SEATED) != 0 {
-                    1.5f64
-                } else if (flags & FLAG_MOVING) != 0 {
-                    if (flags & FLAG_WALKING) != 0 {
-                        1.0f64
-                    } else {
-                        0.7f64
-                    }
                 } else {
-                    1.1f64
+                    l2_stat_core::regen_posture_multiplier(
+                        (flags & FLAG_SEATED) != 0,
+                        (flags & FLAG_MOVING) != 0,
+                        (flags & FLAG_WALKING) != 0,
+                    )
                 };
                 let step = base_dt * tier_mul * state_mul;
                 let old_hp = blk.hp[l];
@@ -877,7 +873,11 @@ impl HotWorldEngine {
                     // Must be alive, hostile, not a town guard, not already in combat, and past spawn grace.
                     if (nflags & (FLAG_ALIVE | FLAG_HOSTILE)) != (FLAG_ALIVE | FLAG_HOSTILE)
                         || (nflags & (FLAG_COMBAT | FLAG_TOWN_GUARD)) != 0
-                        || nblk.aggro_eligible_at_ms[nl] > now_ms
+                        || !spawn_aggro_eligible_with_delay(
+                            nblk.aggro_eligible_at_ms[nl],
+                            now_ms,
+                            0,
+                        )
                     {
                         continue;
                     }

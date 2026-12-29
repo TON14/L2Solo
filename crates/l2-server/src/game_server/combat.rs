@@ -3925,7 +3925,8 @@ pub(super) fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut
     }
 
     let geodata = &mut state.geodata;
-    let pairs = state.hot_world.sweep_aggro_with_los_coords(
+    let pairs = l2_hot_world_core::HotWorldEngine::sweep_aggro_with_los_coords(
+        &mut state.hot_world,
         now_ms,
         AGGRO_SCAN_RADIUS as f32,
         NORMAL_AGGRO_MAX_Z as f32,
@@ -7155,11 +7156,22 @@ c.unreachable_since_ms = None;
         }
     }
 
-    if (!raid_target_blocked
-        && l2_hot_world_core::npc_ai::npc_should_forget_target_3d(dist_3d, dz_target))
-        || l2_hot_world_core::npc_ai::npc_attack_timed_out(
-            now_ms.saturating_sub(combat.combat_active_at_ms),
-        )
+    let combat_action = l2_hot_world_core::npc_ai::decide_npc_combat_action(
+        &l2_hot_world_core::npc_ai::NpcCombatLoopInput {
+            target_valid: true,
+            target_dead: false,
+            target_fake_dead: false,
+            distance_2d: (!raid_target_blocked).then_some(dist_3d),
+            elapsed_ms: Some(now_ms.saturating_sub(combat.combat_active_at_ms)),
+            impaired: false,
+            sees: None,
+            in_range: None,
+            straight_walk: None,
+        },
+    );
+    if combat_action.0 == "forget_target_retarget"
+        || (!raid_target_blocked
+            && l2_hot_world_core::npc_ai::npc_should_forget_target_3d(dist_3d, dz_target))
     {
         if let Some(next_target) = pick_engageable_hate_target(
             state,
@@ -7297,7 +7309,7 @@ c.unreachable_since_ms = None;
         }
     }
 
-    if dist_3d <= atk_range + 1.0 {
+    if l2_hot_world_core::npc_ai::npc_in_attack_range(dist_3d, atk_range) {
         state.npc_world.npc_pathfind_fails.remove(&npc_id);
         let _ = state.hot_world.stop_movement(npc_id);
         let new_head = compute_l2_heading(tx - nx, ty - ny, tmpl.level);

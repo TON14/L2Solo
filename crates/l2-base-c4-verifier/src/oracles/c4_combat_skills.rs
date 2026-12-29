@@ -32,18 +32,18 @@ use std::time::{Duration, Instant};
 
 use l2_c4_rules_core::pvp::{pvp_flag_phase, PVP_FLAG_BLINK_MS, PVP_FLAG_MS};
 use l2_c4_rules_core::skills_buffs::{
-    c4_cast_break_chance_pct, c4_dance_song_mp_cost, c4_skill_reflect_applies,
+    c4_cast_break_chance_pct, c4_dance_song_mp_cost, c4_skill_reflect_applies_bucket,
     c4_split_mp_consume, should_replace_resurrect_offer, PendingResurrectOffer,
 };
 use l2_c4_rules_core::{
-    calc_resurrect_restore_pct, calc_skill_effect_success_rate, death_exp_loss_bps,
+    calc_resurrect_restore_pct, calc_skill_effect_success_rate,
     plan_npc_death_drop, NpcDeathDropCandidate, NpcDeathDropInput, STAT_MEN, STAT_NONE,
 };
 use l2_cold_world_core::pk_drop::{
     pk_drop_enabled, roll_pk_drop_plan_for_karma, PkDropCandidate, PK_DROP_MAX_DROPS,
     PK_DROP_MIN_PK,
 };
-use l2_cold_world_core::rng::SliceRng;
+use l2_cold_world_core::rng::ColdRng;
 use l2_cold_world_core::resurrect::c4_resurrect_recovery_percent;
 use l2_hot_combat_core::effects::{
     check_effect_displacement, EffectKind, EffectStackMeta, BUFF_LIMIT, DEBUFF_RESERVED_SLOTS,
@@ -59,7 +59,7 @@ use l2_hot_combat_core::{
 };
 use l2_skills_core::lifecycle::{
     c4_dispel_effect_chance, cancel_rate, consume_elemental_seeds, elemental_seeds_satisfied,
-    select_bane_effects, select_cancel_effects, select_cancel_effects_with_prob,
+    select_bane_effects, select_cancel_effects_with_vuln,
     select_negate_effects, CleanEffectEntry,
 };
 use l2_skills_core::skill_rules::{resolve_rule, StatValue};
@@ -1337,15 +1337,21 @@ fn check_4_8_death_drop_pk6_and_white_mob(
             l2_c4_rules_core::DEFAULT_PLAYER_DROP_LIMIT
         ));
     }
+    struct CountingZeroRng(usize);
+    impl ColdRng for CountingZeroRng {
+        fn next_f64(&mut self) -> f64 {
+            self.0 += 1;
+            0.0
+        }
+    }
     let pk_cands = vec![PkDropCandidate { equipped: false, is_weapon: false }; 10];
-    let pk_rolls = vec![0.0; 12];
-    let mut pk_rng = SliceRng::new(&pk_rolls, 0.0);
+    let mut pk_rng = CountingZeroRng(0);
     let pk_picks = roll_pk_drop_plan_for_karma(&pk_cands, 3000, false, 1.0, &mut pk_rng);
-    if pk_picks.len() != 5 || pk_rng.used() != 5 {
+    if pk_picks.len() != 5 || pk_rng.0 != 5 {
         gaps.push(format!(
             "roll_pk_drop_plan_for_karma cap mismatch: picks={} draws={} (expected 5, 5)",
             pk_picks.len(),
-            pk_rng.used()
+            pk_rng.0
         ));
     }
     let pvp_min_karma = l2_c4_rules_core::pvp::PK_KILL_MIN_KARMA;
@@ -2432,8 +2438,16 @@ fn check_4_11_one_sided_clan_war_exp_quarter(
     const CW_B: &str = "CwOneB";
 
     let mut gaps = Vec::new();
-    if death_exp_loss_bps(25, false) != 700 || death_exp_loss_bps(25, true) != 175 {
-        gaps.push("death_exp_loss_bps_lv25_quarter_mismatch".to_string());
+    if l2_cold_world_core::death::c4_death_exp_loss_half_bps(25, false) != 1400 {
+        gaps.push("c4_death_exp_loss_half_bps_lv25_mismatch".to_string());
+    }
+    let cw_thresholds: Vec<u64> = (0u64..=26).map(|i| i * 1_000).collect();
+    let full_loss = l2_cold_world_core::death::c4_death_experience_loss(25, 26, &cw_thresholds, false);
+    let qtr_loss = l2_cold_world_core::death::c4_death_experience_loss(25, 26, &cw_thresholds, true);
+    if full_loss != 70 || qtr_loss != 17 {
+        gaps.push(format!(
+            "c4_death_experience_loss_lv25_quarter_mismatch(full={full_loss}, qtr={qtr_loss})"
+        ));
     }
 
     let (mut c1, _) = login_or_create_char(game_port, "headless_cw1", "HeadlessCw1", 0, timeout)
@@ -3016,10 +3030,10 @@ fn check_new_1_1_reflect_skill(
     game_port: u16,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
-    let reflects = l2_hot_combat_core::effects::skill_reflects(30.0, 0.1);
-    let misses = l2_hot_combat_core::effects::skill_reflects(30.0, 0.9);
-    let debuff_refl = c4_skill_reflect_applies(true, true, 30.0, 0.0, 10.0);
-    let heal_refl = c4_skill_reflect_applies(false, true, 100.0, 100.0, 0.0);
+    let reflects = c4_skill_reflect_applies_bucket(true, 1, 0.0, 30.0, 0.0, 10.0);
+    let misses = c4_skill_reflect_applies_bucket(true, 1, 0.0, 30.0, 0.0, 90.0);
+    let debuff_refl = c4_skill_reflect_applies_bucket(true, 1, 0.0, 30.0, 0.0, 10.0);
+    let heal_refl = c4_skill_reflect_applies_bucket(false, 1, 100.0, 100.0, 0.0, 0.0);
     if !reflects || misses || !debuff_refl || heal_refl {
         return Err(fail_ev(
             "skill_reflects core sanity failed",
@@ -3297,7 +3311,7 @@ fn check_new_1_3_dispel_cancel_bane_mass(
             gaps.push(format!("{label}_{sid}_missing_from_active_json"));
         }
     }
-    // Positive control: select_cancel_effects MUST remove a normal dispellable buff on roll=0.0.
+    // Positive control: select_cancel_effects_with_vuln MUST remove a normal dispellable buff on roll=0.0.
     let normal_buff = CleanEffectEntry {
         key: "might",
         category: "buff",
@@ -3308,7 +3322,7 @@ fn check_new_1_3_dispel_cancel_bane_mass(
         dispellable: true,
         debuff: false,
     };
-    let sel_pos = select_cancel_effects(&[normal_buff], 5, &[0.0], true);
+    let sel_pos = select_cancel_effects_with_vuln(&[normal_buff], 5, &[0.0], true, 0.0, 1.0);
     if sel_pos.removed != vec!["might"] {
         gaps.push(format!("cancel_positive_control_failed(removed={:?})", sel_pos.removed));
     }
@@ -3323,12 +3337,12 @@ fn check_new_1_3_dispel_cancel_bane_mass(
         dispellable: true,
         debuff: false,
     };
-    let sel_imm = select_cancel_effects(&[immune_buff.clone()], 5, &[0.0], true);
+    let sel_imm = select_cancel_effects_with_vuln(&[immune_buff.clone()], 5, &[0.0], true, 0.0, 1.0);
     if !sel_imm.removed.is_empty() {
         gaps.push("cancel_removed_magic_level_minus_1_immune_buff".to_string());
     }
     // Positive override control: base_prob >= 100.0 MUST override magic_level == -1 immunity!
-    let sel_ovr = select_cancel_effects_with_prob(&[immune_buff], 5, &[0.0], true, 100.0);
+    let sel_ovr = select_cancel_effects_with_vuln(&[immune_buff], 5, &[0.0], true, 100.0, 1.0);
     if sel_ovr.removed != vec!["noblesse_immune"] {
         gaps.push(format!(
             "cancel_base_prob_100_did_not_override_magic_level_minus_1(removed={:?})",

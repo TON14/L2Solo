@@ -1207,6 +1207,19 @@ impl LoadedWorldData {
         let fishing_places = load_fishing_places(data_dir)?;
         let fstrings = load_fstrings(data_dir)?;
         let npc_spawns = load_npc_spawns(data_dir)?;
+        if let Some(area) = npc_spawns
+            .iter()
+            .find(|a| a.self_id == l2_world_data::zones::GIRAN_ARENA_MANAGER_SPAWN_GROUP)
+            && !area.spawns.iter().any(|s| s.self_id == 8225)
+        {
+            return Err(DataLoadError::InvalidSchema {
+                path: data_dir.join("Npcs").join("Spawns").join("spawns.json"),
+                message: format!(
+                    "spawn group {} missing Giran Arena Manager NPC 8225",
+                    l2_world_data::zones::GIRAN_ARENA_MANAGER_SPAWN_GROUP
+                ),
+            });
+        }
         let rift_room_spawns = load_rift_room_spawns(data_dir)?;
         let sepulcher_spawns = load_sepulcher_spawns(data_dir)?;
         let ssq_dynamic_spawns = load_ssq_dynamic_spawns(data_dir)?;
@@ -7250,23 +7263,19 @@ pub fn apply_raid_boss_balance_to_templates(
     for (&id, tmpl_arc) in npc_templates.iter_mut() {
         if tmpl_arc.raid_boss || raid_minion_ids.contains(&id) {
             let mut t = (**tmpl_arc).clone();
-            if let Some(v) = l2_hot_world_core::npc_ai::weaken_raid_stat(t.max_hp, SCALE) {
-                t.max_hp = v as f64;
-            }
-            if let Some(v) = l2_hot_world_core::npc_ai::weaken_raid_stat(t.rev_hp, SCALE) {
-                t.rev_hp = v as f64;
-            }
-            if let Some(v) = l2_hot_world_core::npc_ai::weaken_raid_stat(t.p_atk, SCALE) {
-                t.p_atk = v as f64;
-            }
-            if let Some(v) = l2_hot_world_core::npc_ai::weaken_raid_stat(t.m_atk, SCALE) {
-                t.m_atk = v as f64;
-            }
-            if let Some(v) = l2_hot_world_core::npc_ai::weaken_raid_stat(t.p_def, SCALE) {
-                t.p_def = v as f64;
-            }
-            if let Some(v) = l2_hot_world_core::npc_ai::weaken_raid_stat(t.m_def, SCALE) {
-                t.m_def = v as f64;
+            for (field, slot) in [
+                ("maxHp", &mut t.max_hp),
+                ("revHp", &mut t.rev_hp),
+                ("pAtk", &mut t.p_atk),
+                ("mAtk", &mut t.m_atk),
+                ("pDef", &mut t.p_def),
+                ("mDef", &mut t.m_def),
+            ] {
+                if l2_hot_world_core::npc_ai::is_raid_weakened_field(field)
+                    && let Some(v) = l2_hot_world_core::npc_ai::weaken_raid_stat(*slot, SCALE)
+                {
+                    *slot = v as f64;
+                }
             }
             *tmpl_arc = Arc::new(t);
         }

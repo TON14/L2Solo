@@ -1262,12 +1262,6 @@ pub fn skill_reflect_allowed(is_raid_boss: bool) -> bool {
     !is_raid_boss
 }
 
-/// Pure C4 skill-reflection probability check (`effect.damage_reflection`).
-#[inline]
-pub fn skill_reflects(chance_pct: f64, roll: f64) -> bool {
-    chance_pct.is_finite() && roll.is_finite() && chance_pct > 0.0 && roll * 100.0 < chance_pct
-}
-
 /// Pure C4 residence regeneration rate multiplier (`regen.posture_residence`).
 #[inline]
 pub fn residence_regen_rate(base_rate: f64, hall_pct: f64, castle_pct: f64) -> f64 {

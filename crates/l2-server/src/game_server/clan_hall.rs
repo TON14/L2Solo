@@ -409,6 +409,16 @@ pub(super) fn clan_hall_exp_restore_pct(store: &WorldStore, clan_id: i64, now_se
     evaluate_clan_hall_regen("exp", row.exp_level).2
 }
 
+fn clan_hall_regen_mul(kind: &str, level: i64) -> f64 {
+    let (fee, _, _) = evaluate_clan_hall_regen(kind, level);
+    let hall_pct = if fee.is_some() && level > 0 {
+        level as f64
+    } else {
+        0.0
+    };
+    l2_hot_combat_core::effects::residence_regen_rate(1.0, hall_pct, 0.0)
+}
+
 /// Builds a cached regen zone descriptor for an owned clan hall row.
 fn regen_zone_from_row(
     world_data: &LoadedWorldData,
@@ -422,8 +432,8 @@ fn regen_zone_from_row(
         hall_id: row.hall_id,
         spawn: def.spawn,
         bounds: def.bounds,
-        hp_mul: evaluate_clan_hall_regen("hp", row.hp_level).1,
-        mp_mul: evaluate_clan_hall_regen("mp", row.mp_level).1,
+        hp_mul: clan_hall_regen_mul("hp", row.hp_level),
+        mp_mul: clan_hall_regen_mul("mp", row.mp_level),
         service_due_at: row.service_due_at,
     })
 }
@@ -457,8 +467,8 @@ pub fn probe_clan_hall_regen_zone(
         hall_id: 22,
         spawn: (0, 0, 0),
         bounds: Some((-100, 100, -100, 100, -100, 100)),
-        hp_mul: evaluate_clan_hall_regen("hp", hp_level).1,
-        mp_mul: evaluate_clan_hall_regen("mp", mp_level).1,
+        hp_mul: clan_hall_regen_mul("hp", hp_level),
+        mp_mul: clan_hall_regen_mul("mp", mp_level),
         service_due_at: 2_000,
     };
     let inside_active = regen_multipliers_for_zone(&zone, 0, 0, 0, 1_000);

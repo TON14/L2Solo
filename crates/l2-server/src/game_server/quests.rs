@@ -1754,6 +1754,10 @@ impl QuestRegistry {
             .iter()
             .chain(low_level_defs::definitions().iter())
         {
+            if let Err(err) = l2_quest_core::declarative::validate(def) {
+                eprintln!("[quests] skipping invalid declarative quest {}: {err}", def.id);
+                continue;
+            }
             if disabled_reason(def.id).is_some() {
                 continue;
             }

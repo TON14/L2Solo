@@ -24,9 +24,11 @@ use l2_cold_world_core::rewards::{
 };
 use l2_hot_combat_core::distance_2d;
 use l2_hot_world_core::FLAG_ALIVE;
+use l2_c4_rules_core::{
+    evaluate_kill_reward_eligibility, KillRewardCandidate, KILL_REWARD_3D_RANGE_SQ,
+};
 use l2_party_core::{
     shares_for_levels_with_rate_and_rng, PARTY_QUEST_MAX_HEIGHT_DIFFERENCE, PARTY_QUEST_RADIUS,
-    is_within_party_reward_radius,
 };
 use l2_progression_verified::resolve_exp_progression;
 
@@ -82,7 +84,9 @@ fn reward_participants(
     let Some(npc_snap) = state.hot_world.get_entity(npc_id) else {
         return Vec::new();
     };
-    let mut out = Vec::with_capacity(candidate_members.len());
+    let mut entries: Vec<(u64, i64, i32, KillRewardCandidate)> =
+        Vec::with_capacity(candidate_members.len());
+    let mut killer_pos: Option<usize> = None;
     for member in candidate_members {
         let Some(&conn_id) = state.char_to_conn.get(&member) else {
             continue;
@@ -102,16 +106,53 @@ fn reward_participants(
         let Some(snap) = state.hot_world.get_entity(member as u32) else {
             continue;
         };
-        if (snap.flags & FLAG_ALIVE) == 0 {
-            continue;
-        }
         let dx = f64::from(snap.x) - f64::from(npc_snap.x);
         let dy = f64::from(snap.y) - f64::from(npc_snap.y);
         let dz = f64::from(snap.z) - f64::from(npc_snap.z);
-        if !is_within_party_reward_radius(dx, dy, dz) {
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if !d2.is_finite() || d2 >= KILL_REWARD_3D_RANGE_SQ {
             continue;
         }
-        out.push((conn_id, member, actor.level.max(1)));
+        let level = actor.level.max(1);
+        let cand = KillRewardCandidate {
+            level: i64::from(level),
+            alive: (snap.flags & FLAG_ALIVE) != 0,
+            in_world: true,
+            dx,
+            dy,
+            dz,
+        };
+        if member == killer_char {
+            killer_pos = Some(entries.len());
+        }
+        entries.push((conn_id, member, level, cand));
+    }
+    let Some(kpos) = killer_pos else {
+        return Vec::new();
+    };
+    let killer_cand = entries[kpos].3;
+    let mut party_entry_indexes = Vec::with_capacity(entries.len().saturating_sub(1));
+    let mut party_cands = Vec::with_capacity(entries.len().saturating_sub(1));
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx != kpos {
+            party_entry_indexes.push(idx);
+            party_cands.push(entry.3);
+        }
+    }
+    let (eligible, _, elig_party, _) =
+        evaluate_kill_reward_eligibility(true, killer_cand, &party_cands);
+    if !eligible {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(1 + elig_party.len());
+    let mut pi = 0usize;
+    for (idx, &(conn_id, member, level, _)) in entries.iter().enumerate() {
+        if idx == kpos {
+            out.push((conn_id, member, level));
+        } else if elig_party.get(pi).is_some_and(|&pidx| party_entry_indexes[pidx] == idx) {
+            out.push((conn_id, member, level));
+            pi += 1;
+        }
     }
     out
 }

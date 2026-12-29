@@ -141,27 +141,6 @@ pub fn c4_cast_break_rolls(
     pct > 0.0 && roll_0_to_100 < pct
 }
 
-/// Evaluates C4 skill reflection (`reflectSkillMagic` / `reflectSkillPhysic`).
-/// Friendly heals and buffs (`!is_offensive_debuff`) are never reflected.
-#[inline]
-pub fn c4_skill_reflect_applies(
-    is_offensive_debuff: bool,
-    is_magic: bool,
-    reflect_magic_pct: f64,
-    reflect_physic_pct: f64,
-    roll_0_to_100: f64,
-) -> bool {
-    let bucket = u8::from(is_magic);
-    c4_skill_reflect_applies_bucket(
-        is_offensive_debuff,
-        bucket,
-        reflect_physic_pct,
-        reflect_magic_pct,
-        0.0,
-        roll_0_to_100,
-    )
-}
-
 /// Three-bucket C4 skill reflection (`0` = physical, `1` = magic, `2` = other/song/dance).
 /// Friendly heals and buffs (`!is_offensive_debuff`) are never reflected.
 #[inline]
@@ -309,17 +288,17 @@ mod tests {
 
     #[test]
     fn skill_reflect_never_reflects_friendly_skills_and_splits_magic_physic() {
-        assert!(!c4_skill_reflect_applies(false, true, 100.0, 100.0, 0.0));
-        assert!(!c4_skill_reflect_applies(false, false, 100.0, 100.0, 0.0));
-        assert!(c4_skill_reflect_applies(true, true, 30.0, 0.0, 29.9));
-        assert!(!c4_skill_reflect_applies(true, true, 30.0, 100.0, 30.0));
-        assert!(c4_skill_reflect_applies(true, false, 0.0, 30.0, 29.9));
-        assert!(!c4_skill_reflect_applies(true, false, 100.0, 30.0, 30.0));
-        assert!(!c4_skill_reflect_applies(true, true, 0.0, 0.0, 0.0));
-        assert!(!c4_skill_reflect_applies(true, true, 0.0, 0.0, -1.0));
-        assert!(!c4_skill_reflect_applies(true, true, f64::NAN, 100.0, 0.0));
-        assert!(!c4_skill_reflect_applies(true, true, 50.0, 0.0, f64::NAN));
-        assert!(c4_skill_reflect_applies(true, true, 150.0, 0.0, 99.9));
+        assert!(!c4_skill_reflect_applies_bucket(false, 1, 100.0, 100.0, 0.0, 0.0));
+        assert!(!c4_skill_reflect_applies_bucket(false, 0, 100.0, 100.0, 0.0, 0.0));
+        assert!(c4_skill_reflect_applies_bucket(true, 1, 0.0, 30.0, 0.0, 29.9));
+        assert!(!c4_skill_reflect_applies_bucket(true, 1, 100.0, 30.0, 0.0, 30.0));
+        assert!(c4_skill_reflect_applies_bucket(true, 0, 30.0, 0.0, 0.0, 29.9));
+        assert!(!c4_skill_reflect_applies_bucket(true, 0, 30.0, 100.0, 0.0, 30.0));
+        assert!(!c4_skill_reflect_applies_bucket(true, 1, 0.0, 0.0, 0.0, 0.0));
+        assert!(!c4_skill_reflect_applies_bucket(true, 1, 0.0, 0.0, 0.0, -1.0));
+        assert!(!c4_skill_reflect_applies_bucket(true, 1, 100.0, f64::NAN, 0.0, 0.0));
+        assert!(!c4_skill_reflect_applies_bucket(true, 1, 0.0, 50.0, 0.0, f64::NAN));
+        assert!(c4_skill_reflect_applies_bucket(true, 1, 0.0, 150.0, 0.0, 99.9));
         // 3rd bucket ("other" / song / dance) isolated from phys/magic.
         assert!(c4_skill_reflect_applies_bucket(true, 2, 0.0, 0.0, 40.0, 39.9));
         assert!(!c4_skill_reflect_applies_bucket(true, 2, 100.0, 100.0, 40.0, 40.0));

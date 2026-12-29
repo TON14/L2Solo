@@ -661,10 +661,12 @@ impl NativeGeodata {
                         false
                     }
                 } else {
+                    let _ = self.world.register_missing_region(rx, ry);
                     self.missing.insert((rx, ry));
                     false
                 }
             } else {
+                let _ = self.world.register_missing_region(rx, ry);
                 self.missing.insert((rx, ry));
                 false
             }
