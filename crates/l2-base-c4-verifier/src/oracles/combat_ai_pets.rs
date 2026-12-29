@@ -68,6 +68,8 @@ const NIGHTMARE_SHIELD_ID: i32 = 2498;
 const BLADE_STAKATO_ID: i32 = 794;
 // Disjoint from STRONG_MOB_CASES (75_910, 251_361, -8_816) so full-suite checks never contend.
 const REFLECT_STAKATO_SPOT: (i32, i32, i32) = (85_271, 245_759, -8_816);
+// Disjoint from both STRONG_MOB_CASES and REFLECT_STAKATO_SPOT.
+const BLEED_STAKATO_SPOT: (i32, i32, i32) = (76_807, 255_374, -8_816);
 const ABYSSAL_JEWEL_ID: i32 = 5165;
 const ABYSSAL_JEWEL_SPOT: (i32, i32, i32) = (-81_247, 75_607, -3_360);
 const BASE_HOMUNKULUS_ID: i32 = 84;
@@ -76,7 +78,7 @@ const BASE_NOBLE_ELVEN_BOW_ID: i32 = 285;
 const SA_CHEAP_SHOT_BOW_ID: i32 = 4818;
 const BASE_DE_LONG_BOW_ID: i32 = 284;
 const SA_MISER_BOW_ID: i32 = 4827;
-const SA_BLOODY_ORCHID_BLEED_ID: i32 = 5616;
+const ONCRIT_CURSED_MAINGAUCHE_ID: i32 = 1660;
 const C_ARROW_ID: i32 = 1342;
 const B_ARROW_ID: i32 = 1343;
 const B_SOULSHOT_ID: i32 = 1465;
@@ -3293,10 +3295,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     killer.bypass("admin-set-level 5")?;
                     killer.wait_packet(s_lv, timeout, |p| p.opcode == Some(0x58))?;
                 }
-                // Reset any leftover engagement from posture_regen_check by kiting > 1500u first.
+                // Reset any leftover engagement from posture_regen_check by kiting > NPC_CHASE_GIVEUP_RANGE (4000u) first.
                 teleport_and_appear(&mut killer, HOSTILE_MOB_SPOT.0, HOSTILE_MOB_SPOT.1, HOSTILE_MOB_SPOT.2, timeout)?;
                 let mob = wait_for_mob(&mut killer, HOSTILE_MOB_ID, true, &killed_ids, 2500.0, timeout)?;
-                let kite_x = mob.x.saturating_add(2200);
+                let kite_x = mob.x.saturating_add(4_200);
                 let _ = teleport_and_appear(&mut killer, kite_x, mob.y, mob.z, timeout)?;
                 killer.pump(Duration::from_millis(1_000));
 
@@ -3322,7 +3324,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 if !auto_aggroed {
                     return Err(format!("mob {HOSTILE_MOB_ID} (obj={}, aggro=500) did not auto-aggro player at 250u", mob.object_id));
                 }
-                // Chase-range leash: kite 2200u (> NPC_CHASE_GIVEUP_RANGE 1500) and confirm disengage.
+                // Chase-range leash: kite 4200u (> NPC_CHASE_GIVEUP_RANGE 4000, < view radius 6000) and confirm disengage.
                 let seq_kite = teleport_and_appear(&mut killer, kite_x, mob.y, mob.z, timeout)?;
                 killer.pump(Duration::from_millis(2_500));
                 let still_engaged = killer.packets_from(seq_kite).any(|p| {
@@ -3330,7 +3332,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                         || decode_move_to_pawn_ids(&p.body) == Some((mob.object_id, kid))
                 });
                 if still_engaged {
-                    return Err(format!("hostile mob {HOSTILE_MOB_ID} stayed engaged beyond leash distance (2200)"));
+                    return Err(format!("hostile mob {HOSTILE_MOB_ID} stayed engaged beyond leash distance (4200)"));
                 }
 
                 // Dedicated isolated client for social assist, casting, and raid-boss territory leash.
@@ -3373,8 +3375,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                             ant_a.npc_id, ant_a.object_id, ant_b.npc_id, ant_b.object_id
                         ));
                     }
-                    // Disengage Ant pack cleanly.
-                    teleport_and_appear(&mut ai_cli, ant_a.x.saturating_add(2200), ant_a.y, ant_a.z, timeout)?;
+                    // Disengage Ant pack cleanly (> NPC_CHASE_GIVEUP_RANGE 4000u).
+                    teleport_and_appear(&mut ai_cli, ant_a.x.saturating_add(4_200), ant_a.y, ant_a.z, timeout)?;
                     ai_cli.pump(Duration::from_millis(600));
 
                     // (b2) Mandatory all-time clanned social-assist negative controls at Ruins of Despair (-17702, 147444, -3752):
@@ -3426,7 +3428,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     if far_clan_assisted {
                         return Err(format!("out-of-radius same-clan Shield Skeleton ({SHIELD_SKELETON_ID}, obj={}) at {far_dist:.0}u (>300u) falsely assisted obj={}", shield_far.object_id, skel_near.object_id));
                     }
-                    teleport_and_appear(&mut ai_cli, skel_near.x.saturating_add(2200), skel_near.y, skel_near.z, timeout)?;
+                    teleport_and_appear(&mut ai_cli, skel_near.x.saturating_add(4_200), skel_near.y, skel_near.z, timeout)?;
                     ai_cli.pump(Duration::from_millis(600));
 
                     // (c) Mob active skill casting: Evil Eye (426, skills 4151/4160).
@@ -3515,7 +3517,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 let _ = ai_cli.logout_and_close_ack(timeout);
                 let sub_msg = ai_sub_res?;
                 Ok(format!(
-                    "npc_ai core_vecs={exec_n}; mob {HOSTILE_MOB_ID} aggro(750u=none,250u=auto)+leash(2200u); {sub_msg}"
+                    "npc_ai core_vecs={exec_n}; mob {HOSTILE_MOB_ID} aggro(750u=none,250u=auto)+leash(4200u); {sub_msg}"
                 ))
             })();
             match ai_res {
@@ -4967,7 +4969,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                             admin_shop_buy(&mut ar, "weapon-c", SA_CHEAP_SHOT_BOW_ID, 1, timeout)?;
                             admin_shop_buy(&mut ar, "weapon-b", BASE_DE_LONG_BOW_ID, 1, timeout)?;
                             admin_shop_buy(&mut ar, "weapon-b", SA_MISER_BOW_ID, 1, timeout)?;
-                            admin_shop_buy(&mut ar, "weapon-a", SA_BLOODY_ORCHID_BLEED_ID, 1, timeout)?;
+                            admin_shop_buy(&mut ar, "weapon-d", ONCRIT_CURSED_MAINGAUCHE_ID, 1, timeout)?;
                             for pid in NIGHTMARE_HEAVY_PIECES {
                                 admin_shop_buy(&mut ar, "armor-a", pid, 1, timeout)?;
                                 equip_item_by_self_id(&mut ar, &db_path, CHAR_SA_ARCHER, pid, timeout)?;
@@ -5238,71 +5240,78 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                 ));
                             }
 
-                            // On-Crit Bleed: Bloody Orchid - Critical Bleed (5616, 35% on crit -> 3021 lv5 Bleed)
-                            // Test against immobile high-HP Abyssal Jewel 1 (5165, 27486 HP, pDef=405) so dozens of
-                            // dagger swings land without killing the target or contending with Blade Stakato (794).
-                            equip_item_by_self_id(&mut ar, &db_path, CHAR_SA_ARCHER, SA_BLOODY_ORCHID_BLEED_ID, timeout)?;
-                            let jewel_bleed = wait_for_mob(&mut ar, ABYSSAL_JEWEL_ID, true, &HashSet::new(), 2500.0, timeout)?;
-                            if ar.packet_log().iter().rev().any(|p| {
-                                decode_npc_info_abnormal_mask(&p.body)
-                                    .is_some_and(|(oid, mask)| oid == jewel_bleed.object_id && (mask & ABNORMAL_MASK_BLEED) != 0)
-                            }) {
-                                return Err("pre-bleed negative control failed: Abyssal Jewel (5165) already had ABNORMAL_MASK_BLEED".to_string());
-                            }
-                            teleport_and_appear(&mut ar, jewel_bleed.x + 35, jewel_bleed.y, jewel_bleed.z, timeout)?;
-                            select_target(&mut ar, jewel_bleed.object_id, jewel_bleed.x, jewel_bleed.y, jewel_bleed.z, timeout)?;
-                            let _ = ar.skill_use(111, false, false);
-                            ar.pump(Duration::from_millis(800));
-                            let seq_oc = ar.next_seq();
-                            ar.attack(jewel_bleed.object_id, jewel_bleed.x, jewel_bleed.y, jewel_bleed.z, false)?;
+                            // On-Crit Bleed: Cursed Maingauche (1660, 100% on crit -> 3005 lv1 Bloody Weapon Bleed,
+                            // baseLandRate=50, magicLevel=40). Under C4 calc_skill_effect_success_rate (base + 30 - CON),
+                            // Bloody Orchid (5616 -> 3054 lv1, baseLandRate=12) evaluates to 0% against all CON>=42 mobs;
+                            // Blade Stakato (794, lv 41, CON=43, 3186 HP) gives lv_diff=0 and 37% land rate per crit.
+                            equip_item_by_self_id(&mut ar, &db_path, CHAR_SA_ARCHER, ONCRIT_CURSED_MAINGAUCHE_ID, timeout)?;
                             let mut bleed_hit = false;
                             let mut oc_attacks = 0usize;
                             let mut oc_crits = 0usize;
                             let mut last_pot_at = Instant::now() - Duration::from_secs(16);
-                            let deadline = Instant::now() + Duration::from_secs(45);
-                            while Instant::now() < deadline {
-                                ar.pump(Duration::from_millis(250));
-                                if let (Some(hp), Some(max_hp)) = (
-                                    latest_status_attr(&ar, 0, ar_id, ATTR_CUR_HP),
-                                    latest_status_attr(&ar, 0, ar_id, ATTR_MAX_HP),
-                                ) {
-                                    if hp == 0 {
-                                        return Err(format!("SA archer died during on-crit Bleed check on Abyssal Jewel (5165) after {oc_attacks} swings ({oc_crits} crits)"));
-                                    }
-                                    if hp < (max_hp * 2) / 3 && last_pot_at.elapsed() >= Duration::from_secs(15) {
-                                        let _ = ar.use_item(hp_pot_obj);
-                                        last_pot_at = Instant::now();
-                                    }
-                                }
-                                if ar.packets_from(seq_oc).any(|p| {
+                            let mut bleed_killed: HashSet<i32> = HashSet::new();
+                            let deadline = Instant::now() + Duration::from_secs(90);
+                            'bleed_outer: while Instant::now() < deadline && bleed_killed.len() < 8 {
+                                teleport_and_appear(&mut ar, BLEED_STAKATO_SPOT.0, BLEED_STAKATO_SPOT.1, BLEED_STAKATO_SPOT.2, timeout)?;
+                                let target_mob = wait_for_mob(&mut ar, BLADE_STAKATO_ID, true, &bleed_killed, 2500.0, timeout)?;
+                                if ar.packet_log().iter().rev().any(|p| {
                                     decode_npc_info_abnormal_mask(&p.body)
-                                        .is_some_and(|(oid, mask)| oid == jewel_bleed.object_id && (mask & ABNORMAL_MASK_BLEED) != 0)
+                                        .is_some_and(|(oid, mask)| oid == target_mob.object_id && (mask & ABNORMAL_MASK_BLEED) != 0)
                                 }) {
-                                    bleed_hit = true;
-                                    break;
+                                    return Err(format!("pre-bleed negative control failed: Blade Stakato (794, obj={}) already had ABNORMAL_MASK_BLEED", target_mob.object_id));
                                 }
-                                if ar.packets_from(seq_oc).any(|p| {
-                                    p.opcode == Some(0x06)
-                                        && p.body.len() >= 5
-                                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == jewel_bleed.object_id
-                                }) {
-                                    break;
+                                teleport_and_appear(&mut ar, target_mob.x + 35, target_mob.y, target_mob.z, timeout)?;
+                                select_target(&mut ar, target_mob.object_id, target_mob.x, target_mob.y, target_mob.z, timeout)?;
+                                let seq_oc = ar.next_seq();
+                                ar.attack(target_mob.object_id, target_mob.x, target_mob.y, target_mob.z, false)?;
+                                while Instant::now() < deadline {
+                                    ar.pump(Duration::from_millis(250));
+                                    if let (Some(hp), Some(max_hp)) = (
+                                        latest_status_attr(&ar, 0, ar_id, ATTR_CUR_HP),
+                                        latest_status_attr(&ar, 0, ar_id, ATTR_MAX_HP),
+                                    ) {
+                                        if hp == 0 {
+                                            return Err(format!("SA archer died during on-crit Bleed check on Blade Stakato (794) after {oc_attacks} swings ({oc_crits} crits)"));
+                                        }
+                                        if hp < (max_hp * 2) / 3 && last_pot_at.elapsed() >= Duration::from_secs(15) {
+                                            let _ = ar.use_item(hp_pot_obj);
+                                            last_pot_at = Instant::now();
+                                        }
+                                    }
+                                    if ar.packets_from(seq_oc).any(|p| {
+                                        decode_npc_info_abnormal_mask(&p.body)
+                                            .is_some_and(|(oid, mask)| oid == target_mob.object_id && (mask & ABNORMAL_MASK_BLEED) != 0)
+                                    }) {
+                                        bleed_hit = true;
+                                        break;
+                                    }
+                                    if ar.packets_from(seq_oc).any(|p| {
+                                        p.opcode == Some(0x06)
+                                            && p.body.len() >= 5
+                                            && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == target_mob.object_id
+                                    }) {
+                                        bleed_killed.insert(target_mob.object_id);
+                                        break;
+                                    }
                                 }
-                            }
-                            for p in ar.packets_from(seq_oc) {
-                                if let Some((src, dst, _, flags)) = decode_attack_header(&p.body) {
-                                    if src == ar_id && dst == jewel_bleed.object_id {
-                                        oc_attacks += 1;
-                                        if (flags & 0x20) != 0 {
-                                            oc_crits += 1;
+                                for p in ar.packets_from(seq_oc) {
+                                    if let Some((src, dst, _, flags)) = decode_attack_header(&p.body) {
+                                        if src == ar_id && dst == target_mob.object_id {
+                                            oc_attacks += 1;
+                                            if (flags & 0x20) != 0 {
+                                                oc_crits += 1;
+                                            }
                                         }
                                     }
                                 }
+                                if bleed_hit {
+                                    break 'bleed_outer;
+                                }
                             }
                             if !bleed_hit {
-                                return Err(format!("on-crit SA Bloody Orchid (5616, 35% -> 3021 Bleed) never set ABNORMAL_MASK_BLEED in NpcInfo (0x16) on Abyssal Jewel (5165) (swings={oc_attacks}, crits={oc_crits})"));
+                                return Err(format!("on-crit Cursed Maingauche (1660, 100% -> 3005 lv1 Bleed) never set ABNORMAL_MASK_BLEED in NpcInfo (0x16) on Blade Stakato (794) (swings={oc_attacks}, crits={oc_crits}, kills={})", bleed_killed.len()));
                             }
-                            Ok("cheapShot(4818 mp=7->2), miser(4827 ss=3->2), oncrit(5616 Bleed 0x0001)".to_string())
+                            Ok("cheapShot(4818 mp=7->2), miser(4827 ss=3->2), oncrit(1660->3005 Bleed 0x0001)".to_string())
                         })();
                         let _ = ar.logout_and_close_ack(timeout);
                         let sub_msg = sub_res?;
@@ -5369,15 +5378,15 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                             let mob = wait_for_mob(&mut rf, BLADE_STAKATO_ID, true, &HashSet::new(), 2500.0, timeout)?;
                             select_target(&mut rf, mob.object_id, mob.x, mob.y, mob.z, timeout)?;
 
+                            // Pull Blade Stakato (794) with Paladin's zero-damage Aggression (28) so its HP
+                            // stays at exact max_hp (avoiding silent regen drift after a hard barehanded crit).
                             let seq_pull = rf.next_seq();
-                            rf.attack(mob.object_id, mob.x, mob.y, mob.z, false)?;
-                            let _ = rf.wait_packet(seq_pull, timeout, |p| {
-                                decode_attack_header(&p.body).is_some_and(|(src, dst, _, _)| src == rf_id && dst == mob.object_id)
-                            });
-                            if let Some(ui) = rf.packet_log().iter().rev().find(|p| p.opcode == Some(0x04)).and_then(|p| decode_user_info(&p.body).ok()) {
-                                let _ = rf.move_to(ui.x + 5, ui.y, ui.z, ui.x, ui.y, ui.z);
-                            }
-                            rf.pump(Duration::from_millis(1_800));
+                            rf.skill_use(28, false, false)?;
+                            rf.wait_packet(seq_pull, timeout, |p| {
+                                decode_skill_started_header(&p.body) == Some((rf_id, 28))
+                            })
+                            .map_err(|e| format!("Paladin Aggression (28) pull did not start: {e}"))?;
+                            rf.pump(Duration::from_millis(1_200));
                             // Negative control: capture exact pre-hit mob HP baseline BEFORE seq_neg_r,
                             // wait for one mob->player hit, pump 1200ms (covering draw_ms), and fail on ANY drop below baseline.
                             let max_hp = latest_status_attr(&rf, 0, mob.object_id, ATTR_MAX_HP)
@@ -5417,13 +5426,12 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                 ));
                             }
                             // Positive control: equip Nightmare Shield 2498 completing set 3551 (reflectDam=5%).
-                            // Blade Stakato (794) regens back to max_hp (3186) between hits without broadcasting a
-                            // full-HP 0x0e, so verify exact floor(mob_dmg * 0.05) against either max_hp or prev_hp.
+                            // Blade Stakato (794) starts at exact max_hp (3186) after zero-damage Aggression (28).
                             let mut last_mob_hp = neg_mob_hp_after.last().copied().unwrap_or(neg_hp_before);
                             equip_item_by_self_id(&mut rf, &db_path, CHAR_REFLECT, NIGHTMARE_SHIELD_ID, timeout)?;
                             let mut pos_reflected: Option<(i32, i32)> = None;
                             let mut seen_refl: Vec<(i32, i32, i32, i32, Option<i32>)> = Vec::new();
-                            let deadline = Instant::now() + Duration::from_secs(25);
+                            let deadline = Instant::now() + Duration::from_secs(35);
                             while Instant::now() < deadline {
                                 let seq_hit = rf.next_seq();
                                 if let Ok(atk_pkt) = rf.wait_packet(seq_hit, Duration::from_secs(5), |p| {
