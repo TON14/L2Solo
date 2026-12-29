@@ -640,6 +640,13 @@ pub fn reward_items(id: i32) -> Vec<i32> {
     items
 }
 
+pub fn awards_exp_sp(id: i32) -> Option<bool> {
+    match id {
+        211 | 216 | 221 => Some(true),
+        _ => None,
+    }
+}
+
 pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
     if batch_journey_213_228::IDS.contains(&id) {
         batch_journey_213_228::event_npcs(id, event)

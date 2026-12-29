@@ -2566,7 +2566,12 @@ pub fn incoming_skill_npcs(id: i32) -> &'static [i32] {
 
 pub fn reward_items(id: i32) -> Vec<i32> {
     match id {
-        365 => Q365_COLLOB_TABLE.iter().map(|&(_, item_id, _)| item_id).collect(),
+        365 => {
+            let mut items = Vec::with_capacity(1 + Q365_COLLOB_TABLE.len());
+            items.push(ADENA_ITEM_ID);
+            items.extend(Q365_COLLOB_TABLE.iter().map(|&(_, item_id, _)| item_id));
+            items
+        }
         371 => vec![
             ADENA_ITEM_ID,
             Q371_PORCELAIN_EXCELLENT,

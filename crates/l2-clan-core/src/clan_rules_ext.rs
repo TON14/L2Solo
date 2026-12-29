@@ -197,6 +197,7 @@ pub const Q501_KILL_NPCS: [u32; 8] = [
     5176,
     5177,
 ];
+pub const Q501_REWARD_ITEMS: [u32; 2] = [3874, 3889];
 
 pub const ALLIANCE_ITEMS: [(u32, &str); 9] = [
     (3832, "Herb of Harit"),
@@ -752,6 +753,7 @@ pub const Q503_KILL_NPCS: [u32; 11] = [
     282,
     285,
 ];
+pub const Q503_REWARD_ITEMS: [u32; 1] = [3870];
 pub const AMBITION_DYNAMIC_NPCS: [u32; 4] = [5178, 5179, 5180, 7765];
 
 pub struct AmbitionCorpseDef {

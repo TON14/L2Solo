@@ -567,6 +567,13 @@ pub fn reward_items(id: i32) -> Vec<i32> {
     items
 }
 
+pub fn awards_exp_sp(id: i32) -> Option<bool> {
+    match id {
+        25 => Some(true),
+        _ => None,
+    }
+}
+
 pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
     if batch_021_025::IDS.contains(&id) {
         batch_021_025::event_npcs(id, event)
@@ -1469,33 +1476,40 @@ mod tests {
             assert!(on_abort(qid, &ctx).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&7081) && !quest_items.contains(&1661))));
         }
 
-        // Betrayal raid bosses downgrade/strip alliance marks for all faction quests.
+        // Betrayal raid bosses downgrade/strip alliance marks (Lv5..=Lv1) and cancel active faction quests.
         for (qids, marks, bosses) in [
-            (605..=610, [7211, 7212, 7213, 7214], [10299, 10302]),
-            (611..=616, [7221, 7222, 7223, 7224], [10309, 10312]),
+            (605..=610, [7211, 7212, 7213, 7214, 7215], [10299, 10302]),
+            (611..=616, [7221, 7222, 7223, 7224, 7225], [10309, 10312]),
         ] {
-            for qid in qids {
+            let alliance_qid = if marks[0] == 7211 { 605 } else { 611 };
+            for qid in qids.clone() {
                 let kill_npcs = meta(qid).unwrap().kill_npcs;
                 for boss in bosses {
                     assert!(kill_npcs.contains(&boss), "Q{qid} missing betrayal boss {boss}");
                 }
             }
             for boss in bosses {
-                let mut cur = marks[3];
-                for &lower in &marks[..3].iter().rev().copied().collect::<Vec<_>>() {
+                let mut cur = marks[4];
+                for &lower in &marks[..4].iter().rev().copied().collect::<Vec<_>>() {
                     let mut bctx = MidQuestContext { status: QuestStatus::Started, level: 76, ..Default::default() };
                     bctx.item_counts.insert(cur, 1);
-                    let aq = marks[0] - 7211;
-                    let alliance_qid = if aq == 0 { 605 } else { 611 };
                     let kd = on_kill(alliance_qid, &bctx, boss, &mut fixed_rng(0.0));
-                    assert!(kd.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes.contains(&(cur, 1)) && s.gives == vec![(lower, 1)] && s.status == QuestStatus::Started)));
+                    assert!(kd.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes.contains(&(cur, 1)) && s.gives == vec![(lower, 1)] && s.status == QuestStatus::Started)), "Q{alliance_qid} boss {boss} {cur}->{lower}");
                     cur = lower;
                 }
                 let mut bctx = MidQuestContext { status: QuestStatus::Started, level: 76, ..Default::default() };
                 bctx.item_counts.insert(marks[0], 1);
-                let alliance_qid = if marks[0] == 7211 { 605 } else { 611 };
                 let stripped = on_kill(alliance_qid, &bctx, boss, &mut fixed_rng(0.0));
                 assert!(stripped.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes.contains(&(marks[0], 1)) && s.gives.is_empty() && s.status == QuestStatus::Created)));
+                for qid in qids.clone() {
+                    if qid == alliance_qid {
+                        continue;
+                    }
+                    let mut qctx = MidQuestContext { status: QuestStatus::Started, level: 76, ..Default::default() };
+                    qctx.item_counts.insert(marks[2], 1);
+                    let cancelled = on_kill(qid, &qctx, boss, &mut fixed_rng(0.0));
+                    assert!(cancelled.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Created)), "Q{qid} boss {boss} must cancel quest");
+                }
             }
         }
 
