@@ -164,6 +164,23 @@ fn step_spec(
 // Public dispatch
 // =========================================================================
 
+pub fn reward_items(id: i32) -> Vec<i32> {
+    match id {
+        267 => vec![ADENA_ITEM_ID, Q267_SILVERY_LEAF],
+        327 => vec![
+            ADENA_ITEM_ID,
+            Q327_HASTE_POTION,
+            Q327_ALACRITY_POTION,
+            Q327_SCROLL_OF_ESCAPE,
+            Q327_SCROLL_OF_RES,
+            Q327_HEALING_POTION,
+            Q327_SOULSHOT_D,
+            Q327_SPIRITSHOT_D,
+        ],
+        _ => Vec::new(),
+    }
+}
+
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
     match id {
         267 => Some(MidQuestMeta {

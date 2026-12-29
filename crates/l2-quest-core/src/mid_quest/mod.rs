@@ -529,9 +529,42 @@ pub fn attack_npcs(id: i32) -> &'static [i32] {
         batch_337_348::attack_npcs(id)
     } else if batch_359_386::IDS.contains(&id) {
         batch_359_386::attack_npcs(id)
+    } else if batch_605_616::IDS.contains(&id) {
+        batch_605_616::attack_npcs(id)
     } else {
         &[]
     }
+}
+
+pub fn incoming_skill_npcs(id: i32) -> &'static [i32] {
+    if batch_359_386::IDS.contains(&id) {
+        batch_359_386::incoming_skill_npcs(id)
+    } else {
+        &[]
+    }
+}
+
+pub fn reward_items(id: i32) -> Vec<i32> {
+    let mut items = if batch_021_025::IDS.contains(&id) {
+        batch_021_025::reward_items(id)
+    } else if batch_267_327::IDS.contains(&id) {
+        batch_267_327::reward_items(id)
+    } else if batch_337_348::IDS.contains(&id) {
+        batch_337_348::reward_items(id)
+    } else if batch_340_378::IDS.contains(&id) {
+        batch_340_378::reward_items(id)
+    } else if batch_359_386::IDS.contains(&id) {
+        batch_359_386::reward_items(id)
+    } else if batch_504_631::IDS.contains(&id) {
+        batch_504_631::reward_items(id)
+    } else if batch_601_633::IDS.contains(&id) {
+        batch_601_633::reward_items(id)
+    } else {
+        Vec::new()
+    };
+    items.sort_unstable();
+    items.dedup();
+    items
 }
 
 pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
@@ -725,6 +758,8 @@ pub fn on_attack(
         batch_337_348::on_attack(id, ctx, npc_id, damage, rng)
     } else if batch_359_386::IDS.contains(&id) {
         batch_359_386::on_attack(id, ctx, npc_id, damage, rng)
+    } else if batch_605_616::IDS.contains(&id) {
+        batch_605_616::on_attack(id, ctx, npc_id)
     } else {
         MidQuestOutcome::none()
     }
@@ -1390,9 +1425,9 @@ mod tests {
         assert!(up.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7215, 1)])));
 
         // Q609 (Ketra) and Q615 (Varka) both yield Divine Stone of Wisdom (7081) and preserve it on abort.
-        for (qid, herald, shaman, box_id, mark, stolen, totem) in [
-            (609, 8371, 8372, 8561, 7212, 7237, 7238),
-            (615, 8378, 8379, 8559, 7222, 7242, 7243),
+        for (qid, herald, shaman, box_id, mark, stolen, totem, enemy_mob, eye_npc) in [
+            (609, 8371, 8372, 8561, 7212, 7237, 7238, 1350, 8684),
+            (615, 8378, 8379, 8559, 7222, 7242, 7243, 1324, 8685),
         ] {
             let mut ctx = MidQuestContext { level: 75, active_npc_talk_id: herald, ..Default::default() };
             assert!(!can_talk(qid, &ctx), "Q{qid} must require alliance mark Lv2+");
@@ -1400,17 +1435,68 @@ mod tests {
             assert!(can_talk(qid, &ctx));
             ctx.status = QuestStatus::Started;
             ctx.variables.insert("cond".to_owned(), "2".to_owned());
+            // Attacking an enemy soldier at cond=2 flips cond to 3 and spawns the eye observer.
+            assert!(attack_npcs(qid).contains(&enemy_mob));
+            assert!(meta(qid).unwrap().kill_npcs.contains(&enemy_mob));
+            let spotted = on_attack(qid, &ctx, enemy_mob, 10, &mut fixed_rng(0.0));
+            assert!(spotted.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.variables.get("cond").map(String::as_str) == Some("3"))));
+            assert!(spotted.actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtActor { npc_id, despawn_delay: 10_000 } if *npc_id == eye_npc)));
+            let spotted_kill = on_kill(qid, &ctx, enemy_mob, &mut fixed_rng(0.0));
+            assert!(spotted_kill.actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtActor { npc_id, despawn_delay: 10_000 } if *npc_id == eye_npc)));
+            // Stealing while spotted (cond=3) consumes Key of Thief without granting the stolen totem.
+            ctx.variables.insert("cond".to_owned(), "3".to_owned());
             ctx.active_npc_talk_id = box_id;
+            ctx.item_counts.insert(1661, 1);
+            let caught = on_event(qid, &ctx, "steal", &mut fixed_rng(0.0));
+            assert!(caught.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(1661, 1)] && s.gives.is_empty())));
+            // Speaking to the shaman while spotted resets cond back to 2.
+            ctx.active_npc_talk_id = shaman;
+            let reset = on_talk(qid, &ctx, shaman, &mut fixed_rng(0.0));
+            assert!(reset.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.variables.get("cond").map(String::as_str) == Some("2"))));
+            // Undetected steal at cond=2 grants stolen totem and advances to cond=4.
+            ctx.variables.insert("cond".to_owned(), "2".to_owned());
+            ctx.active_npc_talk_id = box_id;
+            ctx.item_counts.remove(&1661);
             assert!(on_event(qid, &ctx, "steal", &mut fixed_rng(0.0)).actions.is_empty(), "box requires Key of Thief (1661)");
             ctx.item_counts.insert(1661, 1);
             let stole = on_event(qid, &ctx, "steal", &mut fixed_rng(0.0));
-            assert!(stole.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(1661, 1)] && s.gives == vec![(stolen, 1)])));
-            ctx.variables.insert("cond".to_owned(), "3".to_owned());
+            assert!(stole.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(1661, 1)] && s.gives == vec![(stolen, 1)] && s.variables.get("cond").map(String::as_str) == Some("4"))));
+            ctx.variables.insert("cond".to_owned(), "4".to_owned());
             ctx.active_npc_talk_id = shaman;
             ctx.item_counts.insert(stolen, 1);
             let fin = on_event(qid, &ctx, "finish", &mut fixed_rng(0.0));
             assert!(fin.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(totem, 1), (7081, 1)])));
             assert!(on_abort(qid, &ctx).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&7081) && !quest_items.contains(&1661))));
+        }
+
+        // Betrayal raid bosses downgrade/strip alliance marks for all faction quests.
+        for (qids, marks, bosses) in [
+            (605..=610, [7211, 7212, 7213, 7214], [10299, 10302]),
+            (611..=616, [7221, 7222, 7223, 7224], [10309, 10312]),
+        ] {
+            for qid in qids {
+                let kill_npcs = meta(qid).unwrap().kill_npcs;
+                for boss in bosses {
+                    assert!(kill_npcs.contains(&boss), "Q{qid} missing betrayal boss {boss}");
+                }
+            }
+            for boss in bosses {
+                let mut cur = marks[3];
+                for &lower in &marks[..3].iter().rev().copied().collect::<Vec<_>>() {
+                    let mut bctx = MidQuestContext { status: QuestStatus::Started, level: 76, ..Default::default() };
+                    bctx.item_counts.insert(cur, 1);
+                    let aq = marks[0] - 7211;
+                    let alliance_qid = if aq == 0 { 605 } else { 611 };
+                    let kd = on_kill(alliance_qid, &bctx, boss, &mut fixed_rng(0.0));
+                    assert!(kd.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes.contains(&(cur, 1)) && s.gives == vec![(lower, 1)] && s.status == QuestStatus::Started)));
+                    cur = lower;
+                }
+                let mut bctx = MidQuestContext { status: QuestStatus::Started, level: 76, ..Default::default() };
+                bctx.item_counts.insert(marks[0], 1);
+                let alliance_qid = if marks[0] == 7211 { 605 } else { 611 };
+                let stripped = on_kill(alliance_qid, &bctx, boss, &mut fixed_rng(0.0));
+                assert!(stripped.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes.contains(&(marks[0], 1)) && s.gives.is_empty() && s.status == QuestStatus::Created)));
+            }
         }
 
         // Dual-start exploit guard: even if Q605 is already started, holding a Varka mark blocks upgrade, talk, and kills.

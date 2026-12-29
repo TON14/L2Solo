@@ -1489,6 +1489,14 @@ fn q25_on_kill(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
 // Dispatch & Metadata
 // =========================================================================
 
+pub fn reward_items(id: i32) -> Vec<i32> {
+    match id {
+        23 => vec![ADENA_ITEM_ID, LIDIAS_DIARY],
+        25 => vec![EARRING_OF_BLESSING, RING_OF_BLESSING, NECKLACE_OF_BLESSING, CONTRACT],
+        _ => Vec::new(),
+    }
+}
+
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
     match id {
         21 => Some(MidQuestMeta {

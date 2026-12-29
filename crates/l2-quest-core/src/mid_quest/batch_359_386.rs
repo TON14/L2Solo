@@ -2557,6 +2557,40 @@ pub fn attack_npcs(_id: i32) -> &'static [i32] {
     &[]
 }
 
+pub fn incoming_skill_npcs(id: i32) -> &'static [i32] {
+    match id {
+        367 => &[Q367_CATHEROK],
+        _ => &[],
+    }
+}
+
+pub fn reward_items(id: i32) -> Vec<i32> {
+    match id {
+        365 => Q365_COLLOB_TABLE.iter().map(|&(_, item_id, _)| item_id).collect(),
+        371 => vec![
+            ADENA_ITEM_ID,
+            Q371_PORCELAIN_EXCELLENT,
+            Q371_PORCELAIN_HIGH,
+            Q371_PORCELAIN_LOW,
+            Q371_PORCELAIN_LOWEST,
+        ],
+        374 => {
+            let mut items = Vec::with_capacity(1 + Q374_REWARDS.len());
+            items.push(ADENA_ITEM_ID);
+            items.extend(Q374_REWARDS.iter().map(|&(_, _, item_id, _, _)| item_id));
+            items
+        }
+        381 => vec![Q381_ALBUM],
+        383 => {
+            let mut items = Vec::with_capacity(1 + Q383_CHEST_REWARDS.len());
+            items.push(ADENA_ITEM_ID);
+            items.extend_from_slice(Q383_CHEST_REWARDS);
+            items
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
     match (id, event) {
         (359, "start" | "purify" | "reward" | "quit") => MidEventNpcs::One(Q359_ORVEN),

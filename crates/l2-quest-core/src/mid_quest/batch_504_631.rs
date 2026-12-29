@@ -2013,6 +2013,13 @@ fn q631_on_kill(
 // Dispatch table
 // =========================================================================
 
+pub fn reward_items(id: i32) -> Vec<i32> {
+    match id {
+        299 => vec![ADENA_ITEM_ID, 1865, 1869, 1870, 1871],
+        _ => Vec::new(),
+    }
+}
+
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
     match id {
         20 => Some(MidQuestMeta {

@@ -2335,6 +2335,13 @@ fn q228_on_kill(ctx: &SecondProfContext, rng: &mut impl FnMut() -> f64) -> Secon
 // Public Batch API
 // =========================================================================
 
+pub fn reward_items(id: i32) -> Vec<i32> {
+    match id {
+        221 => vec![3023, DIMENSIONAL_DIAMOND],
+        _ => Vec::new(),
+    }
+}
+
 pub fn meta(id: i32) -> Option<SecondProfMeta> {
     match id {
         213 => Some(SecondProfMeta {

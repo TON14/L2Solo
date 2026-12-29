@@ -1362,6 +1362,13 @@ fn q633_on_kill(
 // Dispatch
 // =========================================================================
 
+pub fn reward_items(id: i32) -> Vec<i32> {
+    match id {
+        627 => vec![ADENA_ITEM_ID, 4041, 4042, 4043, 4044],
+        _ => Vec::new(),
+    }
+}
+
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
     Some(match id {
         601 => MidQuestMeta {

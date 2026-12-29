@@ -29,7 +29,8 @@ use l2_quest_core::registry::disabled_reason;
 use l2_clan_core::clan_rules_ext::{
     evaluate_clan_sp_reward, ALLIANCE_DROP_CHANCE, ALLIANCE_HERBS, ALLIANCE_NPC_KALIS,
     ALLIANCE_NPC_RODEMAI, ALLIANCE_SP_REWARD, AMBITION_EGGS, AMBITION_GOLEM, AMBITION_ID,
-    AMBITION_KILL_NPCS, AMBITION_SP_REWARD, CLAN_QUEST_EXP_REWARD,
+    AMBITION_SP_REWARD, CLAN_QUEST_EXP_REWARD, Q501_KILL_NPCS as CLAN_Q501_KILL_NPCS,
+    Q503_KILL_NPCS as CLAN_Q503_KILL_NPCS,
 };
 use l2_cold_world_core::rewards::{c4_quest_reward_experience, quest_adena_rate, quest_rates};
 use l2_world_data::ADENA_ITEM_ID;
@@ -729,29 +730,29 @@ impl ClanQuestHandler {
     const Q501_NPCS: [i32; 2] = [ALLIANCE_NPC_RODEMAI as i32, ALLIANCE_NPC_KALIS as i32];
     const Q501_START_NPCS: [i32; 1] = [ALLIANCE_NPC_RODEMAI as i32];
     const Q501_KILL_NPCS: [i32; 8] = [
-        ALLIANCE_HERBS[0].npc_id as i32,
-        ALLIANCE_HERBS[1].npc_id as i32,
-        ALLIANCE_HERBS[2].npc_id as i32,
-        5173,
-        5174,
-        5175,
-        5176,
-        5177,
+        CLAN_Q501_KILL_NPCS[0] as i32,
+        CLAN_Q501_KILL_NPCS[1] as i32,
+        CLAN_Q501_KILL_NPCS[2] as i32,
+        CLAN_Q501_KILL_NPCS[3] as i32,
+        CLAN_Q501_KILL_NPCS[4] as i32,
+        CLAN_Q501_KILL_NPCS[5] as i32,
+        CLAN_Q501_KILL_NPCS[6] as i32,
+        CLAN_Q501_KILL_NPCS[7] as i32,
     ];
     const Q503_NPCS: [i32; 4] = [7760, 7645, 7764, 7868];
     const Q503_START_NPCS: [i32; 1] = [7760];
     const Q503_KILL_NPCS: [i32; 11] = [
-        AMBITION_KILL_NPCS[0] as i32,
-        AMBITION_KILL_NPCS[1] as i32,
-        AMBITION_KILL_NPCS[2] as i32,
-        AMBITION_KILL_NPCS[3] as i32,
-        AMBITION_KILL_NPCS[4] as i32,
-        AMBITION_KILL_NPCS[5] as i32,
-        AMBITION_KILL_NPCS[6] as i32,
-        AMBITION_KILL_NPCS[7] as i32,
-        AMBITION_KILL_NPCS[8] as i32,
-        282,
-        285,
+        CLAN_Q503_KILL_NPCS[0] as i32,
+        CLAN_Q503_KILL_NPCS[1] as i32,
+        CLAN_Q503_KILL_NPCS[2] as i32,
+        CLAN_Q503_KILL_NPCS[3] as i32,
+        CLAN_Q503_KILL_NPCS[4] as i32,
+        CLAN_Q503_KILL_NPCS[5] as i32,
+        CLAN_Q503_KILL_NPCS[6] as i32,
+        CLAN_Q503_KILL_NPCS[7] as i32,
+        CLAN_Q503_KILL_NPCS[8] as i32,
+        CLAN_Q503_KILL_NPCS[9] as i32,
+        CLAN_Q503_KILL_NPCS[10] as i32,
     ];
 
     fn min_clan_level(quest_id: i32) -> Option<i32> {

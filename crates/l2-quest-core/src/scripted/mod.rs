@@ -387,6 +387,19 @@ pub fn meta(id: i32) -> Option<ScriptedMeta> {
     first_prof_410_418::meta(id)
 }
 
+pub fn reward_items(id: i32) -> Vec<i32> {
+    let mut items = if starter_001_039::IDS.contains(&id) {
+        starter_001_039::reward_items(id)
+    } else if starter_101_170::IDS.contains(&id) {
+        starter_101_170::reward_items(id)
+    } else {
+        Vec::new()
+    };
+    items.sort_unstable();
+    items.dedup();
+    items
+}
+
 pub fn event_npc(id: i32, event: &str) -> Option<i32> {
     if starter_001_039::IDS.contains(&id) {
         return starter_001_039::event_npc(id, event);

@@ -41,6 +41,14 @@ fn vars_with(ctx: &MidQuestContext, updates: &[(&str, &str)]) -> BTreeMap<String
     vars
 }
 
+pub fn reward_items(id: i32) -> Vec<i32> {
+    match id {
+        364 => vec![ADENA_ITEM_ID, Q364_ECHO],
+        378 => vec![ADENA_ITEM_ID, 846, 847, 848, 879, 890, 909, 910],
+        _ => Vec::new(),
+    }
+}
+
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
     match id {
         340 => Some(Q340_META),
