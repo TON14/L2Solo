@@ -781,7 +781,6 @@ impl NativeGeodata {
     /// exists, handling steep open hills/valleys. Returns `None` if no loaded
     /// walkable cell exists within range; returns `Some((x, y, z))` when the
     /// origin region is unloaded and outside virtual obstacles.
-    #[cfg_attr(not(feature = "bots"), allow(dead_code))]
     pub(super) fn nearest_walkable_point(
         &mut self,
         x: i32,
@@ -1276,7 +1275,6 @@ impl NativeGeodata {
     }
 
     /// Returns static water zone bounds `(min_z, max_z)` stamped at `(x, y)`, if any.
-    #[allow(dead_code)]
     pub(super) fn static_water_bounds_at(&self, x: i32, y: i32) -> Option<(i16, i16)> {
         self.world.static_water_bounds_at(x, y)
     }

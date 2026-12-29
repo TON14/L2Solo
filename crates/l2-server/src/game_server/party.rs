@@ -37,7 +37,7 @@ use l2_party_core::command_channel::{
     CC_MIN_ACTIVATION_PARTIES,
 };
 use l2_party_core::{
-    allocate_party_loot, evaluate_party_decline, party_dismiss_packet_order,
+    evaluate_party_decline, party_dismiss_packet_order,
     party_invite_error_sysmsg, should_send_party_position_update, DismissOutcome, LeaveOutcome,
     PartyInviteRejectReason, PartyRoster, PARTY_DISMISS_OPCODE, PARTY_POSITION_UPDATE_DISTANCE,
     PARTY_REWARD_RADIUS, SYSMSG_BECAME_PARTY_LEADER, SYSMSG_EXPELLED_FROM_PARTY,
@@ -160,31 +160,6 @@ impl PartyRegistry {
     /// Current loot turn cursor for `party_id`.
     pub(super) fn party_loot_cursor(&self, party_id: u64) -> usize {
         self.groups.get(&party_id).map_or(0, |g| g.loot_cursor)
-    }
-
-    /// Previews `(recipient_char_id, next_cursor)` for a party loot pickup
-    /// starting at `cursor` without mutating `loot_cursor`, so capacity checks
-    /// can skip full members or abort cleanly.
-    pub(super) fn preview_party_loot(
-        &self,
-        party_id: u64,
-        is_spoil: bool,
-        eligible: &[i64],
-        cursor: usize,
-        roll: usize,
-        fallback: i64,
-    ) -> (i64, usize) {
-        let Some(group) = self.groups.get(&party_id) else {
-            return (fallback, cursor);
-        };
-        allocate_party_loot(
-            group.roster.distribution(),
-            is_spoil,
-            eligible,
-            cursor,
-            roll,
-            fallback,
-        )
     }
 
     /// Commits the advanced `loot_cursor` after a party pickup succeeds.

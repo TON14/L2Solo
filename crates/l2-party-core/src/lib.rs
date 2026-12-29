@@ -24,7 +24,8 @@ pub use command_channel::{
 };
 pub use roster::{
     allocate_party_loot, evaluate_non_hostility, evaluate_party_decline, party_dismiss_packet_order,
-    party_invite_error_sysmsg, should_send_party_position_update, split_party_adena,
+    party_invite_error_sysmsg, party_item_distributes, select_party_loot_target,
+    should_send_party_position_update, split_party_adena,
     DismissOutcome, LeaveOutcome, NonHostilityContext, OustOutcome, PartyDeclineOutcome,
     PartyError, PartyInviteRejectReason, PartyRoster, PARTY_DELETE_ALL_OPCODE,
     PARTY_DISMISS_OPCODE, PARTY_POSITION_FORCED_INTERVAL_MS, PARTY_POSITION_UPDATE_DISTANCE,

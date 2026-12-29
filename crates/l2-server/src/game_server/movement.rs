@@ -56,7 +56,11 @@ pub(super) fn sync_water_state(
         return;
     }
 
-    let submerged = l2_world_data::zones::point_in_water_zones(&world_data.water_zones, x, y, z);
+    let submerged = l2_world_data::zones::point_in_water_zones(&world_data.water_zones, x, y, z)
+        || state
+            .geodata
+            .static_water_bounds_at(x, y)
+            .is_some_and(|(min_z, max_z)| z >= i32::from(min_z) && z <= i32::from(max_z));
     if submerged && !was_in_water {
         let params = l2_world_data::zones::compute_drowning_params(
             f64::from(snap.max_hp),

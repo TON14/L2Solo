@@ -1313,6 +1313,19 @@ mod abnormal_slot_level_tests {
         assert_eq!(s1326.skill_type, "damage");
         assert_eq!(s1326.source_target.as_deref(), Some("area"));
         assert_eq!(s1326.is_magic, Some(true));
+        assert_eq!(
+            s1326.condition.as_ref().map(|c| c.elemental_seeds),
+            Some(&[("any", 4)][..])
+        );
+
+        let s1327 = resolve_rule(1327, 1, "Symphony of Noblesse", 400.0, 0.0, true, 700.0);
+        assert_eq!(s1327.skill_type, "damage");
+        assert_eq!(s1327.source_target.as_deref(), Some("area"));
+        assert_eq!(s1327.is_magic, Some(true));
+        assert_eq!(
+            s1327.condition.as_ref().map(|c| c.elemental_seeds),
+            Some(&[("any", 8)][..])
+        );
 
         // Bucket 2 (2000..3999): item & weapon SA skills
         let s2100 = resolve_rule(2100, 1, "Escape: 1 second", 0.0, 0.0, false, -1.0);

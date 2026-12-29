@@ -1224,7 +1224,11 @@ pub fn elemental_seeds_satisfied(
         if need == 0 {
             continue;
         }
-        if elem.eq_ignore_ascii_case("various") {
+        if elem.eq_ignore_ascii_case("any") {
+            if live.len() < need {
+                return false;
+            }
+        } else if elem.eq_ignore_ascii_case("various") {
             let mut distinct: Vec<&str> = Vec::new();
             for s in &live {
                 if !distinct.iter().any(|d| d.eq_ignore_ascii_case(s)) {
@@ -1259,7 +1263,10 @@ pub fn consume_elemental_seeds(
         if need == 0 {
             continue;
         }
-        if elem.eq_ignore_ascii_case("various") {
+        if elem.eq_ignore_ascii_case("any") {
+            let drop_n = need.min(seeds.len());
+            seeds.drain(0..drop_n);
+        } else if elem.eq_ignore_ascii_case("various") {
             let mut seen: Vec<String> = Vec::new();
             let mut kept: Vec<(String, u64)> = Vec::with_capacity(seeds.len());
             for (name, exp) in seeds.drain(..) {
@@ -1745,6 +1752,18 @@ mod tests {
         assert_eq!(count_elemental_seeds(["seed_of_fire", "seed_of_fire"]), 1);
         assert_eq!(count_elemental_seeds(["seed_of_fire", "seed_of_water"]), 2);
         assert_eq!(count_elemental_seeds(["seed_of_fire", "seed_of_water", "seed_of_wind"]), 3);
+        let mut any_seeds = vec![
+            ("fire".to_string(), 1000),
+            ("fire".to_string(), 5000),
+            ("water".to_string(), 5000),
+            ("wind".to_string(), 5000),
+        ];
+        assert!(!elemental_seeds_satisfied(&any_seeds, 2000, &[("any", 4)]));
+        any_seeds.push(("fire".to_string(), 5000));
+        assert!(elemental_seeds_satisfied(&any_seeds, 2000, &[("any", 4)]));
+        assert!(!elemental_seeds_satisfied(&any_seeds, 2000, &[("any", 8)]));
+        consume_elemental_seeds(&mut any_seeds, 2000, &[("any", 4)]);
+        assert!(any_seeds.is_empty());
         assert!(unlock_door_succeeds(100.0, 99.9));
         assert!(unlock_door_succeeds(30.0, 29.9));
         assert!(!unlock_door_succeeds(30.0, 30.0));

@@ -1090,8 +1090,9 @@ fn begin_skill_cast(
     };
 
     // Re-check elemental seeds at cast start (using `now_ms`) so seeds that
-    // expired while approaching an out-of-range target cannot fire 1288/1289.
-    if let Some(cond) = semantic.condition.as_ref()
+    // expired while approaching an out-of-range target cannot fire `i_remove_m_power` skills (1288-1294, 1326-1327).
+    if l2_skills_core::lifecycle::is_remove_m_power_skill(skill_id)
+        && let Some(cond) = semantic.condition.as_ref()
         && !cond.elemental_seeds.is_empty()
         && state.sessions.get(&conn_id).is_some_and(|s| {
             !l2_skills_core::lifecycle::elemental_seeds_satisfied(
@@ -1267,10 +1268,12 @@ fn begin_skill_cast(
     );
     queue_send(&mut state.sessions, conn_id, &used_msg, outbound);
 
-    // Consume required elemental seeds on cast start (0x48) so combo spells with
-    // hitTime > seed_duration_ms (e.g. 1288/1289 hitTime=7s vs 5s seeds) consume
+    // Consume required elemental seeds on cast start (0x48) so `i_remove_m_power` spells with
+    // hitTime > seed_duration_ms (e.g. 1288-1294, 1326-1327 hitTime=7s vs 5s seeds) consume
     // them immediately instead of letting them expire mid-cast.
-    if let Some(cond) = semantic.condition.as_ref() {
+    if l2_skills_core::lifecycle::is_remove_m_power_skill(skill_id)
+        && let Some(cond) = semantic.condition.as_ref()
+    {
         if !cond.elemental_seeds.is_empty() {
             let removed_visual = if let Some(s) = state.sessions.get_mut(&conn_id) {
                 l2_skills_core::lifecycle::consume_elemental_seeds(
@@ -1466,7 +1469,8 @@ fn begin_skill_cast(
             hp_link: semantic.hp_link,
             turn_back: semantic.turn_back,
             remove_target: semantic.remove_target,
-            is_seed_skill: semantic.skill_type == "seed",
+            is_seed_skill: semantic.skill_type == "seed"
+                || l2_skills_core::lifecycle::is_transmit_m_power_skill(skill_id),
             is_resurrect_skill,
             resurrect_percent,
             effect_range: if is_resurrect_skill {
@@ -3455,14 +3459,52 @@ pub(super) fn tick_player_skill_cast(
                                 cast.skill_id,
                                 outbound,
                             );
-                        } else if l2_skills_core::lifecycle::is_summon_soul_shot_skill(cast.skill_id)
-                            || l2_skills_core::lifecycle::is_summon_spirit_shot_skill(cast.skill_id)
-                            || l2_skills_core::lifecycle::is_food_for_pet_skill(cast.skill_id)
-                            || l2_skills_core::lifecycle::is_summon_pet_skill(cast.skill_id)
+                        } else if !cast.is_item_skill
+                            && l2_skills_core::lifecycle::is_summon_soul_shot_skill(cast.skill_id)
                         {
-                            // Deferred: pet/summon shot, food, and collar skills execute from item
-                            // handlers; direct skill casts acknowledge cleanly without item side effects.
-                            let _ = cast.skill_id;
+                            let charged = super::shots::try_load_beast_shot(
+                                world_data, store, state, conn_id, 6645, outbound,
+                            )
+                            .is_some_and(|o| o.charged);
+                            if !charged {
+                                let fail = encode_action_failed();
+                                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                            }
+                        } else if !cast.is_item_skill
+                            && l2_skills_core::lifecycle::is_summon_spirit_shot_skill(cast.skill_id)
+                        {
+                            let shot_item_id = if cast.skill_id == 2008 { 6646 } else { 6647 };
+                            let charged = super::shots::try_load_beast_shot(
+                                world_data, store, state, conn_id, shot_item_id, outbound,
+                            )
+                            .is_some_and(|o| o.charged);
+                            if !charged {
+                                let fail = encode_action_failed();
+                                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                            }
+                        } else if !cast.is_item_skill
+                            && l2_skills_core::lifecycle::is_food_for_pet_skill(cast.skill_id)
+                        {
+                            if !super::summon::apply_skill_food_for_pet(
+                                world_data,
+                                store,
+                                state,
+                                conn_id,
+                                cast.skill_id,
+                                outbound,
+                            ) {
+                                let fail = encode_action_failed();
+                                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                            }
+                        } else if !cast.is_item_skill
+                            && l2_skills_core::lifecycle::is_summon_pet_skill(cast.skill_id)
+                        {
+                            if !super::summon::apply_skill_summon_pet(
+                                world_data, store, state, conn_id, now_ms, outbound,
+                            ) {
+                                let fail = encode_action_failed();
+                                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                            }
                         }
                     }
                 }
@@ -6003,12 +6045,13 @@ fn apply_elemental_seed(
     let expires_at = now_ms.saturating_add(duration_ms);
     let elem = semantic.trait_name.to_ascii_lowercase();
     let mut visual_changed = false;
+    const MAX_ELEMENTAL_SEEDS: usize = 8;
     if let Some(s) = state.sessions.get_mut(&rconn) {
         s.elemental_seeds.retain(|(_, exp)| *exp > now_ms);
         for (_, exp) in &mut s.elemental_seeds {
             *exp = expires_at;
         }
-        if s.elemental_seeds.len() >= 3 {
+        if s.elemental_seeds.len() >= MAX_ELEMENTAL_SEEDS {
             s.elemental_seeds.remove(0);
         }
         s.elemental_seeds.push((elem, expires_at));
@@ -7649,6 +7692,23 @@ fn apply_skill_recall(
                 queue_send(&mut state.sessions, tconn, &msg, outbound);
                 continue;
             }
+        };
+        let dest = if state.geodata.has_region_for(dest.loc_x, dest.loc_y)
+            && !state
+                .geodata
+                .is_walkable_stand_point(dest.loc_x, dest.loc_y, dest.loc_z)
+        {
+            state
+                .geodata
+                .nearest_walkable_point(dest.loc_x, dest.loc_y, dest.loc_z)
+                .map(|(loc_x, loc_y, loc_z)| RestartDestination {
+                    loc_x,
+                    loc_y,
+                    loc_z,
+                })
+                .unwrap_or(dest)
+        } else {
+            dest
         };
         let aoi_radius = state.npc_world.aoi_radius;
         let show_monster_level = state.npc_world.show_monster_level;
@@ -11756,13 +11816,45 @@ mod tests {
             super::effects::sync_elemental_seeds_with_effects(&mut s.elemental_seeds, &s.effects, 15_000);
             assert_eq!(s.elemental_seeds.len(), 2);
         }
-        // 3rd seed (wind) at 14_100, then 4th seed (water) at 14_200 evicts fire & drops 1285 icon.
+        // Stack up to 8 elemental seeds (required for Symphony of Noblesse 1327);
+        // the 9th seed evicts the oldest fire seed and drops the 1285 icon.
         apply_elemental_seed(&seed_world, &store, &mut state, player_id, player_id, 1287, 1, 14_100, &mut out);
-        apply_elemental_seed(&seed_world, &store, &mut state, player_id, player_id, 1286, 1, 14_200, &mut out);
+        for step in 0..5u64 {
+            apply_elemental_seed(
+                &seed_world,
+                &store,
+                &mut state,
+                player_id,
+                player_id,
+                1286,
+                1,
+                14_200 + step * 50,
+                &mut out,
+            );
+        }
+        assert_eq!(state.sessions.get(&1).unwrap().elemental_seeds.len(), 8);
+        assert!(
+            l2_skills_core::lifecycle::elemental_seeds_satisfied(
+                &state.sessions.get(&1).unwrap().elemental_seeds,
+                14_500,
+                &[("any", 4)],
+            ),
+            "Harmony of Noblesse (1326) must accept 4+ live seeds"
+        );
+        assert!(
+            l2_skills_core::lifecycle::elemental_seeds_satisfied(
+                &state.sessions.get(&1).unwrap().elemental_seeds,
+                14_500,
+                &[("any", 8)],
+            ),
+            "Symphony of Noblesse (1327) must accept 8 live seeds"
+        );
+        apply_elemental_seed(&seed_world, &store, &mut state, player_id, player_id, 1286, 1, 14_500, &mut out);
         {
             let s = state.sessions.get(&1).unwrap();
+            assert_eq!(s.elemental_seeds.len(), 8);
             assert!(s.elemental_seeds.iter().all(|(el, _)| el != "fire"));
-            assert!(s.effects.iter().all(|e| e.id != 1285), "4th-seed eviction must remove 1285 icon");
+            assert!(s.effects.iter().all(|e| e.id != 1285), "9th-seed eviction must remove 1285 icon");
         }
     }
 
@@ -15413,5 +15505,197 @@ mod tests {
         out.clear();
         apply_target_me_player_retarget(&world_data, &mut state, player_id, target_id, 4706, true, &mut out);
         assert_eq!(state.sessions[&tconn].target_id, None, "peace zone must block forced retarget");
+    }
+
+    #[test]
+    fn direct_cast_pet_and_summon_utility_skills_dispatch_and_validate() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let real_world = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+        let (mut world_data, store, mut state, player_id, _mob_id) = mystic_test_world(1000.0, -90550);
+        world_data.pet_catalog = real_world.pet_catalog;
+        if let Some(wolf) = real_world.npc_templates.get(&12077).cloned() {
+            world_data.npc_templates.insert(12077, wolf);
+        }
+        let now = state.wall_clock.now_ms();
+        let char_id = i64::from(player_id);
+        for (sid, name) in [
+            (2033u32, "Beast Soulshot"),
+            (2008, "Beast Spiritshot"),
+            (2009, "Beast Blessed Spiritshot"),
+            (2046, "Summon Pet"),
+            (2048, "Wolf Food"),
+        ] {
+            add_test_skill(&mut world_data, sid, name, false, -1, 0, 0, 0, 0.0, (0, 0));
+        }
+
+        // Negative control: direct casts without collar, summon, shots, or food emit ActionFailed (0x25).
+        for sid in [2033u32, 2008, 2009, 2046, 2048] {
+            let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+            cast.skill_id = sid;
+            cast.is_item_skill = false;
+            cast.land_at_ms = now;
+            cast.cool_end_ms = now;
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+            let mut out = Vec::new();
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now, &mut out);
+            assert!(
+                packets_of(&out).iter().any(|p| p.first() == Some(&0x25)),
+                "direct cast {sid} without prerequisites must send ActionFailed"
+            );
+        }
+
+        // Positive control 1: direct cast 2046 summons wolf from collar 2375 in inventory.
+        let _collar_id = {
+            let mut st = store.lock().unwrap();
+            st.add_item(
+                char_id,
+                crate::persistence::AddItemSpec {
+                    self_id: 2375,
+                    name: "Wolf Collar".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: false,
+                },
+            )
+            .unwrap()[0]
+                .id
+        };
+        if !world_data.npc_templates.contains_key(&12077) {
+            let mut wolf_tpl = (**world_data.npc_templates.values().next().unwrap()).clone();
+            wolf_tpl.self_id = 12077;
+            wolf_tpl.name = "Wolf".to_string();
+            world_data.npc_templates.insert(12077, Arc::new(wolf_tpl));
+        }
+        {
+            let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+            cast.skill_id = 2046;
+            cast.is_item_skill = false;
+            cast.land_at_ms = now;
+            cast.cool_end_ms = now;
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+            let mut out = Vec::new();
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now, &mut out);
+            assert!(
+                state.npc_world.owner_to_summon.contains_key(&char_id),
+                "direct cast 2046 with collar 2375 must summon active pet"
+            );
+        }
+        let pet_oid = state.npc_world.owner_to_summon[&char_id];
+
+        // Positive control 2: direct casts 2033 and 2008 consume 1 shot each and charge pet.
+        {
+            let mut st = store.lock().unwrap();
+            st.add_item(
+                char_id,
+                crate::persistence::AddItemSpec {
+                    self_id: 6645,
+                    name: "Beast Soulshot".to_string(),
+                    amount: 2,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+            st.add_item(
+                char_id,
+                crate::persistence::AddItemSpec {
+                    self_id: 6646,
+                    name: "Beast Spiritshot".to_string(),
+                    amount: 2,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        }
+        for (sid, item_id) in [(2033u32, 6645u32), (2008u32, 6646u32)] {
+            let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+            cast.skill_id = sid;
+            cast.is_item_skill = false;
+            cast.land_at_ms = now;
+            cast.cool_end_ms = now;
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+            let mut out = Vec::new();
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now, &mut out);
+            assert!(
+                !packets_of(&out).iter().any(|p| p.first() == Some(&0x25)),
+                "direct cast {sid} with active pet and shot must succeed"
+            );
+            let remaining = store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .find(|i| i.self_id == item_id)
+                .map(|i| i.amount)
+                .unwrap_or(0);
+            assert_eq!(remaining, 1, "direct cast {sid} must consume exactly 1 shot");
+        }
+        assert!(state.npc_world.summons[&pet_oid].soulshot_loaded);
+        assert!(state.npc_world.summons[&pet_oid].spiritshot_loaded);
+
+        // Item-skill guard: cast.is_item_skill=true must not double-consume a shot.
+        {
+            let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+            cast.skill_id = 2033;
+            cast.is_item_skill = true;
+            cast.land_at_ms = now;
+            cast.cool_end_ms = now;
+            state.npc_world.summons.get_mut(&pet_oid).unwrap().soulshot_loaded = false;
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+            let mut out = Vec::new();
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now, &mut out);
+            assert!(!state.npc_world.summons[&pet_oid].soulshot_loaded);
+        }
+
+        // Positive control 3: direct cast 2048 feeds active wolf from pet inventory.
+        if let Some(s) = state.npc_world.summons.get_mut(&pet_oid) {
+            s.pet_inventory.push(crate::persistence::PetInventoryItemRecord {
+                id: 9001,
+                self_id: 2515,
+                name: "Food for Wolves".to_string(),
+                amount: 1,
+                enchant: 0,
+                equipped: false,
+            });
+            s.pet_max_fed = 1000;
+            s.pet_fed = 100;
+        }
+        super::summon::persist_pet_state(&store, &state, pet_oid);
+        {
+            let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+            cast.skill_id = 2048;
+            cast.is_item_skill = false;
+            cast.land_at_ms = now;
+            cast.cool_end_ms = now;
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+            let mut out = Vec::new();
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now, &mut out);
+            assert!(
+                state.npc_world.summons[&pet_oid].pet_fed > 100,
+                "direct cast 2048 must feed active wolf"
+            );
+        }
+
+        // Positive control 4: second direct cast 2046 toggles/recalls active pet.
+        {
+            let mut cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+            cast.skill_id = 2046;
+            cast.is_item_skill = false;
+            cast.land_at_ms = now;
+            cast.cool_end_ms = now;
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+            let mut out = Vec::new();
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now, &mut out);
+            assert!(
+                !state.npc_world.owner_to_summon.contains_key(&char_id),
+                "second direct cast 2046 must recall active pet"
+            );
+        }
     }
 }
