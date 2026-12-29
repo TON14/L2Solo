@@ -230,16 +230,62 @@ fn load_and_validate_skill_catalog(
                 schema_errors.push(format!("{rel}:skill_{sid}_placeholder_or_deleted_name:{name:?}"));
                 continue;
             }
+            let is_known_passive_file_active_npc_skill = rel == "Skills/Passive/passive.json"
+                && matches!(
+                    sid,
+                    4041 | 4043
+                        | 4044
+                        | 4133
+                        | 4134
+                        | 4143
+                        | 4144
+                        | 4145
+                        | 4146
+                        | 4148
+                        | 4149
+                        | 4150
+                        | 4162
+                        | 4167
+                        | 4223
+                        | 4224
+                        | 4234
+                        | 4263
+                        | 4264
+                        | 7004
+                );
+            let mut buff_ms = 0i64;
             if let Some(exp_p) = expected_passive {
                 match tmpl.get("passive").and_then(Value::as_bool) {
                     Some(got) if got == exp_p => {}
+                    Some(false) if is_known_passive_file_active_npc_skill => {
+                        match item.get("time").and_then(Value::as_object) {
+                            Some(time_obj) => {
+                                let ht = time_obj.get("hitTime").and_then(Value::as_i64);
+                                let ru = time_obj.get("reuse").and_then(Value::as_i64);
+                                let bf = time_obj.get("buff").and_then(Value::as_i64);
+                                match (ht, ru, bf) {
+                                    (Some(h), Some(r), None) if h >= 0 && r >= 0 => {}
+                                    (Some(h), Some(r), Some(b)) if h >= 0 && r >= 0 && b >= 0 => {
+                                        buff_ms = b;
+                                    }
+                                    _ => {
+                                        schema_errors.push(format!("{rel}:skill_{sid}_invalid_time_fields"));
+                                        continue;
+                                    }
+                                }
+                            }
+                            None => {
+                                schema_errors.push(format!("{rel}:skill_{sid}_missing_time_object"));
+                                continue;
+                            }
+                        }
+                    }
                     other => {
                         schema_errors.push(format!("{rel}:skill_{sid}_passive_mismatch:{other:?}"));
                         continue;
                     }
                 }
             }
-            let mut buff_ms = 0i64;
             if require_time {
                 match item.get("time").and_then(Value::as_object) {
                     Some(time_obj) => {
@@ -1235,12 +1281,14 @@ fn check_4_2_multisell_list_tax_enchant_inner(
     let c2_axe10 = read_item_counts_and_enchants_ro(db_path, char_2, 156).map_err(fail_msg)?;
     let c2_saber10 = read_item_counts_and_enchants_ro(db_path, char_2, 123).map_err(fail_msg)?;
     let (_, _, tr10, inc10) = read_castle_finance_ro(db_path, giran_castle_id).map_err(fail_msg)?;
+    // Giran (castle 3) C4 residence tax schedule: sysget_rate=75%, so Aden-unowned gross credit
+    // on 100 Adena tax is trunc(100 * (100 - 75) / 100) = 25.
     if c2_ad_pre10 - c2_ad_post10 != 1_100
         || c2_axe10.len() != 1
         || c2_axe10[0].2 != 1
         || !c2_saber10.is_empty()
-        || tr10 != 100
-        || inc10 != 100
+        || tr10 != 25
+        || inc10 != 25
     {
         gaps.push(format!(
             "taxed_multisell_1001_mismatch(delta={},axe={c2_axe10:?},saber={c2_saber10:?},tr={tr10},inc={inc10})",
@@ -1278,7 +1326,9 @@ fn check_4_2_multisell_list_tax_enchant_inner(
     }
 
     // 8. Live Aden tribute split on taxed multisell: assign Aden (5) at 15% to MsTaxClanB,
-    // exchange Saber+1 -> Hand Axe+1 at Pushkin (Giran 3, 10%): 100 tax -> 15 Aden + 85 Giran.
+    // exchange Saber+1 -> Hand Axe+1 at Pushkin (Giran 3, 10%): tax=100 -> gross=25
+    // (sysget_rate=75%), Aden tribute=trunc(25 * 50 / 100)=12, Giran share=25-12=13.
+    // Cumulative: Giran=25+13=38, Aden=12.
     let inv_c2_saber2 = admin_shop_buy(c2, "weapon-d", 123, 1, timeout)
         .map_err(|e| fail_ev("c2 admin-shop buy second Saber (123) failed", e))?;
     let c2_saber2_obj = inv_c2_saber2
@@ -1336,10 +1386,10 @@ fn check_4_2_multisell_list_tax_enchant_inner(
     if c2_ad_pre_trib - c2_ad_post_trib != 1_100
         || c2_axes_trib.len() != 2
         || !c2_axes_trib.iter().all(|r| r.2 == 1)
-        || g_tr != 185
-        || g_inc != 185
-        || a_tr != 15
-        || a_inc != 15
+        || g_tr != 38
+        || g_inc != 38
+        || a_tr != 12
+        || a_inc != 12
     {
         gaps.push(format!(
             "multisell_tribute_mismatch(delta={},axes={c2_axes_trib:?},g_tr={g_tr},g_inc={g_inc},a_tr={a_tr},a_inc={a_inc})",
@@ -1353,7 +1403,7 @@ fn check_4_2_multisell_list_tax_enchant_inner(
             gaps.join("; "),
         ));
     }
-    Ok("multisell per-NPC allowlist, list-id independence (7300->1001, dialog-linked), duty-free luxury exchange (71) immune to 10% tax, live keep_enchanted +2 (ownerless 0% fee=1000) and +1 (15% display=1150 -> stale 0%->15% & 15%->10% refused -> 10% exchange fee=1100, Giran treasury=+100, Aden 15% tribute split +85 Giran/+15 Aden), and non-vacuous 2x Saber+1 dual-sword rejection verified live".to_string())
+    Ok("multisell per-NPC allowlist, list-id independence (7300->1001, dialog-linked), duty-free luxury exchange (71) immune to 10% tax, live keep_enchanted +2 (ownerless 0% fee=1000) and +1 (15% display=1150 -> stale 0%->15% & 15%->10% refused -> 10% exchange fee=1100, Giran gross treasury=+25 [sysget=75%], Aden tribute split +13 Giran/+12 Aden [tribute=50%]), and non-vacuous 2x Saber+1 dual-sword rejection verified live".to_string())
 }
 
 fn check_4_3_quest_limit_16(
@@ -1494,6 +1544,30 @@ fn load_npc_templates_and_spawns(data_dir: &Path) -> Result<(BTreeSet<i32>, BTre
                     if let Some(id) = sp.get("selfId").and_then(Value::as_i64).and_then(|v| i32::try_from(v).ok()) {
                         spawned.insert(id);
                     }
+                }
+            }
+        }
+    }
+    // Include Seven Signs Festival Guides (8127..=8131, 8137..=8141) synthesized from
+    // `data/World/c4_seven_signs.json` locations by `data_loader.rs`.
+    let ss_path = data_dir.join("World/c4_seven_signs.json");
+    if ss_path.is_file() {
+        let ss_raw = fs::read_to_string(&ss_path)
+            .map_err(|e| format!("read {}: {e}", ss_path.display()))?;
+        let ss_val: Value = serde_json::from_str(&ss_raw)
+            .map_err(|e| format!("parse {}: {e}", ss_path.display()))?;
+        if let Some(locs) = ss_val.get("locations").and_then(Value::as_object) {
+            for (k, v) in locs {
+                let Ok(id) = k.parse::<i32>() else { continue };
+                if !((8127..=8131).contains(&id) || (8137..=8141).contains(&id)) {
+                    continue;
+                }
+                let has_coord = v.as_array().is_some_and(|pts| {
+                    pts.iter().any(|p| p.as_array().is_some_and(|a| a.len() >= 3))
+                });
+                if has_coord {
+                    templates.insert(id);
+                    spawned.insert(id);
                 }
             }
         }
@@ -1785,13 +1859,18 @@ fn check_4_4_quest_registry_completeness(
                     accept_and_abort_live_quest(&mut qr, npc_id, spot, qid, &["start"], timeout)?;
                 }
 
-                // Family 9 (clan): Q501 (Rodemai 7756) & Q503 (Athebaldt 7760) live dialog + gate reject.
+                // Family 9 (clan): Q501 (Rodemai 7756) & Q503 (Athebaldt 7760) hide unstarted
+                // clan quests from ineligible (clanless) players in the NPC quest menu and also
+                // reject direct `quest <id> accept` bypasses.
                 for &(qid, npc_id, spot, needle) in &[
                     (501, 7756, (84_521, 146_372, -3_404), "Proof of Clan Alliance"),
                     (503, 7760, (80_036, 56_568, -1_557), "Pursuit of Clan Ambition"),
                 ] {
                     let html = open_quest_dialog_at(&mut qr, npc_id, spot, qid, timeout)?;
-                    if !html.contains(needle) || !html.contains(&format!("quest {qid} accept")) {
+                    if html.contains(&format!("quest {qid} accept"))
+                        || html.contains(needle)
+                        || !html.contains("minimum quest requirements")
+                    {
                         return Err(format!("clan_q{qid}_dialog_missing_expected_gate:{html}"));
                     }
                     qr.bypass(&format!("quest {qid} accept"))?;
@@ -1911,7 +1990,12 @@ fn check_4_4_quest_registry_completeness(
                             invalid_defs.push(format!("mid_Q{qid}:quest_item_{iid}_missing"));
                         }
                     }
-                    if !m.kill_npcs.is_empty() && !m.kill_npcs.iter().any(|nid| spawned.contains(nid)) {
+                    if !m.kill_npcs.is_empty()
+                        && !m.kill_npcs.iter().any(|nid| {
+                            spawned.contains(nid)
+                                || (m.quest_spawns.contains(nid) && templates.contains(nid))
+                        })
+                    {
                         invalid_defs.push(format!("mid_Q{qid}:no_kill_npc_spawned"));
                     }
                 } else if !m.npcs.iter().any(|nid| templates.contains(nid) || (8095..=8125).contains(nid)) {
@@ -11106,9 +11190,10 @@ fn wait_and_kill_spawned_quest_mob(
     }
     let seq_kill = c.next_seq();
     select_target(c, oid, mx, my, mz, timeout).map_err(|e| format!("select spawned quest mob {template_id} oid={oid}: {e}"))?;
-    let mut last_send = Instant::now() - Duration::from_secs(2);
-    while Instant::now() < deadline {
-        if last_send.elapsed() >= Duration::from_millis(750) {
+    let kill_deadline = Instant::now() + Duration::from_secs(max_secs);
+    let mut last_send = Instant::now() - Duration::from_secs(5);
+    while Instant::now() < kill_deadline {
+        if last_send.elapsed() >= Duration::from_millis(2000) {
             c.attack(oid, mx, my, mz, false)?;
             last_send = Instant::now();
         }
@@ -11137,10 +11222,58 @@ fn wait_and_kill_spawned_quest_mob(
             return Ok(oid);
         }
         if actor_died {
-            return Err(format!("actor died while fighting quest mob {template_id}"));
+            let mut sys_msgs: Vec<(i32, Vec<i32>)> = Vec::new();
+            let mut attackers = HashSet::new();
+            for p in c.packets_from(seq_kill) {
+                if p.opcode == Some(0x64)
+                    && let Ok(m) = decode_system_message(&p.body)
+                {
+                    let nums: Vec<i32> = m
+                        .params
+                        .iter()
+                        .filter_map(|pr| match pr {
+                            SysMsgParam::Int { value, .. } => Some(*value),
+                            _ => None,
+                        })
+                        .collect();
+                    sys_msgs.push((m.message_id, nums));
+                }
+                if p.opcode == Some(0x05) && p.body.len() >= 9 {
+                    let atk = i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]);
+                    if atk != actor_id {
+                        attackers.insert(atk);
+                    }
+                }
+            }
+            let recent_msgs: Vec<_> = sys_msgs.into_iter().rev().take(12).collect();
+            let ui_diag = latest_user_info_for(c, actor_id, 0).map(|u| {
+                (u.p_def, u.m_def, u.p_atk, u.max_hp)
+            });
+            return Err(format!(
+                "actor died while fighting quest mob {template_id} (oid={oid}, attackers={}, ui={ui_diag:?}, tail_msgs={recent_msgs:?})",
+                attackers.len()
+            ));
         }
     }
-    Err(format!("timed out killing spawned quest mob {template_id} oid={oid}"))
+    let mob_hp = latest_hp_mp_for(c, oid, seq_kill).0;
+    let actor_hp = latest_hp_mp_for(c, actor_id, seq_kill).0;
+    let ui_diag = latest_user_info_for(c, actor_id, 0).map(|u| (u.p_def, u.m_def, u.p_atk, u.atk_spd, u.max_hp));
+    let sys_tail: Vec<(i32, Vec<i32>)> = c
+        .packets_from(seq_kill)
+        .filter(|p| p.opcode == Some(0x64))
+        .filter_map(|p| {
+            let m = decode_system_message(&p.body).ok()?;
+            let nums: Vec<i32> = m.params.iter().filter_map(|pr| match pr { SysMsgParam::Int { value, .. } => Some(*value), _ => None }).collect();
+            Some((m.message_id, nums))
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .take(10)
+        .collect();
+    Err(format!(
+        "timed out killing spawned quest mob {template_id} oid={oid} (mob_hp={mob_hp:?}, actor_hp={actor_hp:?}, ui={ui_diag:?}, tail_msgs={sys_tail:?})"
+    ))
 }
 
 fn find_live_mob_any(
@@ -12188,8 +12321,15 @@ fn check_d6_skill_trainer_learning(
             let aid = ui0.actor_id;
             let ch_id = read_char_ro(&db_path, cname).map_err(fail_msg)?.id;
 
-            // Level Human Fighter (0) to 28, give Adena, buy Saber (123) and D-grade Soulshots (1463).
-            admin_set_level(&mut cli, 28, timeout).map_err(fail_msg)?;
+            // Level Human Fighter (0) to 28 WITHOUT auto-learning starter skills (including
+            // canonical C4 Expertise D 239 at Lv20), give Adena, buy Saber (123) and D-grade Soulshots (1463).
+            open_admin_panel(&mut cli, timeout).map_err(fail_msg)?;
+            let seq_lv28 = cli.next_seq();
+            cli.bypass("admin-set-level 28 nolearn").map_err(fail_msg)?;
+            let _ = cli
+                .wait_packet(seq_lv28, timeout, |p| p.opcode == Some(0x04))
+                .map_err(|e| fail_ev("admin-set-level 28 nolearn wait UserInfo failed", e))?;
+            cli.pump(Duration::from_millis(120));
             admin_give_adena(&mut cli, cname, 5_000_000, timeout).map_err(fail_msg)?;
             let inv_w = admin_shop_buy(&mut cli, "weapon-d", 123, 1, timeout).map_err(fail_msg)?;
             let saber_oid = inv_w
@@ -12522,6 +12662,7 @@ fn complete_q235_via_live_rpcs(
     cli: &mut C4WireClient,
     actor_id: i32,
     char_name: &str,
+    restore_saber_oid: i32,
     db_path: &Path,
     timeout: Duration,
 ) -> Result<(), (String, Option<String>)> {
@@ -12540,34 +12681,93 @@ fn complete_q235_via_live_rpcs(
     let _ = quest_event_at(cli, 7721, ladd_spot, 235, "show_silver", timeout).map_err(fail_msg)?;
     let _ = quest_event_at(cli, 7718, joan_spot, 235, "joan_gold", timeout).map_err(fail_msg)?;
     let _ = quest_event_at(cli, 7721, ladd_spot, 235, "show_gold", timeout).map_err(fail_msg)?;
+
+    // Equip real Lv76 S-grade gear + Tateossian jewelry + shots for Antharas Lair (Bloody Guardian
+    // 1090 hits for ~1720 P.Atk with bloody_clan assist), then restore Saber (123) and unequip the
+    // temporary pieces afterwards so subclass grade-penalty and base-skill snapshots remain unchanged.
+    admin_give_adena(cli, char_name, 100_000_000, timeout).map_err(fail_msg)?;
+    let mut temp_gear_oids = Vec::new();
+    for armor_id in [6373, 6374, 6375, 6376, 6377, 6378, 920, 858, 858, 889, 889] {
+        let inv = admin_shop_buy(cli, "armor-s", armor_id, 1, timeout).map_err(fail_msg)?;
+        let oid = inv
+            .iter()
+            .find(|i| i.item_id == armor_id && !temp_gear_oids.contains(&i.object_id))
+            .map(|i| i.object_id)
+            .ok_or_else(|| fail_msg(format!("missing S-grade armor/jewelry {armor_id} for Q235")))?;
+        cli.use_item(oid).map_err(fail_msg)?;
+        cli.pump(Duration::from_millis(80));
+        temp_gear_oids.push(oid);
+    }
+    let wpn_inv = admin_shop_buy(cli, "weapon-s", 6364, 1, timeout).map_err(fail_msg)?;
+    let fb_oid = wpn_inv
+        .iter()
+        .find(|i| i.item_id == 6364)
+        .map(|i| i.object_id)
+        .ok_or_else(|| fail_msg("missing Forgotten Blade (6364) for Q235"))?;
+    cli.use_item(fb_oid).map_err(fail_msg)?;
+    d9_admin_give_item(cli, char_name, 1467, 100, timeout).map_err(fail_msg)?;
+    cli.auto_soulshot(1467, true).map_err(fail_msg)?;
+    cli.pump(Duration::from_millis(200));
     admin_full_buff(cli, timeout).map_err(fail_msg)?;
+    // Cast the tank's own Ultimate Defense (110, +3600 P.Def / +2700 M.Def for 30s) before entering
+    // Antharas Lair so the solo tank survives bloody_clan assists while killing Bloody Guardian (1090).
+    let seq_ud = cli.next_seq();
+    cli.skill_use(110, false, false).map_err(fail_msg)?;
+    let _ = cli
+        .wait_packet(seq_ud, timeout, |p| {
+            p.opcode == Some(0x7f)
+                && decode_abnormal_status_entries(&p.body)
+                    .is_ok_and(|es| es.iter().any(|&(sid, _, _)| sid == 110))
+        })
+        .map_err(|e| fail_ev("Ultimate Defense (110) did not apply before Q235 fight", e))?;
+
     let mut excluded_1090 = HashSet::new();
     let mut killed_1090 = false;
+    let mut bg_errs = Vec::new();
+    // Polygon centers on the upper floor of Antharas Lair (no Bloody Snipers or Kariks).
     for bg_spot in [
-        (150_694, 114_119, -5_419),
-        (152_883, 113_396, -5_467),
-        (145_701, 112_734, -3_673),
+        (149_033, 115_518, -3_662), // giran05_2421_p79
+        (151_999, 120_727, -3_751), // giran05_2421_p86
+        (153_882, 118_898, -3_745), // giran05_2421_p85
     ] {
         let seq_bg = cli.next_seq();
-        if wait_and_kill_spawned_quest_mob(
+        match wait_and_kill_spawned_quest_mob(
             cli,
             actor_id,
             1090,
             bg_spot,
             seq_bg,
             &mut excluded_1090,
-            30,
+            45,
             timeout,
-        )
-        .is_ok()
-        {
-            killed_1090 = true;
-            break;
+        ) {
+            Ok(_) => {
+                killed_1090 = true;
+                break;
+            }
+            Err(e) => {
+                let died = e.contains("actor died");
+                bg_errs.push(format!("{bg_spot:?}: {e}"));
+                if died {
+                    break;
+                }
+            }
         }
     }
     if !killed_1090 {
-        return Err(fail_msg("Q235 live walkthrough failed to locate/kill Bloody Guardian (1090) in Antharas Lair"));
+        return Err(fail_ev(
+            "Q235 live walkthrough failed to locate/kill Bloody Guardian (1090) in Antharas Lair",
+            bg_errs.join(" | "),
+        ));
     }
+    cli.auto_soulshot(1467, false).map_err(fail_msg)?;
+    cli.use_item(restore_saber_oid).map_err(fail_msg)?;
+    for oid in temp_gear_oids {
+        cli.use_item(oid).map_err(fail_msg)?;
+        cli.pump(Duration::from_millis(50));
+    }
+    cli.pump(Duration::from_millis(200));
+
     let _ = quest_event_at(cli, 8149, jar_spot, 235, "mix_elixir", timeout).map_err(fail_msg)?;
     let _ = quest_event_at(cli, 7721, ladd_spot, 235, "finish", timeout).map_err(fail_msg)?;
     let (q235_state, _) = quest_cond_ro(db_path, char_name, 235).map_err(fail_msg)?;
@@ -12682,7 +12882,7 @@ fn check_d6_subclass_system(
         }
 
         // Complete Q235 (Mimir's Elixir) via real live NPC RPCs and a real Bloody Guardian (1090) kill (zero SQL seeding).
-        complete_q235_via_live_rpcs(&mut cli, aid, char1, db_path, timeout)?;
+        complete_q235_via_live_rpcs(&mut cli, aid, char1, saber_oid, db_path, timeout)?;
 
         // Re-open Hannavalt (7109) now that Q235 is completed and proceed with subclass checks.
         let _ = talk_to_npc_at(
@@ -12949,7 +13149,7 @@ fn check_d6_subclass_system(
             .ok_or_else(|| fail_msg("missing Saber 123 for HeadlessSubEl"))?;
         elf.use_item(elf_saber_oid).map_err(fail_msg)?;
         elf.pump(Duration::from_millis(200));
-        complete_q235_via_live_rpcs(&mut elf, elf_ui.actor_id, "HeadlessSubEl", db_path, timeout)?;
+        complete_q235_via_live_rpcs(&mut elf, elf_ui.actor_id, "HeadlessSubEl", elf_saber_oid, db_path, timeout)?;
         let _ = talk_to_npc_at(
             &mut elf,
             GRAND_MASTER_HANNAVALT_ID,
