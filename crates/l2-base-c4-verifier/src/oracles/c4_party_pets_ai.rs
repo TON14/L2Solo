@@ -6828,7 +6828,8 @@ fn check_new_4_1_mob_aggro_scaling(
 
         // Scenario D (positive control): Serenade of Eva (1273, aura 200u, aggroRemove)
         // clears full hate table and emits AutoAttackStop (0x2c) with no re-aggro.
-        // Land chance is clamped to [0, 95%], so retry boundedly on SystemMessage 158 (resist).
+        // Land chance is clamped to [0, 95%] and cast break has a 5% floor per hit, so
+        // retry boundedly on SystemMessage 139 (resist) or MagicSkillCanceld (0x49).
         admin_teleport_and_appear(&mut ee, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
         let mob_d = wait_for_mob(&mut ee, FELIM_SCOUT_ID, false, &used_mobs, 3500.0, timeout)
             .map_err(|e| fail_ev("wait mob_d failed", e))?;
@@ -6839,6 +6840,8 @@ fn check_new_4_1_mob_aggro_scaling(
         } else {
             let mut d_cleared = false;
             let mut d_last_err = String::new();
+            let mut d_resisted_count = 0_u32;
+            let mut d_canceled_count = 0_u32;
             for attempt in 0..8_u32 {
                 if attempt == 0 {
                     let sd = ee.next_seq();
@@ -6857,10 +6860,25 @@ fn check_new_4_1_mob_aggro_scaling(
                     let stop_wait = timeout.max(Duration::from_millis(hit_ms.saturating_add(4_000)));
                     let stop_deadline = Instant::now() + stop_wait;
                     let mut saw_stop = false;
+                    let mut saw_0x49 = false;
+                    let mut mob_dead = false;
                     while Instant::now() < stop_deadline {
                         let _ = ee.poll_packet(Duration::from_millis(150));
                         if ee.packets_from(sd).any(|p| decode_auto_attack_stop(&p.body) == Some(mob_d.object_id)) {
                             saw_stop = true;
+                            break;
+                        }
+                        if ee.packets_from(sd).any(|p| {
+                            p.opcode == Some(0x49)
+                                && crate::wire_client::decode_magic_skill_canceld(&p.body) == Ok(ee_id)
+                        }) {
+                            saw_0x49 = true;
+                            break;
+                        }
+                        if ee.packets_from(sd).any(|p| {
+                            decode_die(&p.body).is_ok_and(|d| d.object_id == mob_d.object_id)
+                        }) {
+                            mob_dead = true;
                             break;
                         }
                     }
@@ -6873,13 +6891,26 @@ fn check_new_4_1_mob_aggro_scaling(
                         d_cleared = true;
                         break;
                     }
+                    let saw_0x48 = ee.packets_from(sd).any(|p| {
+                        p.opcode == Some(0x48)
+                            && decode_magic_skill_use(&p.body)
+                                .is_ok_and(|m| m.actor_id == ee_id && m.skill_id == 1273)
+                    });
+                    let saw_0x25 = ee.packets_from(sd).any(|p| p.opcode == Some(0x25));
                     let resisted = ee.packets_from(sd).any(|p| {
                         p.opcode == Some(0x64)
                             && decode_system_message(&p.body).is_ok_and(|sm| sm.message_id == 139)
                     });
-                    if !resisted {
-                        d_last_err = "serenade_1273_did_not_emit_auto_attack_stop_or_resist".to_string();
+                    if mob_dead || (!resisted && !saw_0x49) {
+                        d_last_err = format!(
+                            "serenade_1273_did_not_emit_auto_attack_stop_or_resist(saw_0x48={saw_0x48},saw_0x49={saw_0x49},saw_0x25={saw_0x25},mob_dead={mob_dead})"
+                        );
                         break;
+                    }
+                    if resisted {
+                        d_resisted_count += 1;
+                    } else {
+                        d_canceled_count += 1;
                     }
                 } else {
                     let acc = format!("headless_{}", 19 + attempt);
@@ -6910,6 +6941,8 @@ fn check_new_4_1_mob_aggro_scaling(
                             .and_then(|m| u64::try_from(m.hit_time_ms.max(0)).ok())
                             .unwrap_or(4_000);
                         let stop_deadline = Instant::now() + timeout.max(Duration::from_millis(hit_ms.saturating_add(4_000)));
+                        let mut saw_0x49 = false;
+                        let mut mob_dead = false;
                         while Instant::now() < stop_deadline {
                             let _ = eer.poll_packet(Duration::from_millis(150));
                             if eer.packets_from(sd).any(|p| decode_auto_attack_stop(&p.body) == Some(mob_d.object_id)) {
@@ -6918,25 +6951,56 @@ fn check_new_4_1_mob_aggro_scaling(
                                 let reaggro = eer.packets_from(sq).any(|p| attack_src_dest(&p.body) == Some((mob_d.object_id, eer_id)));
                                 return Ok(Some(!reaggro));
                             }
+                            if eer.packets_from(sd).any(|p| {
+                                p.opcode == Some(0x49)
+                                    && crate::wire_client::decode_magic_skill_canceld(&p.body) == Ok(eer_id)
+                            }) {
+                                saw_0x49 = true;
+                                break;
+                            }
+                            if eer.packets_from(sd).any(|p| {
+                                decode_die(&p.body).is_ok_and(|d| d.object_id == mob_d.object_id)
+                            }) {
+                                mob_dead = true;
+                                break;
+                            }
                         }
+                        let saw_0x48 = eer.packets_from(sd).any(|p| {
+                            p.opcode == Some(0x48)
+                                && decode_magic_skill_use(&p.body)
+                                    .is_ok_and(|m| m.actor_id == eer_id && m.skill_id == 1273)
+                        });
+                        let saw_0x25 = eer.packets_from(sd).any(|p| p.opcode == Some(0x25));
                         let resisted = eer.packets_from(sd).any(|p| {
                             p.opcode == Some(0x64)
                                 && decode_system_message(&p.body).is_ok_and(|sm| sm.message_id == 139)
                         });
-                        if resisted { Ok(None) } else { Err("serenade_1273_retry_no_stop_or_resist".to_string()) }
+                        if !mob_dead && (resisted || saw_0x49) {
+                            Ok(None)
+                        } else {
+                            Err(format!(
+                                "serenade_1273_retry_no_stop_or_resist(saw_0x48={saw_0x48},saw_0x49={saw_0x49},saw_0x25={saw_0x25},mob_dead={mob_dead})"
+                            ))
+                        }
                     })();
                     eer.logout_graceful(Duration::from_secs(2));
                     match r {
                         Ok(Some(true)) => { d_cleared = true; break; }
                         Ok(Some(false)) => { gaps.push("serenade_1273_mob_reaggroed_within_2.5s".to_string()); d_cleared = true; break; }
-                        Ok(None) => continue,
+                        Ok(None) => {
+                            // `Ok(None)` is returned only for resist (139) or cancel (0x49).
+                            d_canceled_count += 1;
+                            continue;
+                        }
                         Err(e) => { d_last_err = e; break; }
                     }
                 }
             }
             if !d_cleared {
                 gaps.push(if d_last_err.is_empty() {
-                    "serenade_1273_resisted_all_8_attempts".to_string()
+                    format!(
+                        "serenade_1273_exhausted_8_attempts(resisted={d_resisted_count},canceled_or_retry_resisted={d_canceled_count})"
+                    )
                 } else {
                     d_last_err
                 });
@@ -6944,7 +7008,7 @@ fn check_new_4_1_mob_aggro_scaling(
         }
 
         // Scenario E (positive control): Trick (11, aggroReduceChar) removes ONLY caster's hate,
-        // preserving helper's hate so the mob switches back to helper. Retry boundedly on resist (158).
+        // preserving helper's hate so the mob switches back to helper. Retry boundedly on resist (139).
         admin_teleport_and_appear(&mut th, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
         let mob_e = wait_for_mob(&mut th, FELIM_SCOUT_ID, false, &used_mobs, 3500.0, timeout)
             .map_err(|e| fail_ev("wait mob_e failed", e))?;
@@ -12380,17 +12444,16 @@ fn check_d5_servitor_combat_and_transfer_pain(
     stop_auto_attack(c1, (tp_mob.x, tp_mob.y, tp_mob.z)).map_err(fail_msg)?;
 
     // Helper: capture next monster hit damage against master and servitor HP loss strictly
-    // inside the same hit event (updating baselines on prior regen ticks so regen never masks ratio).
-    let observe_hit = |client: &mut C4WireClient, cur_m_hp: &mut Option<u32>, cur_s_hp: &mut Option<i32>| -> Result<(i32, i32), String> {
-        let win_start = client.next_seq();
-        let mut scan_seq = win_start;
+    // inside the same hit event using a monotonic packet cursor so coalesced frames after
+    // master `0x0e` are never skipped (updating baselines on prior regen ticks so regen never masks ratio).
+    let observe_hit = |client: &mut C4WireClient, cur_m_hp: &mut Option<u32>, cur_s_hp: &mut Option<i32>, scan_seq: &mut u64| -> Result<(i32, i32), String> {
         let mut hit_s_lost = 0i32;
         let dl = Instant::now() + Duration::from_secs(6);
         while Instant::now() < dl {
             let _ = client.poll_packet(Duration::from_millis(80));
-            let next_seq = client.next_seq();
             let mut hit_m_lost: Option<i32> = None;
-            for p in client.packets_from(scan_seq) {
+            for p in client.packets_from(*scan_seq) {
+                *scan_seq = p.seq.saturating_add(1);
                 if let Some(ps) = decode_pet_status_update_pkt(&p.body)
                     && ps.object_id == srv_oid
                 {
@@ -12424,7 +12487,6 @@ fn check_d5_servitor_combat_and_transfer_pain(
                     }
                 }
             }
-            scan_seq = next_seq;
             if let Some(m_lost) = hit_m_lost {
                 return Ok((m_lost, hit_s_lost));
             }
@@ -12445,9 +12507,10 @@ fn check_d5_servitor_combat_and_transfer_pain(
         })
         .last()
         .or(Some(srv_info.hp));
+    let mut scan_seq = c1.next_seq();
 
     // (a) Negative control: Transfer Pain OFF -> master takes hit, servitor takes 0.
-    let (off_m_lost, off_s_lost) = observe_hit(c1, &mut cur_m_hp, &mut cur_s_hp).map_err(fail_msg)?;
+    let (off_m_lost, off_s_lost) = observe_hit(c1, &mut cur_m_hp, &mut cur_s_hp, &mut scan_seq).map_err(fail_msg)?;
     if off_m_lost <= 0 || off_s_lost != 0 {
         gaps.push(format!("transfer_pain_off_control_failed(master_lost={off_m_lost}, srv_lost={off_s_lost})"));
     }
@@ -12478,9 +12541,9 @@ fn check_d5_servitor_combat_and_transfer_pain(
         .flat_map(|es| es.into_iter())
         .find(|&(sid, _, _)| sid == SKILL_TRANSFER_PAIN)
         .map(|(_, lvl, _)| lvl);
-    let _ = observe_hit(c1, &mut cur_m_hp, &mut cur_s_hp).map_err(fail_msg)?;
-    let (m1, s1) = observe_hit(c1, &mut cur_m_hp, &mut cur_s_hp).map_err(fail_msg)?;
-    let (m2, s2) = observe_hit(c1, &mut cur_m_hp, &mut cur_s_hp).map_err(fail_msg)?;
+    let _ = observe_hit(c1, &mut cur_m_hp, &mut cur_s_hp, &mut scan_seq).map_err(fail_msg)?;
+    let (m1, s1) = observe_hit(c1, &mut cur_m_hp, &mut cur_s_hp, &mut scan_seq).map_err(fail_msg)?;
+    let (m2, s2) = observe_hit(c1, &mut cur_m_hp, &mut cur_s_hp, &mut scan_seq).map_err(fail_msg)?;
     let (on_m_lost, on_s_lost) = (m1 + m2, s1 + s2);
     let total_lost = on_m_lost + on_s_lost;
     let ratio = if total_lost > 0 {
@@ -12530,11 +12593,12 @@ fn check_d5_servitor_combat_and_transfer_pain(
         })
         .ok_or_else(|| fail_msg("failed to refresh servitor HP via StatusUpdate (0x0e) before Step 5(c)"))?;
     cur_s_hp = Some(fresh_s_hp);
+    scan_seq = c1.next_seq();
     select_target(c1, far_mob.object_id, far_mob.x, far_mob.y, far_mob.z, timeout).map_err(fail_msg)?;
     c1.attack(far_mob.object_id, far_mob.x, far_mob.y, far_mob.z, false).map_err(fail_msg)?;
     c1.pump(Duration::from_millis(300));
     stop_auto_attack(c1, (far_mob.x, far_mob.y, far_mob.z)).map_err(fail_msg)?;
-    let (far_m_lost, far_s_lost) = observe_hit(c1, &mut cur_m_hp, &mut cur_s_hp).map_err(fail_msg)?;
+    let (far_m_lost, far_s_lost) = observe_hit(c1, &mut cur_m_hp, &mut cur_s_hp, &mut scan_seq).map_err(fail_msg)?;
     if far_m_lost <= 0 || far_s_lost != 0 {
         gaps.push(format!("transfer_pain_out_of_range_redirected(master_lost={far_m_lost}, srv_lost={far_s_lost})"));
     }

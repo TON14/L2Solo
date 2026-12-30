@@ -34,6 +34,7 @@ pub const FLAG_FESTIVAL_MOB: u32 = 1 << 13;
 pub const FLAG_FESTIVAL_SWARM: u32 = 1 << 14;
 pub const FLAG_FESTIVAL_MEMBER: u32 = 1 << 15;
 pub const FLAG_WALKING: u32 = 1 << 16;
+pub const FLAG_SUMMON: u32 = 1 << 17;
 
 pub const ALL_VALID_FLAGS: u32 = FLAG_ALIVE
     | FLAG_MOVING
@@ -51,7 +52,8 @@ pub const ALL_VALID_FLAGS: u32 = FLAG_ALIVE
     | FLAG_FESTIVAL_MOB
     | FLAG_FESTIVAL_SWARM
     | FLAG_FESTIVAL_MEMBER
-    | FLAG_WALKING;
+    | FLAG_WALKING
+    | FLAG_SUMMON;
 
 /// 64-byte aligned block of 16 hot entities (`16 * 4B = 64B` per f32/u32 column).
 /// Kept strictly separate from `FlowField25D` tables so hot combat/movement passes stay L1D-resident.
@@ -647,8 +649,9 @@ impl HotWorldEngine {
     }
 
     /// Single-pass AoSoA-16 vitals regeneration across all alive entities except
-    /// real players (`FLAG_REAL_PLAYER`), so game servers can apply player regen on
-    /// C4's discrete 3-second interval matching `StatusUpdate (0x0e)`.
+    /// real players (`FLAG_REAL_PLAYER`) and active player summons/pets (`FLAG_SUMMON`),
+    /// so game servers can apply their regen on C4's discrete 3-second interval matching
+    /// `StatusUpdate (0x0e)` and `PetStatusUpdate (0xb5)`.
     pub fn step_non_player_vitals(&mut self, dt_sec: f32, respect_multi_rate: bool) -> Vec<u32> {
         self.step_vitals_inner(dt_sec, respect_multi_rate, false)
     }
@@ -692,7 +695,7 @@ impl HotWorldEngine {
                 if (flags & FLAG_ALIVE) == 0 {
                     continue;
                 }
-                if !include_real_players && (flags & FLAG_REAL_PLAYER) != 0 {
+                if !include_real_players && (flags & (FLAG_REAL_PLAYER | FLAG_SUMMON)) != 0 {
                     continue;
                 }
                 let tier_mul = if respect_multi_rate {
@@ -1635,13 +1638,23 @@ mod tests {
         npc.hp_regen = 10.0;
         world.upsert_entity(npc).unwrap();
 
+        let mut summon = make_bot(3, 0.0, 0.0, 0.0);
+        summon.flags = FLAG_ALIVE | FLAG_NPC | FLAG_SUMMON;
+        summon.hp = 500.0;
+        summon.max_hp = 1000.0;
+        summon.hp_regen = 10.0;
+        world.upsert_entity(summon).unwrap();
+
         let changed = world.step_non_player_vitals(1.0, false);
         assert_eq!(changed, vec![2]);
         assert_eq!(world.get_entity(1).unwrap().hp, 500.0, "real player must stay flat");
         assert_eq!(world.get_entity(2).unwrap().hp, 510.0, "NPC regen remains continuous");
+        assert_eq!(world.get_entity(3).unwrap().hp, 500.0, "active summon must stay flat");
 
         assert!(world.step_entity_vitals(1, 3.0));
         assert_eq!(world.get_entity(1).unwrap().hp, 533.0, "standing player x1.1 over 3s");
+        assert!(world.step_entity_vitals(3, 3.0));
+        assert_eq!(world.get_entity(3).unwrap().hp, 530.0, "summon keeps NPC x1.0 regen over 3s");
         assert!(!world.step_entity_vitals(999, 3.0));
         assert!(!world.step_entity_vitals(1, 0.0));
     }
