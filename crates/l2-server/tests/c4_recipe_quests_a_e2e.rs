@@ -48,9 +48,12 @@ const COMBAT_GEAR: &[i32] = &[
     6375, // Imperial Crusader Gauntlets
     6376, // Imperial Crusader Boots
     6378, // Imperial Crusader Helmet
+    858,  // Tateossian Earring
+    889,  // Tateossian Ring
+    920,  // Tateossian Necklace
 ];
 const SOULSHOT_S: i32 = 1467;
-const HEAL_POTION: i32 = 1539;
+const HEAL_POTION: i32 = 1540; // Quick Healing Potion (+435 instant HP)
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -784,7 +787,7 @@ impl LiveClient {
 
     fn equip_combat_gear(&mut self) {
         self.admin_give_gear(SOULSHOT_S, 4000);
-        self.admin_give_gear(HEAL_POTION, 100);
+        self.admin_give_gear(HEAL_POTION, 500);
         for &gid in COMBAT_GEAR {
             self.admin_give_gear(gid, 1);
             let items = self.request_items();
@@ -832,7 +835,7 @@ impl LiveClient {
             let mut next_pot = Instant::now();
             if let Some(pobj) = pot_obj {
                 self.send_use_item(pobj);
-                next_pot = Instant::now() + Duration::from_secs(3);
+                next_pot = Instant::now() + Duration::from_secs(1);
             }
             let mut wave = Vec::with_capacity(wave_size);
             let mut wave_ids = Vec::with_capacity(wave_size);
@@ -860,7 +863,7 @@ impl LiveClient {
                     if let Some(pobj) = pot_obj {
                         self.send_use_item(pobj);
                     }
-                    next_pot = Instant::now() + Duration::from_secs(3);
+                    next_pot = Instant::now() + Duration::from_secs(1);
                 }
                 let Some(&(obj, mx, my, mz)) =
                     wave.iter().find(|&&(o, _, _, _)| !self.dead_npcs.contains_key(&o))
