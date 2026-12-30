@@ -3563,8 +3563,9 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     let cast = decode_magic_skill_use(&cast_pkt.body).map_err(|e| format!("decode mob 0x48: {e:?}"))?;
 
                     // (d) Spawn-home territory leash: pull regular Raid Boss Pan Dryad (10019, Lv25) > 1500u from home
-                    // in two <1500u hops along the unobstructed north corridor (20_23.l2j: x=7352+-128, y=169433..167433;
-                    // straight west crosses a blocked ridge at x=5912..5848) so it exceeds RAID_BOSS_LEASH_RANGE (1500u)
+                    // in two <1500u hops along the unobstructed north corridor (20_23.l2j: x=7288..7480 open,
+                    // y=169433..167433; x=7224 has blocked nswe=0xd/0x9 at y=167545, 167513, and straight west
+                    // crosses a blocked ridge at x=5912..5848) so it exceeds RAID_BOSS_LEASH_RANGE (1500u)
                     // and teleports home (0x28). Gear Lv25 bait with D-grade armor + Fighter MELEE_BUFFS (no reflect 305).
                     admin_set_level_wait(&mut ai_cli, 25, timeout)?;
                     crate::oracles::parity_helpers::admin_give_adena(&mut ai_cli, CHAR_AI, 2_000_000, timeout)?;
