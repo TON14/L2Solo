@@ -20,7 +20,7 @@ use l2_hot_combat_core::{
     can_cast, can_move, distance_2d, mana_recharge_amount, npc_collective_accur,
     npc_collective_evasion, npc_effect_adjusted, HITFLAG_USESS,
 };
-use l2_hot_world_core::{EntitySpec, FLAG_ALIVE, FLAG_MOVING, FLAG_NPC};
+use l2_hot_world_core::{EntitySpec, FLAG_ALIVE, FLAG_MOVING, FLAG_NPC, FLAG_SUMMON};
 use l2_items_core::paperdoll::{is_castle_regalia, is_drop_restricted};
 use l2_skills_core::lifecycle::{calc_heal_clamped, calc_heal_with_gain_mul};
 use l2_skills_core::skill_rules::SkillSemantic;
@@ -269,6 +269,9 @@ pub(super) struct SummonState {
     pub next_item_consume_time_ms: i64,
     pub next_follow_tick_ms: u64,
     pub next_lifetime_tick_ms: u64,
+    /// Last monotonic timestamp (ms) when a discrete C4 3-second summon/pet regen
+    /// tick ran (`None` before initialization).
+    pub last_regen_broadcast_ms: Option<u64>,
     /// True for persistent pets summoned from control items (collars/flutes/horns).
     pub is_pet: bool,
     /// SQLite `pet_data.object_id` (control item `items.id`) for persistent pets.
@@ -336,6 +339,7 @@ impl SummonState {
             next_item_consume_time_ms,
             next_follow_tick_ms,
             next_lifetime_tick_ms,
+            last_regen_broadcast_ms: None,
             is_pet: false,
             control_item_id: None,
             pet_level: 1,
@@ -953,9 +957,9 @@ pub(super) fn on_use_pet_control_item(
     };
     let cur_mp = (record.mp as f32).clamp(0.0, max_mp);
     let flags = if is_dead {
-        FLAG_NPC
+        FLAG_NPC | FLAG_SUMMON
     } else {
-        FLAG_ALIVE | FLAG_NPC
+        FLAG_ALIVE | FLAG_NPC | FLAG_SUMMON
     };
 
     let spec = EntitySpec {
@@ -1024,6 +1028,7 @@ pub(super) fn on_use_pet_control_item(
             next_item_consume_time_ms: -1,
             next_follow_tick_ms: now_ms.saturating_add(SUMMON_FOLLOW_TICK_MS),
             next_lifetime_tick_ms: now_ms.saturating_add(SUMMON_LIFETIME_TICK_MS),
+            last_regen_broadcast_ms: Some(now_ms),
             is_pet: true,
             control_item_id: Some(control_item_id),
             pet_level: record.level.max(1),
@@ -1256,7 +1261,7 @@ pub(super) fn place_summon(
     let max_hp = npc_effect_adjusted(tmpl.max_hp, 0.0, 1.0, false) as f32;
     let spec = EntitySpec {
         entity_id: npc_id,
-        flags: FLAG_ALIVE | FLAG_NPC,
+        flags: FLAG_ALIVE | FLAG_NPC | FLAG_SUMMON,
         hp: max_hp,
         max_hp,
         mp: tmpl.max_mp as f32,
@@ -1320,25 +1325,24 @@ pub(super) fn place_summon(
         -1
     };
 
-    state.npc_world.summons.insert(
-        npc_id,
-        SummonState::new_servitor(
-            char_id,
-            def.self_id,
-            SummonControlMode::Idle,
-            false,
-            total_life,
-            total_life,
-            idle_loss,
-            active_loss,
-            consume_id,
-            consume_count,
-            consume_steps,
-            next_consume,
-            now_ms.saturating_add(SUMMON_FOLLOW_TICK_MS),
-            now_ms.saturating_add(SUMMON_LIFETIME_TICK_MS),
-        ),
+    let mut summon_state = SummonState::new_servitor(
+        char_id,
+        def.self_id,
+        SummonControlMode::Idle,
+        false,
+        total_life,
+        total_life,
+        idle_loss,
+        active_loss,
+        consume_id,
+        consume_count,
+        consume_steps,
+        next_consume,
+        now_ms.saturating_add(SUMMON_FOLLOW_TICK_MS),
+        now_ms.saturating_add(SUMMON_LIFETIME_TICK_MS),
     );
+    summon_state.last_regen_broadcast_ms = Some(now_ms);
+    state.npc_world.summons.insert(npc_id, summon_state);
     state.npc_world.owner_to_summon.insert(char_id, npc_id);
     if l2_skills_core::lifecycle::is_siege_golem_summon_skill(def.self_id)
         && !super::siege::register_siege_golem(state, npc_id, char_id, def.self_id)
@@ -1888,7 +1892,8 @@ pub(super) fn finish_summon_travel(
     let spec = EntitySpec {
         entity_id: moved.npc_id,
         flags: (moved.snap.flags & !(FLAG_MOVING | l2_hot_world_core::FLAG_COMBAT))
-            | FLAG_NPC,
+            | FLAG_NPC
+            | FLAG_SUMMON,
         hp: moved.snap.hp,
         max_hp: moved.snap.max_hp,
         mp: moved.snap.mp,
