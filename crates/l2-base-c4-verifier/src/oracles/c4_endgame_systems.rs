@@ -7326,6 +7326,7 @@ fn check_d8_seven_signs_full_live_cycle(
 
         // Wait for Competition period (1).
         ssq_wait_period(&mut c1, 1, Duration::from_secs(15)).map_err(fail_msg)?;
+        let t_compete = Instant::now();
 
         // Register c1 + c3 on Dawn (Seal 1 = Avarice) and c2 on Dusk (Seal 2 = Gnosis).
         talk_to_npc_at(&mut c1, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)
@@ -7542,7 +7543,39 @@ fn check_d8_seven_signs_full_live_cycle(
                 format!("blue_rem={blue_rem}, green_rem={green_rem}, red_rem={red_rem}"),
             ));
         };
-        let fest_deadline = Instant::now() + Duration::from_secs(28);
+        // When phaseMinutes=1 (Compete=60s), Festival windows are [15.0, 28.5) and [43.5, 57.0).
+        // If we arrive late in Window 1 (16.5s..29.5s), wait for Window 1 to close so registration
+        // edge-aligns to the full 13.5s Window 2 (zero extra wall time; Validation waits until 63s).
+        let seq_st = c1.next_seq();
+        c1.bypass("seven-signs festival status").map_err(fail_msg)?;
+        let st_html = c1
+            .wait_packet(seq_st, timeout, |p| p.opcode == Some(0x0f))
+            .ok()
+            .and_then(|p| decode_npc_html_message(&p.body).ok())
+            .map(|h| h.html)
+            .unwrap_or_default();
+        if st_html.contains("Window eligible: Yes")
+            && t_compete.elapsed() >= Duration::from_millis(16_500)
+            && t_compete.elapsed() < Duration::from_millis(29_500)
+        {
+            let close_deadline = Instant::now() + Duration::from_secs(16);
+            while Instant::now() < close_deadline {
+                std::thread::sleep(Duration::from_millis(250));
+                let seq_poll = c1.next_seq();
+                c1.bypass("seven-signs festival status").map_err(fail_msg)?;
+                let poll_html = c1
+                    .wait_packet(seq_poll, Duration::from_secs(3), |p| p.opcode == Some(0x0f))
+                    .ok()
+                    .and_then(|p| decode_npc_html_message(&p.body).ok())
+                    .map(|h| h.html)
+                    .unwrap_or_default();
+                if poll_html.contains("Window eligible: No") {
+                    break;
+                }
+            }
+        }
+
+        let fest_deadline = Instant::now() + Duration::from_secs(35);
         let mut fest_registered = false;
         let mut fest_seq = c1.next_seq();
         while Instant::now() < fest_deadline {
@@ -7564,8 +7597,12 @@ fn check_d8_seven_signs_full_live_cycle(
             std::thread::sleep(Duration::from_millis(200));
         }
         if !fest_registered {
-            return Err(fail_msg("Festival registration window never opened in time"));
+            return Err(fail_ev(
+                "Festival registration window never opened in time",
+                format!("compete_ms={}", t_compete.elapsed().as_millis()),
+            ));
         }
+        let t_reg = Instant::now();
 
         // Kill a spawned Festival mob together as a 2-player party for Blood Offerings (5901) and submit score.
         // Prefer 12663 (Lv 76 Offering of Forbidden Path, 4297 HP, 454 P.Def) for fast party kill inside the 13.5s window.
@@ -7627,7 +7664,7 @@ fn check_d8_seven_signs_full_live_cycle(
             };
             return Err(fail_ev(
                 reason,
-                format!("mob={fm_oid} @({fx},{fy},{fz}) sends={sends} 0x05={atk_hits} 0x25={af_pkts} despawned={despawned}"),
+                format!("compete_ms={}, since_reg_ms={}, mob={fm_oid} ({fm_name}) @({fx},{fy},{fz}) sends={sends} 0x05={atk_hits} 0x25={af_pkts} despawned={despawned}", t_compete.elapsed().as_millis(), t_reg.elapsed().as_millis()),
             ));
         }
         c1.pump(Duration::from_millis(200));
@@ -7649,9 +7686,10 @@ fn check_d8_seven_signs_full_live_cycle(
                 .and_then(|p| decode_ssq_status(&p.body).ok());
             return Err(fail_ev(
                 "Festival mob kill awarded 0 Blood Offerings (5901)",
-                format!("mob=({fm_oid},{fm_name}@({fx},{fy},{fz})), off_c1={off_c1}, off_c3={off_c3}, speaks={speaks:?}, ssq={p_now:?}"),
+                format!("compete_ms={}, since_reg_ms={}, mob=({fm_oid},{fm_name}@({fx},{fy},{fz})), off_c1={off_c1}, off_c3={off_c3}, speaks={speaks:?}, ssq={p_now:?}", t_compete.elapsed().as_millis(), t_reg.elapsed().as_millis()),
             ));
         }
+        let submitter_name = if off_c1 > 0 { CHAR_1 } else { SSQ_CHAR_3 };
         let submitter = if off_c1 > 0 { &mut c1 } else { &mut c3 };
         talk_to_npc_at(submitter, FESTIVAL_GUIDE_DAWN_B4_ID, FESTIVAL_GUIDE_DAWN_B4_SPOT, timeout)
             .map_err(|e| fail_ev("re-talk Festival Guide 8131 failed", e))?;
@@ -7664,7 +7702,14 @@ fn check_d8_seven_signs_full_live_cycle(
             .map(|h| h.html)
             .unwrap_or_default();
         if !sub_html.contains("Submitted ") || !sub_html.contains("Round score: ") {
-            return Err(fail_ev("Festival submit-score did not confirm", sub_html));
+            return Err(fail_ev(
+                "Festival submit-score did not confirm",
+                format!(
+                    "compete_ms={}, since_reg_ms={}, off_c1={off_c1}, off_c3={off_c3}, submitter={submitter_name}, fm_name={fm_name}, fm_oid={fm_oid}, html={sub_html}",
+                    t_compete.elapsed().as_millis(),
+                    t_reg.elapsed().as_millis()
+                ),
+            ));
         }
 
         // Wait for Seal Validation period (3) rollover.

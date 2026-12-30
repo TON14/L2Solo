@@ -5440,7 +5440,11 @@ fn try_cast_npc_combat_skill(
                     if now_ms < ready_at {
                         return false;
                     }
-                    ally_id == npc_id || a_dist <= sk.distance.max(40.0)
+                    ally_id == npc_id
+                        || l2_hot_world_core::npc_ai::npc_in_attack_range(
+                            a_dist,
+                            sk.distance.max(40.0),
+                        )
                 },
             );
             let Some(hidx) = heal_idx else {
@@ -5572,7 +5576,11 @@ fn try_cast_npc_combat_skill(
             if now_ms < ready_at {
                 return false;
             }
-            sk.target_kind == SKILL_TARGET_SELF || dist_3d <= sk.distance.max(40.0)
+            sk.target_kind == SKILL_TARGET_SELF
+                || l2_hot_world_core::npc_ai::npc_in_attack_range(
+                    dist_3d,
+                    sk.distance.max(40.0),
+                )
         },
         |eff_name| {
             !eff_name.is_empty()
@@ -6203,7 +6211,10 @@ pub(super) fn notify_raid_see_spell(
                     l2_hot_combat_core::can_cast(&npc_imp, false)
                         && cur_mp >= sk.consumed_mp
                         && now_ms >= cd_map.and_then(|m| m.get(&sk.self_id).copied()).unwrap_or(0)
-                        && dist_3d <= sk.distance.max(40.0)
+                        && l2_hot_world_core::npc_ai::npc_in_attack_range(
+                            dist_3d,
+                            sk.distance.max(40.0),
+                        )
                 },
             );
             if let Some(idx) = chosen {
@@ -15263,6 +15274,121 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             _ => None,
         }).collect();
         assert!(fire_ops.contains(&0x48), "roll < 1/15 must fire raid_fighter SEE_SPELL skill 0x48, got {fire_ops:?}");
+    }
+
+    #[test]
+    fn npc_combat_skill_range_matches_attack_range_rounding_tolerance() {
+        let (mut world_data, store, mut state, player_id, npc_id, _helper_id) =
+            test_world_state_seeded(10_000.0, 50, 0, 0, 20);
+        if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+            let mut t = (*n.template).clone();
+            t.self_id = 10_358;
+            t.level = 20;
+            t.atk_radius = 40;
+            n.template = Arc::new(t);
+        }
+        let boss_id = 77_700u32;
+        state.hot_world.upsert_entity(EntitySpec {
+            entity_id: boss_id, flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC | FLAG_RAID_BOSS,
+            hp: 18_330.0, max_hp: 18_330.0, mp: 1_000.0, max_mp: 1_000.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 0.0, mp_regen: 0.0, cp_regen: 0.0,
+            x: 100.0, y: 100.0, z: 0.0, move_speed: 200.0, aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0, lod_tier: 0,
+        }).unwrap();
+        let mut boss_tmpl = (*state.npc_world.npcs[&npc_id].template).clone();
+        boss_tmpl.self_id = 10_357;
+        boss_tmpl.raid_boss = true;
+        state.npc_world.npcs.insert(boss_id, super::super::npc_world::NpcInstance {
+            id: boss_id,
+            template: Arc::new(boss_tmpl),
+            blueprint: None,
+            head: 0,
+            dead: false,
+            state_run: true,
+            show_summon_animation: false,
+            state_attack: true,
+            combat: None,
+            spoil: None,
+            sown: None,
+            home_x: 100,
+            home_y: 100,
+            home_z: 0,
+        });
+        state.npc_world.minion_leader_by_npc.insert(npc_id, boss_id);
+        state.npc_world.minions_by_leader.insert(boss_id, vec![npc_id]);
+        let blow_skill = l2_world_data::NpcCombatSkill {
+            self_id: 4733, level: 2, target_kind: l2_world_data::SKILL_TARGET_ENEMY,
+            category: l2_world_data::SKILL_CAT_DAMAGE, flags: l2_world_data::NPC_SKILL_FLAG_BLOW,
+            vuln_idx: 0, resist_stat_code: 0, consumed_mp: 25.0, power: 179.0,
+            hit_time_ms: 830.0, reuse_ms: 0.0, distance: 40.0, raw_distance: 40.0,
+            duration_ms: 0.0, magic_level: 20.0, level_depend: 0.0, eff_level_depend: 0.0,
+            base_land_rate: 100.0, dot_count: 0, dot_interval_ms: 0.0, dot_damage: 0.0,
+            effect_name: String::new(), resist_stat_name: String::new(), vuln_stat_name: String::new(),
+            buff_muls: [1.0; 7], buff_adds: [0.0; 3],
+        };
+        world_data.npc_combat_skills.insert(10_358, Arc::from(vec![blow_skill]));
+        let guard_tmpl = Arc::clone(&state.npc_world.npcs[&npc_id].template);
+        let no_imp = l2_hot_combat_core::EffectImpairments::default();
+        let low_seed = (1..200u64)
+            .find(|&s| l2_hot_combat_core::CombatRng::new(s).next_f64() < 1.0 / 15.0)
+            .expect("seed with roll < 1/15");
+
+        let _ = state.hot_world.set_vitals(npc_id, 2_308.0, 2_308.0, 1_859.0, 1_859.0, 0.0, 0.0);
+        let _ = state.hot_world.set_position(player_id, 100.0, 100.0, 0.0);
+        state.aoi_grid.upsert(player_id, 100.0, 100.0);
+        state.npc_world.npcs.get_mut(&npc_id).unwrap().combat = Some(super::super::npc_world::NpcCombatState {
+            target_id: player_id, combat_start_at_ms: 0, combat_active_at_ms: 0, swing_end_ms: 0, pending_hit: None, unreachable_since_ms: None,
+        });
+        state.npc_world.register_combat_npc(npc_id);
+
+        // Positive control: dist_3d = 40.327 (integer-rounded action_stop_coords range) must be eligible in both paths.
+        let _ = state.hot_world.set_position(npc_id, 140.327, 100.0, 0.0);
+        state.aoi_grid.upsert(npc_id, 140.327, 100.0);
+        let snap_in = state.hot_world.get_entity(npc_id).unwrap();
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(low_seed);
+        let mut out_in = Vec::new();
+        assert!(
+            try_cast_npc_combat_skill(
+                &world_data, &store, &mut state, npc_id, &guard_tmpl, player_id, 1,
+                &no_imp, snap_in, 40.327, 10_000, &mut out_in,
+            ),
+            "distance=40 skill must cast at dist_3d=40.327 (<= 41.0)"
+        );
+        assert!(out_in.iter().any(|c| matches!(c, OutboundCmd::Send(_, f) if unframe_body(f).ok().and_then(|b| b.first().copied()) == Some(0x48))));
+
+        let _ = state.hot_world.set_vitals(npc_id, 2_308.0, 2_308.0, 1_859.0, 1_859.0, 0.0, 0.0);
+        state.npc_world.npcs.get_mut(&npc_id).unwrap().combat.as_mut().unwrap().swing_end_ms = 0;
+        state.npc_world.npc_skill_cooldowns.remove(&npc_id);
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(low_seed);
+        let mut out_see_in = Vec::new();
+        notify_raid_see_spell(&world_data, &store, &mut state, player_id, true, 0.0, 11_000, &mut out_see_in);
+        assert!(
+            out_see_in.iter().any(|c| matches!(c, OutboundCmd::Send(_, f) if unframe_body(f).ok().and_then(|b| b.first().copied()) == Some(0x48))),
+            "raid_fighter SEE_SPELL must cast distance=40 skill at dist_3d=40.327 (<= 41.0)"
+        );
+
+        // Negative control: dist_3d = 41.1 (> 41.0) must be rejected in both paths.
+        let _ = state.hot_world.set_vitals(npc_id, 2_308.0, 2_308.0, 1_859.0, 1_859.0, 0.0, 0.0);
+        let _ = state.hot_world.set_position(npc_id, 141.1, 100.0, 0.0);
+        state.aoi_grid.upsert(npc_id, 141.1, 100.0);
+        state.npc_world.npcs.get_mut(&npc_id).unwrap().combat.as_mut().unwrap().swing_end_ms = 0;
+        state.npc_world.npc_skill_cooldowns.remove(&npc_id);
+        let snap_out = state.hot_world.get_entity(npc_id).unwrap();
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(low_seed);
+        let mut out_far = Vec::new();
+        assert!(
+            !try_cast_npc_combat_skill(
+                &world_data, &store, &mut state, npc_id, &guard_tmpl, player_id, 1,
+                &no_imp, snap_out, 41.1, 12_000, &mut out_far,
+            ),
+            "distance=40 skill must NOT cast at dist_3d=41.1 (> 41.0)"
+        );
+        assert!(out_far.is_empty());
+
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(low_seed);
+        let mut out_see_far = Vec::new();
+        notify_raid_see_spell(&world_data, &store, &mut state, player_id, true, 0.0, 13_000, &mut out_see_far);
+        assert!(out_see_far.is_empty(), "raid_fighter SEE_SPELL must NOT cast distance=40 skill at dist_3d=41.1 (> 41.0)");
     }
 
     #[test]
