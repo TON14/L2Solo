@@ -681,6 +681,14 @@ mod imp {
     }
 
     #[inline]
+    pub(in crate::game_server) fn flush_on_shutdown(
+        living: &mut BotsRuntime,
+        store: &Arc<Mutex<WorldStore>>,
+    ) {
+        living.flush_on_shutdown(store);
+    }
+
+    #[inline]
     pub(in crate::game_server) fn bot_adena_add(living: &mut BotsRuntime, partner_char: i64, adena_delta: i64) {
         if let Some(&idx) = living.by_id.get(&partner_char) {
             living.bots[idx].adena = living.bots[idx]
@@ -1235,6 +1243,12 @@ mod imp {
 
     #[inline]
     pub(in crate::game_server) fn flush_persist_barrier(_living: &BotsRuntime) {}
+
+    #[inline]
+    pub(in crate::game_server) fn flush_on_shutdown(
+        _living: &mut BotsRuntime,
+        _store: &Arc<Mutex<WorldStore>>,
+    ) {}
 
     #[inline]
     pub(in crate::game_server) fn bot_adena_add(_living: &mut BotsRuntime, _partner_char: i64, _adena_delta: i64) {}

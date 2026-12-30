@@ -244,6 +244,11 @@ pub struct BotLifeRow {
     /// `upsert_bot_life_states` so promotions survive restarts without adding a
     /// column to `bot_life_state`.
     pub class_id: i32,
+    /// Current character PvP kill count. Mirrored monotonically into
+    /// `characters.pvp` (`MAX(COALESCE(pvp, 0), ?)`) by `upsert_bot_life_states`
+    /// so stale cold batches can never overwrite a higher hot PvP tally, without
+    /// touching `characters.pk` or `characters.karma`.
+    pub pvp: i32,
     pub exp: i64,
     pub sp: i64,
     pub adena: i64,
@@ -5737,7 +5742,8 @@ impl WorldStore {
             "SELECT l.characterId, l.accountName, l.characterName, l.level, l.exp, l.sp, l.adena, \
              l.homeRegion, l.currentRegion, l.spotId, l.activity, l.phase, l.locX, l.locY, l.locZ, \
              l.hp, l.maxHp, l.mp, l.maxMp, l.partyId, l.statsJson, l.updatedAt, \
-             COALESCE(c.classId, 0), l.activityStartedAt, l.nextResolveAt, l.lastResolvedAt \
+             COALESCE(c.classId, 0), l.activityStartedAt, l.nextResolveAt, l.lastResolvedAt, \
+             COALESCE(c.pvp, 0) \
              FROM bot_life_state l \
              LEFT JOIN characters c ON c.id = l.characterId ORDER BY l.characterId",
         ) else {
@@ -5750,6 +5756,7 @@ impl WorldStore {
                 character_name: r.get(2)?,
                 level: r.get(3)?,
                 class_id: r.get(22)?,
+                pvp: r.get(26)?,
                 exp: r.get(4)?,
                 sp: r.get(5)?,
                 adena: r.get(6)?,
@@ -5843,15 +5850,15 @@ impl WorldStore {
                 ])
                 .map_err(sql_err)?;
             }
-            // Mirror promoted class ids, live progression, and world coordinates
-            // into characters in the same transaction (no bot_life_state schema
-            // change). The WHERE guard keeps unchanged rows cheap.
+            // Mirror promoted class ids, live progression, world coordinates, and
+            // monotonically non-decreasing PvP counts into characters in the same
+            // transaction (no bot_life_state schema change). Never overwrite pk/karma.
             let mut class_stmt = tx
                 .prepare_cached(
                     "UPDATE characters SET classId = ?1, level = ?2, exp = ?3, sp = ?4, \
-                     locX = ?5, locY = ?6, locZ = ?7 \
+                     locX = ?5, locY = ?6, locZ = ?7, pvp = MAX(COALESCE(pvp, 0), ?9) \
                      WHERE id = ?8 AND (classId <> ?1 OR level <> ?2 OR exp <> ?3 OR sp <> ?4 \
-                     OR locX <> ?5 OR locY <> ?6 OR locZ <> ?7)",
+                     OR locX <> ?5 OR locY <> ?6 OR locZ <> ?7 OR COALESCE(pvp, 0) < ?9)",
                 )
                 .map_err(sql_err)?;
             for row in rows {
@@ -5864,7 +5871,8 @@ impl WorldStore {
                         row.loc_x,
                         row.loc_y,
                         row.loc_z,
-                        row.character_id
+                        row.character_id,
+                        row.pvp.max(0),
                     ])
                     .map_err(sql_err)?;
             }
@@ -25401,6 +25409,7 @@ mod native_persistence_tests {
             character_name: "MemberBot".to_string(),
             level: 5,
             class_id: 53,
+            pvp: 0,
             exp: 100,
             sp: 20,
             adena: 1234,
@@ -25467,6 +25476,22 @@ mod native_persistence_tests {
         assert_eq!(loaded[0].next_resolve_at, Some(600));
         assert_eq!(loaded[0].last_resolved_at, Some(450));
         assert_eq!(store.character_by_id(member).unwrap().class_id, 56);
+        // Monotonic characters.pvp mirror: advances upward, never downgrades higher
+        // hot counts (even when other columns update), and never touches pk or karma.
+        store.update_character_pvp_pk_karma(member, 5, 2, 240).unwrap();
+        let mut stale_pvp = loaded[0].clone();
+        stale_pvp.level = 8;
+        stale_pvp.pvp = 2;
+        store.upsert_bot_life_states(&[stale_pvp]).unwrap();
+        let ch = store.character_by_id(member).unwrap();
+        assert_eq!((ch.pvp, ch.pk, ch.karma), (5, 2, 240));
+        assert_eq!(store.load_bot_life_states()[0].pvp, 5);
+        let mut higher_pvp = store.load_bot_life_states()[0].clone();
+        higher_pvp.pvp = 7;
+        store.upsert_bot_life_states(&[higher_pvp]).unwrap();
+        let ch = store.character_by_id(member).unwrap();
+        assert_eq!((ch.pvp, ch.pk, ch.karma), (7, 2, 240));
+        assert_eq!(store.load_bot_life_states()[0].pvp, 7);
         let _ = fs::remove_file(&db);
     }
 
@@ -26153,6 +26178,7 @@ mod native_persistence_tests {
                     character_name: "headless-char-afk-1".to_string(),
                     level: 25,
                     class_id: 56,
+                    pvp: 0,
                     exp: 100_000,
                     sp: 5_000,
                     adena: 50_000,
@@ -26181,6 +26207,7 @@ mod native_persistence_tests {
                     character_name: "headless-char-afk-ad".to_string(),
                     level: 25,
                     class_id: 0,
+                    pvp: 0,
                     exp: 100_000,
                     sp: 5_000,
                     adena: 10_000,
@@ -26437,6 +26464,7 @@ mod native_persistence_tests {
                     character_name: "headless-char-seller".to_string(),
                     level: 25,
                     class_id: 56,
+                    pvp: 0,
                     exp: 100_000,
                     sp: 5_000,
                     adena: 1_000,
@@ -26465,6 +26493,7 @@ mod native_persistence_tests {
                     character_name: "headless-char-buyer".to_string(),
                     level: 25,
                     class_id: 0,
+                    pvp: 0,
                     exp: 100_000,
                     sp: 5_000,
                     adena: 500,
