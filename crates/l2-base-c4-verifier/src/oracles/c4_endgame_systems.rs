@@ -2199,6 +2199,7 @@ fn check_fishing_full_catch_loop(
                     mob.y,
                     mob.z,
                     &[],
+                    false,
                     Duration::from_secs(30),
                 )
                 .map_err(|e| fail_ev("failed clearing fishing ambush monster", e))?;
@@ -7018,6 +7019,7 @@ fn kill_mob_and_pickup_items(
     mob_y: i32,
     mob_z: i32,
     wanted_item_ids: &[i32],
+    pickup_drops: bool,
     timeout: Duration,
 ) -> Result<usize, String> {
     let seq = client.next_seq();
@@ -7079,6 +7081,9 @@ fn kill_mob_and_pickup_items(
         return Err(format!("{reason}: mob={mob_obj_id} @({mob_x},{mob_y},{mob_z}) my_id={my_id} sends={sends} from_me={} {last_dmg:?} to_me={} {to_me:?} msu_to_me={msu_to_me} 0x60={mtp} 0x01={mtl} 0x0e={su_pkts} 0x25={af_pkts} die={die_ids:?} tp={last_tp:?} ui={last_ui:?} sm={sysmsgs:?}", from_me.len(), to_me.len()));
     }
     client.pump(Duration::from_millis(350));
+    if !pickup_drops {
+        return Ok(0);
+    }
     let mut picked = 0usize;
     let mut drops: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
     for pkt in client.packets_from(seq) {
@@ -7350,6 +7355,7 @@ fn check_d8_seven_signs_full_live_cycle(
             my,
             mz,
             &[SEAL_STONE_BLUE, SEAL_STONE_GREEN, SEAL_STONE_RED],
+            true,
             Duration::from_secs(35),
         )
         .map_err(fail_msg)?;
@@ -7997,7 +8003,7 @@ fn check_d8_dimensional_rift_full_run(
                     return Err(fail_msg("Rift entry room did not spawn real C4 Recruit monster (1659..=1681)"));
                 };
                 saw_wave = true;
-                let _ = kill_mob_and_pickup_items(&mut c1, m_oid, mx, my, mz, &[], Duration::from_secs(20))
+                let _ = kill_mob_and_pickup_items(&mut c1, m_oid, mx, my, mz, &[], true, Duration::from_secs(20))
                     .map_err(fail_msg)?;
 
                 // Use in-room Gatekeeper (12901..=12908) to jump once, then confirm 2nd jump rejected.
@@ -8457,14 +8463,30 @@ fn check_d8_olympiad_live_1v1_match(
                 format!("sends={sends}, 0x05_atk={atk_pkts}, 0x25_af={af_pkts}, 0x06_die={die_pkts}, 0x29_ui={ui_pkts}"),
             ));
         }
+        let is_goddard_return_tp = |body: &[u8], target_id: i32| {
+            body.first() == Some(&0x28)
+                && decode_teleport_to_location(body).is_ok_and(|t| {
+                    t.target_id == target_id
+                        && dist_2d_i32(
+                            t.x,
+                            t.y,
+                            OLYMPIAD_MANAGER_GODDARD_SPOT.0,
+                            OLYMPIAD_MANAGER_GODDARD_SPOT.1,
+                        ) <= 250.0
+                })
+        };
         let _ = c1.wait_packet(seq_combat, Duration::from_secs(2), |p| {
             decode_ex_olympiad_mode(&p.body).ok() == Some(0)
         });
-        c2.pump(Duration::from_millis(300));
+        let _ = c2.wait_packet(seq_r2, Duration::from_secs(2), |p| {
+            is_goddard_return_tp(&p.body, c2_id)
+        });
         let _ = c3.wait_packet(seq_obs, Duration::from_secs(2), |p| {
             decode_ex_olympiad_mode(&p.body).ok() == Some(0)
         });
-        c3.pump(Duration::from_millis(150));
+        let _ = c3.wait_packet(seq_obs, Duration::from_secs(2), |p| {
+            is_goddard_return_tp(&p.body, c3_id)
+        });
         let c1_exit_mode = c1.packets_from(seq_combat).filter_map(|p| decode_ex_olympiad_mode(&p.body).ok()).last();
         let c3_exit_mode = c3.packets_from(seq_obs).filter_map(|p| decode_ex_olympiad_mode(&p.body).ok()).last();
         let f1_hud_hp_drop = c1

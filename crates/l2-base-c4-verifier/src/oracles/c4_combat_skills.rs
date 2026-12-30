@@ -2874,10 +2874,18 @@ fn check_4_15_raid_boss_curse(
         // not cancel (0x49), and deal damage (SysMsg 35) with NO 4515/4215.
         // Apply reflect-free MAGE_BUFFS (no Song of Vengeance 305) so overlapping Plains of Dion
         // spawns (68 Monster Eye Destroyer / 1106 Cursed Seer) cannot burst or easily break cast.
-        admin_set_level(&mut rc_b, 33, timeout).map_err(|e| fail_ev("raid magic neg level failed", e))?;
+        let ui_neg = admin_set_level(&mut rc_b, 33, timeout)
+            .map_err(|e| fail_ev("raid magic neg level failed", e))?;
+        let mut neg_lv = ui_neg.level;
         admin_full_buff(&mut rc_b, timeout).map_err(|e| fail_ev("raid magic neg full buff failed", e))?;
         let mut neg_cast_reuse_wait = 0u64;
         for neg_attempt in 1..=3usize {
+            if neg_lv != 33 {
+                return Err(fail_ev(
+                    "raid magic neg level was not exact Lv33 before Wind Strike",
+                    format!("attempt={neg_attempt}, level={neg_lv}"),
+                ));
+            }
             admin_teleport_and_appear(
                 &mut rc_b,
                 PAN_DRYAD_SPOT.0,
@@ -3009,6 +3017,10 @@ fn check_4_15_raid_boss_curse(
                 )
                 .map_err(|e| fail_ev("raid magic neg retry peace teleport failed", e))?;
                 rc_b.pump(Duration::from_millis(total_reuse_ms.saturating_add(800)));
+                // Death penalty from an overlapping Dion mob delevels exact Lv33 (0%) to Lv32 (+7).
+                neg_lv = admin_set_level(&mut rc_b, 33, timeout)
+                    .map_err(|e| fail_ev("raid magic neg retry level-33 reset failed", e))?
+                    .level;
                 admin_full_buff(&mut rc_b, timeout)
                     .map_err(|e| fail_ev("raid magic neg retry full buff failed", e))?;
                 continue;
