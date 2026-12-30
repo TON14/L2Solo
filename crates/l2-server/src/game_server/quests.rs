@@ -314,6 +314,14 @@ impl QuestHandler for DeclarativeQuestHandler {
         &self.meta.kill_npcs
     }
 
+    fn client_condition_override(
+        &self,
+        _ctx: &ActorContext,
+        _row: &CharacterQuestRecord,
+    ) -> Option<i32> {
+        (self.id() == 325).then_some(1)
+    }
+
     fn can_talk(&self, ctx: &ActorContext, npc_id: i32) -> bool {
         declarative::can_talk_at(self.def, ctx, npc_id)
     }
@@ -9170,6 +9178,14 @@ mod tests {
             );
         }
 
+        for cond in 1..=2 {
+            let row = CharacterQuestRecord {
+                quest_id: 325,
+                state: "started".to_string(),
+                variables: [("cond".to_string(), cond.to_string())].into_iter().collect(),
+            };
+            assert_eq!(active_quest_entries(&[row]), vec![325, 1]);
+        }
         for cond in 1..=2 {
             let row = CharacterQuestRecord {
                 quest_id: 408,
