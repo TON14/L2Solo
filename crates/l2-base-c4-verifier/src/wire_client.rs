@@ -4072,19 +4072,9 @@ pub fn decode_confirm_dlg(buf: &[u8]) -> Result<ConfirmDlgPacket, DecodeError> {
         };
         params.push(p);
     }
-    let requester_id = if r.remaining() >= 4 {
-        let _time = r.read_d()?;
-        if r.remaining() >= 4 {
-            Some(r.read_d()?)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
     Ok(ConfirmDlgPacket {
         message_id,
-        requester_id,
+        requester_id: None,
         params,
     })
 }

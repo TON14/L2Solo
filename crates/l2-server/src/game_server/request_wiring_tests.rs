@@ -1290,17 +1290,21 @@ fn live_simple_wired_requests_over_tcp() {
     assert_eq!(mr.read_d().unwrap(), 1665);
     assert_eq!(mr.read_c().unwrap(), 2, "ShowMiniMap must carry live Seven Signs period");
 
-    // UserCommand 88 -> clan-war list system Speak (kind 10); command 0 is silent.
+    // UserCommand 88 -> native C4 SystemMessage (0x64) 238 ("Not joined in any clan.");
+    // UserCommand 0 (/loc) -> native C4 SystemMessage (0x64) with current coordinates.
     c.send_packet(d_packet(0xaa, 88));
-    let speak = recv_ignoring_ambient_move(&mut c, char_id as i32);
-    assert_eq!(speak[0], 0x4a, "UserCommand clan war list -> Speak");
-    let mut sr = PacketReader::new(&speak);
-    assert_eq!(sr.read_d().unwrap(), char_id as i32);
-    assert_eq!(sr.read_d().unwrap(), 10);
-    assert_eq!(sr.read_s().unwrap(), "SimpleHero");
-    assert_eq!(sr.read_s().unwrap(), "No clans on this war list.");
+    let war_msg = recv_ignoring_ambient_move(&mut c, char_id as i32);
+    assert_eq!(war_msg[0], 0x64, "UserCommand clan war list -> SystemMessage");
+    let mut wr = PacketReader::new(&war_msg);
+    assert_eq!(wr.read_d().unwrap(), 238);
+    assert_eq!(wr.read_d().unwrap(), 0);
     c.send_packet(d_packet(0xaa, 0));
-    expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
+    let loc_msg = recv_ignoring_ambient_move(&mut c, char_id as i32);
+    assert_eq!(loc_msg[0], 0x64, "UserCommand /loc -> SystemMessage");
+    let mut lr = PacketReader::new(&loc_msg);
+    let loc_id = lr.read_d().unwrap();
+    assert!(matches!(loc_id, 910..=926 | 1537 | 1538), "unexpected /loc msg id {loc_id}");
+    assert_eq!(lr.read_d().unwrap(), 3);
 
     // RequestNetPing (0xa8) -> NetPing (0xd3) echoing ping_id with 16B checksum-padded frame.
     let mut ping_req = Vec::with_capacity(13);
