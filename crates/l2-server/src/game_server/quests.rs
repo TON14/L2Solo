@@ -5477,32 +5477,33 @@ mod tests {
         );
         assert!(!hidden.visible);
 
-        // Tutorial quests absent from NA C4 questname-e.dat stay in runtime/DB state
-        // but must not leak into QuestList (0x80); normal quests (258, 507) remain visible.
+        // Tutorial quests (201..=208, 255) and internal Seven Signs oracle-return tracker (507)
+        // are absent from NA/EN C4 656 questname-e.dat: keep in runtime/DB, hide from QuestList (0x80).
+        // Normal NA/EN C4 quests (e.g. Q258) remain visible.
         let reg = QuestRegistry::global();
-        let mut tutorial_records = Vec::new();
-        for qid in [201, 202, 203, 204, 205, 206, 207, 208, 255] {
-            let h = reg.get(qid).unwrap_or_else(|| panic!("tutorial quest {qid} registered"));
-            assert!(!h.client_journal(), "tutorial quest {qid} must be hidden from QuestList (0x80)");
+        let mut hidden_records = Vec::new();
+        for qid in [201, 202, 203, 204, 205, 206, 207, 208, 255, 507] {
+            let h = reg.get(qid).unwrap_or_else(|| panic!("internal quest {qid} registered"));
+            assert!(!h.client_journal(), "internal quest {qid} must be hidden from QuestList (0x80)");
             let mut vars = BTreeMap::new();
             vars.insert("cond".to_string(), "1".to_string());
-            tutorial_records.push(CharacterQuestRecord {
+            hidden_records.push(CharacterQuestRecord {
                 quest_id: qid,
                 state: "started".to_string(),
                 variables: vars,
             });
         }
-        assert!(active_quest_entries(&tutorial_records).is_empty());
-        assert_eq!(tutorial_records.len(), 9);
-        assert!(reg.get(507).expect("Q507 registered").client_journal());
-        let mut q507_vars = BTreeMap::new();
-        q507_vars.insert("cond".to_string(), "1".to_string());
-        tutorial_records.push(CharacterQuestRecord {
-            quest_id: 507,
+        assert!(active_quest_entries(&hidden_records).is_empty());
+        assert_eq!(hidden_records.len(), 10);
+        assert!(reg.get(258).expect("Q258 registered").client_journal());
+        let mut q258_vars = BTreeMap::new();
+        q258_vars.insert("cond".to_string(), "1".to_string());
+        hidden_records.push(CharacterQuestRecord {
+            quest_id: 258,
             state: "started".to_string(),
-            variables: q507_vars,
+            variables: q258_vars,
         });
-        assert_eq!(active_quest_entries(&tutorial_records), vec![507, 1]);
+        assert_eq!(active_quest_entries(&hidden_records), vec![258, 1]);
 
         // Abort gate handler contract: missing / non-started / CAS fail / custom / fallback.
         let empty = std::collections::BTreeMap::new();
@@ -8509,9 +8510,29 @@ mod tests {
             let after_travel = st.hot_world.get_entity(ch as u32).unwrap();
             assert!((after_travel.x - orig_x).hypot(after_travel.y - orig_y) > 500.0);
             assert_eq!(quest_record(&st.sessions[&conn].quest_states, 507).unwrap().state, "started");
+            // Q507 stays internal in runtime/DB, and the emitted QuestList (0x80) wire packet
+            // must omit questId 507 so NA/EN C4 656 clients never receive an unknown journal entry.
+            let ql_pkt = out
+                .iter()
+                .find_map(|cmd| match cmd {
+                    OutboundCmd::Send(_, bytes) if bytes.get(2) == Some(&0x80) => Some(bytes),
+                    _ => None,
+                })
+                .expect("Q507 oracle return recording must still emit QuestList (0x80)");
+            let ql_count = u16::from_le_bytes([ql_pkt[3], ql_pkt[4]]) as usize;
+            let mut wire_quest_ids = Vec::with_capacity(ql_count);
+            for i in 0..ql_count {
+                let off = 5 + i * 8;
+                wire_quest_ids.push(i32::from_le_bytes([
+                    ql_pkt[off],
+                    ql_pkt[off + 1],
+                    ql_pkt[off + 2],
+                    ql_pkt[off + 3],
+                ]));
+            }
             assert!(
-                out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, bytes) if bytes.get(2) == Some(&0x80))),
-                "Q507 oracle return recording must emit QuestList (0x80)"
+                !wire_quest_ids.contains(&507),
+                "QuestList (0x80) wire packet must not leak NA/EN-absent Q507: {wire_quest_ids:?}"
             );
             // Chain a second tp from non-village location: original village must be preserved!
             st.hot_world.set_position(ch as u32, -80_560.0, 150_390.0, -3_040.0);
