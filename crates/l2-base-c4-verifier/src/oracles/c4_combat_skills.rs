@@ -3601,18 +3601,34 @@ fn check_new_1_3_dispel_cancel_bane_mass(
         }
         let ui_buffed = latest_user_info_for(&tgt, tgt_id, 0).ok_or("missing buffed UserInfo")?;
         select_target(&mut bane, tgt_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        let cast_single_bane_once = |caster: &mut C4WireClient, sid: i32| -> Result<(), String> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                if let Some(obj) = bane_bssp {
+                    let _ = caster.use_item(obj);
+                }
+                let seq_try = caster.next_seq();
+                caster.skill_use(sid, true, false)?;
+                if caster
+                    .wait_packet(seq_try, Duration::from_millis(1200), |p| {
+                        p.opcode == Some(0x48)
+                            && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == sid)
+                    })
+                    .is_ok()
+                {
+                    let _ = caster.wait_packet(seq_try, Duration::from_secs(8), |p| p.opcode == Some(0x76));
+                    return Ok(());
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!("single_bane_{sid}_cast_timed_out"));
+                }
+                caster.pump(Duration::from_millis(750));
+            }
+        };
         let mut wb_ok = false;
-        for attempt in 0..4 {
-            if attempt > 0 {
-                std::thread::sleep(Duration::from_millis(10_500));
-            }
-            if let Some(obj) = bane_bssp {
-                let _ = bane.use_item(obj);
-            }
+        for _attempt in 0..10 {
             let seq_wb = tgt.next_seq();
-            let seq_wb_c = bane.next_seq();
-            bane.skill_use(1350, true, false)?;
-            let _ = bane.wait_packet(seq_wb_c, Duration::from_secs(8), |p| p.opcode == Some(0x76));
+            cast_single_bane_once(&mut bane, 1350)?;
             tgt.pump(Duration::from_millis(400));
             let icons = if tgt.packets_from(seq_wb).any(|p| p.opcode == Some(0x7f)) {
                 latest_abnormal_entries(&tgt, seq_wb)
@@ -3625,6 +3641,12 @@ fn check_new_1_3_dispel_cancel_bane_mass(
                 if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
                     gaps.push(format!("warrior_bane_1350_removed_unrelated_buffs(icons={icons:?})"));
                 }
+                let ui_wait = timeout.max(Duration::from_secs(4));
+                let _ = tgt.wait_packet(seq_wb, ui_wait, |p| {
+                    p.opcode == Some(0x04)
+                        && decode_user_info(&p.body)
+                            .is_ok_and(|u| u.actor_id == tgt_id && u.atk_spd < ui_buffed.atk_spd)
+                });
                 let ui_wb = latest_user_info_for(&tgt, tgt_id, 0).unwrap_or(ui_buffed.clone());
                 if ui_wb.atk_spd >= ui_buffed.atk_spd {
                     gaps.push(format!("warrior_bane_1350_did_not_drop_atk_spd({}->{})", ui_buffed.atk_spd, ui_wb.atk_spd));
@@ -3636,17 +3658,9 @@ fn check_new_1_3_dispel_cancel_bane_mass(
             gaps.push("warrior_bane_1350_did_not_remove_haste_1086_live".to_string());
         }
         let mut mb_ok = false;
-        for attempt in 0..4 {
-            if attempt > 0 {
-                std::thread::sleep(Duration::from_millis(10_500));
-            }
-            if let Some(obj) = bane_bssp {
-                let _ = bane.use_item(obj);
-            }
+        for _attempt in 0..10 {
             let seq_mb = tgt.next_seq();
-            let seq_mb_c = bane.next_seq();
-            bane.skill_use(1351, true, false)?;
-            let _ = bane.wait_packet(seq_mb_c, Duration::from_secs(8), |p| p.opcode == Some(0x76));
+            cast_single_bane_once(&mut bane, 1351)?;
             tgt.pump(Duration::from_millis(400));
             let icons = if tgt.packets_from(seq_mb).any(|p| p.opcode == Some(0x7f)) {
                 latest_abnormal_entries(&tgt, seq_mb)
@@ -3658,6 +3672,12 @@ fn check_new_1_3_dispel_cancel_bane_mass(
                 if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
                     gaps.push(format!("mage_bane_1351_removed_unrelated_buffs(icons={icons:?})"));
                 }
+                let ui_wait = timeout.max(Duration::from_secs(4));
+                let _ = tgt.wait_packet(seq_mb, ui_wait, |p| {
+                    p.opcode == Some(0x04)
+                        && decode_user_info(&p.body)
+                            .is_ok_and(|u| u.actor_id == tgt_id && u.cast_spd < ui_buffed.cast_spd)
+                });
                 let ui_mb = latest_user_info_for(&tgt, tgt_id, 0).unwrap_or(ui_buffed.clone());
                 if ui_mb.cast_spd >= ui_buffed.cast_spd {
                     gaps.push(format!("mage_bane_1351_did_not_drop_cast_spd({}->{})", ui_buffed.cast_spd, ui_mb.cast_spd));
@@ -3686,10 +3706,14 @@ fn check_new_1_3_dispel_cancel_bane_mass(
                 pp.skill_use(1085, false, false)?;
                 let _ = wait_for_effect(&mut staker, seq_st_ac, 1085, Duration::from_secs(6));
             }
+            let pp_id = pp.actor_id().ok_or("missing pp actor_id")?;
+            admin_restore_mp(&mut pp, pp_id, timeout)?;
             select_target(&mut pp, tgt_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
             for sid in [1040, 1068, 1086, 1085] {
+                let seq_pp = pp.next_seq();
                 let seq_mb0 = tgt.next_seq();
                 pp.skill_use(sid, false, false)?;
+                let _ = pp.wait_packet(seq_pp, Duration::from_secs(8), |p| p.opcode == Some(0x76));
                 wait_for_effect(&mut tgt, seq_mb0, sid, Duration::from_secs(6))
                     .map_err(|e| format!("mass_bane_rebuff_{sid}_failed: {e}"))?;
             }

@@ -5404,14 +5404,26 @@ fn check_new_2_10_pet_exp_3d_radius(
         let (mut pw1, pw1_ui) = login_or_create_char(game_port, "headless_pw1", "HeadlessPw1", 0, timeout)?;
         let (mut pw2, pw2_ui) = login_or_create_char(game_port, "headless_pw2", "HeadlessPw2", 0, timeout)
             .inspect_err(|_| pw1.close_now())?;
+        // Outside-party Lv24 Knight tank holding zero-damage Aggression (28) so the Lv15 Wolf survives Stone Giant (378).
+        let (mut pw_tank, _) = login_or_create_char(game_port, "headless_pw_t", "HeadlessPwT", 0, timeout)
+            .inspect_err(|_| {
+                pw2.close_now();
+                pw1.close_now();
+            })?;
         let pw1_id = pw1_ui.actor_id;
         let pw2_id = pw2_ui.actor_id;
         let inner = (|| -> Result<String, String> {
             admin_set_level(&mut pw1, 15, timeout)?;
             admin_set_level(&mut pw2, 15, timeout)?;
+            admin_set_level(&mut pw_tank, 20, timeout)?;
+            admin_change_class(&mut pw_tank, KNIGHT_CLASS_ID, timeout)?;
+            admin_set_level(&mut pw_tank, 24, timeout)?;
+            // Intentionally unbuffed so admin_full_buff's Song of Vengeance (305, reflectDam=20) cannot
+            // deal unlogged reflected damage or steal the Stone Giant (378) kill from the party.
             admin_give_adena(&mut pw1, "HeadlessPw1", 500_000, timeout)?;
-            admin_teleport_and_appear(&mut pw1, STONE_GIANT_SPOT.0, STONE_GIANT_SPOT.1, STONE_GIANT_SPOT.2, timeout)?;
-            admin_teleport_and_appear(&mut pw2, STONE_GIANT_SPOT.0 + 40, STONE_GIANT_SPOT.1, STONE_GIANT_SPOT.2, timeout)?;
+            // Use mob-free OPEN_FIELD_PET_WAR_SPOT so hostile Silent Horror (404) at STONE_GIANT_SPOT cannot kill pw1.
+            admin_teleport_and_appear(&mut pw1, OPEN_FIELD_PET_WAR_SPOT.0, OPEN_FIELD_PET_WAR_SPOT.1, OPEN_FIELD_PET_WAR_SPOT.2, timeout)?;
+            admin_teleport_and_appear(&mut pw2, OPEN_FIELD_PET_WAR_SPOT.0 + 40, OPEN_FIELD_PET_WAR_SPOT.1, OPEN_FIELD_PET_WAR_SPOT.2, timeout)?;
             form_party(&mut pw1, &mut pw2, "HeadlessPw2", 0, timeout)?;
             let inv = admin_shop_buy(&mut pw1, "pet-summons", WOLF_COLLAR_ID, 1, timeout)?;
             let wolf_collar_oid = inv
@@ -5419,11 +5431,27 @@ fn check_new_2_10_pet_exp_3d_radius(
                 .find(|i| i.item_id == WOLF_COLLAR_ID)
                 .map(|i| i.object_id)
                 .ok_or_else(|| "wolf collar 2375 missing".to_string())?;
-            let empty = HashSet::new();
-            let mob = wait_for_mob(&mut pw1, STONE_GIANT_ID, false, &empty, 3000.0, timeout)
-                .map_err(|e| format!("wait Stone Giant (378) for Wolf damage-share: {e}"))?;
+            let mob = admin_spawn_npc(
+                &mut pw1,
+                STONE_GIANT_ID,
+                OPEN_FIELD_PET_WAR_SPOT.0 + 60,
+                OPEN_FIELD_PET_WAR_SPOT.1,
+                OPEN_FIELD_PET_WAR_SPOT.2,
+                timeout,
+            )
+            .map_err(|e| format!("spawn Stone Giant (378) at open field for Wolf damage-share: {e}"))?;
             admin_teleport_and_appear(&mut pw1, mob.x + 25, mob.y, mob.z, timeout)?;
             admin_teleport_and_appear(&mut pw2, mob.x - 25, mob.y, mob.z, timeout)?;
+            admin_teleport_and_appear(&mut pw_tank, mob.x - 45, mob.y, mob.z, timeout)?;
+            select_target(&mut pw_tank, mob.object_id, mob.x, mob.y, mob.z, timeout)?;
+            let seq_agg0 = pw_tank.next_seq();
+            pw_tank.skill_use(SKILL_AGGRESSION, false, false)?;
+            let _ = pw_tank.wait_packet(seq_agg0, timeout, |p| {
+                p.opcode == Some(0x48)
+                    && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == SKILL_AGGRESSION)
+            });
+            pw_tank.pump(Duration::from_millis(350));
+            let mut last_tank_agg = Instant::now();
             let seq_w = pw1.next_seq();
             pw1.use_item(wolf_collar_oid)?;
             let w_pkt = pw1
@@ -5454,8 +5482,13 @@ fn check_new_2_10_pet_exp_3d_radius(
             let mut killed = false;
             let deadline = Instant::now() + Duration::from_secs(45);
             while Instant::now() < deadline {
+                if last_tank_agg.elapsed() >= Duration::from_millis(3_500) {
+                    let _ = pw_tank.skill_use(SKILL_AGGRESSION, false, false);
+                    last_tank_agg = Instant::now();
+                }
                 let _ = pw1.poll_packet(Duration::from_millis(120));
                 let _ = pw2.poll_packet(Duration::from_millis(60));
+                let _ = pw_tank.poll_packet(Duration::from_millis(20));
                 let mut next_cursor = counted_through;
                 for p in pw1.packets_from(counted_through) {
                     next_cursor = next_cursor.max(p.seq.saturating_add(1));
@@ -5561,6 +5594,7 @@ fn check_new_2_10_pet_exp_3d_radius(
                 "wolf_ActionUse16(hits={wolf_hits}, dmg={wolf_dmg_raw}/{total_party_dmg:.0}, share={observed_ratio:.3}~={expected_pet_share:.3}, p1=+{p1_gain}, p2=+{p2_gain}, wolf=+{wolf_gain})"
             ))
         })();
+        pw_tank.logout_graceful(Duration::from_secs(2));
         pw2.logout_graceful(Duration::from_secs(2));
         pw1.logout_graceful(Duration::from_secs(2));
         inner
@@ -6844,6 +6878,14 @@ fn check_new_4_1_mob_aggro_scaling(
             }
         }
 
+        // Park ek2 and helper in mob-free PARTY_SPOT after Scenario C so mob_c cannot kill them during Scenario D retries.
+        let _ = ek2.restart_point(0);
+        ek2.pump(Duration::from_millis(120));
+        admin_teleport_and_appear(&mut ek2, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2, timeout).map_err(fail_msg)?;
+        let _ = helper.restart_point(0);
+        helper.pump(Duration::from_millis(120));
+        admin_teleport_and_appear(&mut helper, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2, timeout).map_err(fail_msg)?;
+
         // Scenario D (positive control): Serenade of Eva (1273, aura 200u, aggroRemove)
         // clears full hate table and emits AutoAttackStop (0x2c) with no re-aggro.
         // Land chance is clamped to [0, 95%] and cast break has a 5% floor per hit, so
@@ -7027,6 +7069,9 @@ fn check_new_4_1_mob_aggro_scaling(
 
         // Scenario E (positive control): Trick (11, aggroReduceChar) removes ONLY caster's hate,
         // preserving helper's hate so the mob switches back to helper. Retry boundedly on resist (139).
+        let _ = helper.restart_point(0);
+        helper.pump(Duration::from_millis(120));
+        admin_set_level(&mut helper, 15, timeout).map_err(fail_msg)?;
         admin_teleport_and_appear(&mut th, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
         let mob_e = wait_for_mob(&mut th, FELIM_SCOUT_ID, false, &used_mobs, 3500.0, timeout)
             .map_err(|e| fail_ev("wait mob_e failed", e))?;
@@ -9176,48 +9221,122 @@ fn check_new_4_5_aggro_delay_and_chase(
         c_test.use_item(wpn_oid).map_err(fail_msg)?;
         let _ = c_test.wait_packet(seq_uneq, timeout, |p| p.opcode == Some(0x1b));
 
-        // Stage 3: Live 3D chase range (4000) & |dZ| <= 500 gate with watcher parked near mob.
-        // Run instant-drop probes first on stationary mob1 (3D-diag-drop, |dZ|=650, 4150 horizontal),
-        // then keep-chasing probes (1800 horizontal on mob1, 3D-diag-keep on fresh stationary mob2).
-        admin_teleport_and_appear(&mut c_test, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
-        admin_teleport_and_appear(&mut c_watch, FELIM_SCOUT_SPOT.0 + 60, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
-        let mob1 = wait_for_mob(&mut c_test, FELIM_SCOUT_ID, false, &empty, 2500.0, timeout)
-            .map_err(|e| fail_ev("wait mob1 for chase probe failed", e))?;
-        admin_teleport_and_appear(&mut c_test, mob1.x + 30, mob1.y, mob1.z, timeout).map_err(fail_msg)?;
-        admin_teleport_and_appear(&mut c_watch, mob1.x + 60, mob1.y, mob1.z, timeout).map_err(fail_msg)?;
+        // Stage 3: Live 3D chase range (4000) & |dZ| <= 500 gate with watcher parked near each fresh mob.
+        // Use a fresh non-drifted FELIM_SCOUT_ID for the tight 3D-drop boundary (20u 2D / 5.36u 3D margin),
+        // track live MoveToLocation (0x01) coordinates, and avoid stop_auto_attack's -60u West walk so
+        // 3D-drop cannot degenerate into a 2D >= 4000 check. Non-boundary stages use natural spawns first.
+        let engage_wait = timeout.max(Duration::from_secs(14));
+        let drop_wait = Duration::from_millis(4_500);
+        let mut excl_chase: HashSet<i32> = HashSet::new();
+        let mut picked_natural = false;
+        let mut pick_chase_mob = |stage: &str, c_t: &mut C4WireClient, c_w: &mut C4WireClient, excl: &mut HashSet<i32>, stand_dx: i32| -> Result<crate::wire_client::NpcInfoHeader, (String, Option<String>)> {
+            admin_teleport_and_appear(c_t, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
+            admin_teleport_and_appear(c_w, FELIM_SCOUT_SPOT.0 + 60, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
+            let m = match wait_for_mob(c_w, FELIM_SCOUT_ID, false, excl, 3500.0, timeout) {
+                Ok(found) => {
+                    picked_natural = true;
+                    found
+                }
+                Err(e) if !picked_natural => {
+                    return Err(fail_ev(&format!("wait natural mob for {stage} chase probe failed"), e));
+                }
+                Err(_) => admin_spawn_npc(
+                    c_w,
+                    FELIM_SCOUT_ID,
+                    FELIM_SCOUT_SPOT.0,
+                    FELIM_SCOUT_SPOT.1,
+                    FELIM_SCOUT_SPOT.2,
+                    timeout,
+                )
+                .map_err(|e| fail_ev(&format!("spawn fallback mob for {stage} chase probe failed"), e))?,
+            };
+            excl.insert(m.object_id);
+            admin_teleport_and_appear(c_t, m.x + stand_dx, m.y, m.z, timeout).map_err(fail_msg)?;
+            admin_teleport_and_appear(c_w, m.x + 60, m.y, m.z, timeout).map_err(fail_msg)?;
+            Ok(m)
+        };
 
-        // Stage 3D-drop (diagonal positive control): 2D=3980 < 4000, |dZ|=450 <= 500, 3D=4005.36 >= 4000 -> MUST drop!
-        if !engage_mob_until_attacked(&mut c_test, test_id, mob1.object_id, mob1.x, mob1.y, mob1.z, timeout, Duration::from_secs(7)) {
-            gaps.push("chase_setup_mob1_diag_drop_did_not_attack_c_test".to_string());
+        // Stage 3D-drop (diagonal positive control): fresh stationary mob at FELIM_SCOUT_SPOT, 0u stand offset,
+        // live 0x01 coordinate tracking, target_cancel() only (no walk -60).
+        // 2D=3980 < 4000, |dZ|=450 <= 500, 3D=4005.36 >= 4000 -> MUST drop!
+        admin_teleport_and_appear(&mut c_watch, FELIM_SCOUT_SPOT.0 + 60, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
+        let mob_dd = admin_spawn_npc(
+            &mut c_watch,
+            FELIM_SCOUT_ID,
+            FELIM_SCOUT_SPOT.0,
+            FELIM_SCOUT_SPOT.1,
+            FELIM_SCOUT_SPOT.2,
+            timeout,
+        )
+        .map_err(|e| fail_ev("spawn fresh mob for 3D-drop chase probe failed", e))?;
+        excl_chase.insert(mob_dd.object_id);
+        admin_teleport_and_appear(&mut c_test, mob_dd.x, mob_dd.y, mob_dd.z, timeout).map_err(fail_msg)?;
+        let _ = select_target(&mut c_test, mob_dd.object_id, mob_dd.x, mob_dd.y, mob_dd.z, timeout);
+        let seq_dd_t = c_test.next_seq();
+        let mut cursor_dd_w = c_watch.next_seq();
+        let mut mob_dd_live = (mob_dd.x, mob_dd.y, mob_dd.z);
+        let deadline_dd_eng = Instant::now() + engage_wait;
+        let mut last_dd_send = Instant::now() - Duration::from_secs(2);
+        let mut dd_attacked = false;
+        while Instant::now() < deadline_dd_eng {
+            if last_dd_send.elapsed() >= Duration::from_millis(1100) {
+                let _ = c_test.attack(mob_dd.object_id, mob_dd_live.0, mob_dd_live.1, mob_dd_live.2, false);
+                last_dd_send = Instant::now();
+            }
+            let _ = c_test.poll_packet(Duration::from_millis(120));
+            let _ = c_watch.poll_packet(Duration::from_millis(40));
+            for p in c_watch.packets_from(cursor_dd_w) {
+                cursor_dd_w = p.seq.saturating_add(1);
+                if p.opcode == Some(0x01)
+                    && let Some((oid, to, _from)) = decode_move_to_location(&p.body)
+                    && oid == mob_dd.object_id
+                {
+                    mob_dd_live = to;
+                }
+            }
+            if c_test
+                .packets_from(seq_dd_t)
+                .any(|p| attack_src_dest(&p.body) == Some((mob_dd.object_id, test_id)))
+            {
+                let _ = c_test.target_cancel();
+                dd_attacked = true;
+                break;
+            }
+        }
+        if !dd_attacked {
+            let _ = c_test.target_cancel();
+            gaps.push("chase_setup_mob_diag_drop_did_not_attack_c_test".to_string());
         } else {
             let sw_dd = c_watch.next_seq();
-            admin_teleport_and_appear(&mut c_test, mob1.x + 3_980, mob1.y, mob1.z + 450, timeout).map_err(fail_msg)?;
-            let d_dd = Instant::now() + Duration::from_millis(3500);
+            admin_teleport_and_appear(&mut c_test, mob_dd_live.0 + 3_980, mob_dd_live.1, mob_dd_live.2 + 450, timeout).map_err(fail_msg)?;
+            let d_dd = Instant::now() + drop_wait;
             let mut dropped_diag = false;
             while Instant::now() < d_dd {
                 let _ = c_watch.poll_packet(Duration::from_millis(120));
-                if c_watch.packets_from(sw_dd).any(|p| decode_auto_attack_stop(&p.body) == Some(mob1.object_id)) {
+                if c_watch.packets_from(sw_dd).any(|p| decode_auto_attack_stop(&p.body) == Some(mob_dd.object_id)) {
                     dropped_diag = true;
                     break;
                 }
             }
             if !dropped_diag {
-                gaps.push("chase_3d_diag_4005_did_not_drop_target".to_string());
+                gaps.push(format!(
+                    "chase_3d_diag_4005_did_not_drop_target(mob_live={mob_dd_live:?})"
+                ));
             }
         }
 
         // Stage 3B (vertical positive control): |dZ| = 650 > 500 with horizontal=40 -> must drop (0x2c).
-        admin_teleport_and_appear(&mut c_test, mob1.x + 30, mob1.y, mob1.z, timeout).map_err(fail_msg)?;
-        if !engage_mob_until_attacked(&mut c_test, test_id, mob1.object_id, mob1.x, mob1.y, mob1.z, timeout, Duration::from_secs(7)) {
-            gaps.push("chase_setup_mob1_dz_did_not_attack_c_test".to_string());
+        let mob_dz = pick_chase_mob("3B-dz", &mut c_test, &mut c_watch, &mut excl_chase, 30)?;
+        if !engage_mob_until_attacked(&mut c_test, test_id, mob_dz.object_id, mob_dz.x, mob_dz.y, mob_dz.z, timeout, engage_wait) {
+            gaps.push("chase_setup_mob_dz_did_not_attack_c_test".to_string());
         } else {
             let sw_b = c_watch.next_seq();
-            admin_teleport_and_appear(&mut c_test, mob1.x + 40, mob1.y, mob1.z + 650, timeout).map_err(fail_msg)?;
-            let d_b = Instant::now() + Duration::from_millis(3500);
+            admin_teleport_and_appear(&mut c_test, mob_dz.x + 40, mob_dz.y, mob_dz.z + 650, timeout).map_err(fail_msg)?;
+            let d_b = Instant::now() + drop_wait;
             let mut dropped_dz = false;
             while Instant::now() < d_b {
                 let _ = c_watch.poll_packet(Duration::from_millis(120));
-                if c_watch.packets_from(sw_b).any(|p| decode_auto_attack_stop(&p.body) == Some(mob1.object_id)) {
+                if c_watch.packets_from(sw_b).any(|p| decode_auto_attack_stop(&p.body) == Some(mob_dz.object_id)) {
                     dropped_dz = true;
                     break;
                 }
@@ -9228,17 +9347,17 @@ fn check_new_4_5_aggro_delay_and_chase(
         }
 
         // Stage 3C (horizontal positive control): 2D=4150 >= 4000, dZ=0 -> must drop (0x2c).
-        admin_teleport_and_appear(&mut c_test, mob1.x + 30, mob1.y, mob1.z, timeout).map_err(fail_msg)?;
-        if !engage_mob_until_attacked(&mut c_test, test_id, mob1.object_id, mob1.x, mob1.y, mob1.z, timeout, Duration::from_secs(7)) {
-            gaps.push("chase_setup_mob1_4150_did_not_attack_c_test".to_string());
+        let mob_4150 = pick_chase_mob("3C-4150", &mut c_test, &mut c_watch, &mut excl_chase, -30)?;
+        if !engage_mob_until_attacked(&mut c_test, test_id, mob_4150.object_id, mob_4150.x, mob_4150.y, mob_4150.z, timeout, engage_wait) {
+            gaps.push("chase_setup_mob_4150_did_not_attack_c_test".to_string());
         } else {
             let sw_c = c_watch.next_seq();
-            admin_teleport_and_appear(&mut c_test, mob1.x + 4_150, mob1.y, mob1.z, timeout).map_err(fail_msg)?;
-            let d_c = Instant::now() + Duration::from_millis(3500);
+            admin_teleport_and_appear(&mut c_test, mob_4150.x + 4_150, mob_4150.y, mob_4150.z, timeout).map_err(fail_msg)?;
+            let d_c = Instant::now() + drop_wait;
             let mut dropped_4150 = false;
             while Instant::now() < d_c {
                 let _ = c_watch.poll_packet(Duration::from_millis(120));
-                if c_watch.packets_from(sw_c).any(|p| decode_auto_attack_stop(&p.body) == Some(mob1.object_id)) {
+                if c_watch.packets_from(sw_c).any(|p| decode_auto_attack_stop(&p.body) == Some(mob_4150.object_id)) {
                     dropped_4150 = true;
                     break;
                 }
@@ -9249,61 +9368,67 @@ fn check_new_4_5_aggro_delay_and_chase(
         }
 
         // Stage 3A (negative control): 1800u horizontal (dZ=0) — must keep chasing (NOT drop at old 1500u!).
-        admin_teleport_and_appear(&mut c_test, mob1.x + 30, mob1.y, mob1.z, timeout).map_err(fail_msg)?;
-        if !engage_mob_until_attacked(&mut c_test, test_id, mob1.object_id, mob1.x, mob1.y, mob1.z, timeout, Duration::from_secs(7)) {
-            gaps.push("chase_setup_mob1_1800_did_not_attack_c_test".to_string());
+        let mob_1800 = pick_chase_mob("3A-1800", &mut c_test, &mut c_watch, &mut excl_chase, 30)?;
+        if !engage_mob_until_attacked(&mut c_test, test_id, mob_1800.object_id, mob_1800.x, mob_1800.y, mob_1800.z, timeout, engage_wait) {
+            gaps.push("chase_setup_mob_1800_did_not_attack_c_test".to_string());
         } else {
             let sw_a = c_watch.next_seq();
-            admin_teleport_and_appear(&mut c_test, mob1.x + 1_800, mob1.y, mob1.z, timeout).map_err(fail_msg)?;
+            let t_a = Instant::now();
+            admin_teleport_and_appear(&mut c_test, mob_1800.x + 1_800, mob_1800.y, mob_1800.z, timeout).map_err(fail_msg)?;
             let d_a = Instant::now() + Duration::from_millis(2600);
             let mut saw_chase = false;
-            let mut stopped_1800 = false;
+            let mut stopped_1800_ms: Option<u128> = None;
             while Instant::now() < d_a {
                 let _ = c_watch.poll_packet(Duration::from_millis(120));
                 let _ = c_test.poll_packet(Duration::from_millis(40));
                 for p in c_watch.packets_from(sw_a) {
-                    if decode_auto_attack_stop(&p.body) == Some(mob1.object_id) {
-                        stopped_1800 = true;
+                    if stopped_1800_ms.is_none() && decode_auto_attack_stop(&p.body) == Some(mob_1800.object_id) {
+                        stopped_1800_ms = Some(t_a.elapsed().as_millis());
                     }
                     if p.opcode == Some(0x60)
                         && p.body.len() >= 9
-                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mob1.object_id
+                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mob_1800.object_id
                     {
                         saw_chase = true;
                     }
                     if p.opcode == Some(0x01)
-                        && decode_move_to_location(&p.body).is_some_and(|(oid, _, _)| oid == mob1.object_id)
+                        && decode_move_to_location(&p.body).is_some_and(|(oid, _, _)| oid == mob_1800.object_id)
                     {
                         saw_chase = true;
                     }
                 }
             }
-            if stopped_1800 || !saw_chase {
-                gaps.push(format!("chase_1800_failed(stopped={stopped_1800},chased={saw_chase})"));
+            if stopped_1800_ms.is_some() || !saw_chase {
+                gaps.push(format!("chase_1800_failed(stopped_ms={stopped_1800_ms:?},chased={saw_chase})"));
             }
         }
 
-        // Stage 3D-keep (diagonal negative control): fresh mob2, 2D=3850 < 4000, |dZ|=400 <= 500, 3D=3870.7 < 4000 -> MUST keep chasing!
-        let mut excl_dk = HashSet::new();
-        excl_dk.insert(mob1.object_id);
-        let mob2 = wait_for_mob(&mut c_watch, FELIM_SCOUT_ID, false, &excl_dk, 3500.0, timeout)
-            .map_err(|e| fail_ev("wait mob2 for diagonal keep chase probe failed", e))?;
-        admin_teleport_and_appear(&mut c_test, mob2.x + 30, mob2.y, mob2.z, timeout).map_err(fail_msg)?;
-        admin_teleport_and_appear(&mut c_watch, mob2.x + 60, mob2.y, mob2.z, timeout).map_err(fail_msg)?;
-        if !engage_mob_until_attacked(&mut c_test, test_id, mob2.object_id, mob2.x, mob2.y, mob2.z, timeout, Duration::from_secs(7)) {
+        // Stage 3D-keep (diagonal negative control): fresh mob, 2D=3850 < 4000, |dZ|=400 <= 500, 3D=3870.7 < 4000 -> MUST keep chasing!
+        let mob2 = pick_chase_mob("3D-keep", &mut c_test, &mut c_watch, &mut excl_chase, 30)?;
+        if !engage_mob_until_attacked(&mut c_test, test_id, mob2.object_id, mob2.x, mob2.y, mob2.z, timeout, engage_wait) {
             gaps.push("chase_setup_mob2_diag_keep_did_not_attack_c_test".to_string());
         } else {
             let sw_dk = c_watch.next_seq();
+            let t_dk = Instant::now();
             admin_teleport_and_appear(&mut c_test, mob2.x + 3_850, mob2.y, mob2.z + 400, timeout).map_err(fail_msg)?;
             let d_dk = Instant::now() + Duration::from_millis(2600);
             let mut saw_chase_dk = false;
-            let mut stopped_dk = false;
+            let mut stopped_dk_ms: Option<u128> = None;
+            let mut mob2_last = (mob2.x, mob2.y, mob2.z);
             while Instant::now() < d_dk {
                 let _ = c_watch.poll_packet(Duration::from_millis(120));
                 let _ = c_test.poll_packet(Duration::from_millis(40));
                 for p in c_watch.packets_from(sw_dk) {
-                    if decode_auto_attack_stop(&p.body) == Some(mob2.object_id) {
-                        stopped_dk = true;
+                    if p.opcode == Some(0x01)
+                        && let Some((oid, dst, cur)) = decode_move_to_location(&p.body)
+                        && oid == mob2.object_id
+                    {
+                        mob2_last = cur;
+                        let _ = dst;
+                        saw_chase_dk = true;
+                    }
+                    if stopped_dk_ms.is_none() && decode_auto_attack_stop(&p.body) == Some(mob2.object_id) {
+                        stopped_dk_ms = Some(t_dk.elapsed().as_millis());
                     }
                     if p.opcode == Some(0x60)
                         && p.body.len() >= 9
@@ -9311,15 +9436,13 @@ fn check_new_4_5_aggro_delay_and_chase(
                     {
                         saw_chase_dk = true;
                     }
-                    if p.opcode == Some(0x01)
-                        && decode_move_to_location(&p.body).is_some_and(|(oid, _, _)| oid == mob2.object_id)
-                    {
-                        saw_chase_dk = true;
-                    }
                 }
             }
-            if stopped_dk || !saw_chase_dk {
-                gaps.push(format!("chase_3d_diag_3871_failed(stopped={stopped_dk},chased={saw_chase_dk})"));
+            if stopped_dk_ms.is_some() || !saw_chase_dk {
+                gaps.push(format!(
+                    "chase_3d_diag_3871_failed(stopped_ms={stopped_dk_ms:?},chased={saw_chase_dk},mob_start=({},{},{}),mob_last={mob2_last:?})",
+                    mob2.x, mob2.y, mob2.z
+                ));
             }
         }
 
