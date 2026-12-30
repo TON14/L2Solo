@@ -2970,9 +2970,11 @@ fn live_trade_request_escrow_settlement_and_cancel_over_tcp() {
     let confirm_msg = b.recv_until_opcode(0x64);
     let mut cr = PacketReader::new(&confirm_msg);
     assert_eq!(cr.read_d().unwrap(), 614);
-    assert_eq!(cr.read_d().unwrap(), 1);
+    assert_eq!(cr.read_d().unwrap(), 2);
     assert_eq!(cr.read_d().unwrap(), 0);
     assert!(cr.read_s().unwrap().contains("confirmed the trade"));
+    assert_eq!(cr.read_d().unwrap(), 0);
+    assert_eq!(cr.read_s().unwrap(), "");
     b.send_packet(add_trade_item_packet(b_potion, 1));
     assert_eq!(b.recv_until_opcode(0x25)[0], 0x25, "offers lock after either side confirms");
 

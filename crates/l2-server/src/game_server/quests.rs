@@ -314,6 +314,14 @@ impl QuestHandler for DeclarativeQuestHandler {
         &self.meta.kill_npcs
     }
 
+    fn client_condition_override(
+        &self,
+        _ctx: &ActorContext,
+        _row: &CharacterQuestRecord,
+    ) -> Option<i32> {
+        (self.id() == 325).then_some(1)
+    }
+
     fn can_talk(&self, ctx: &ActorContext, npc_id: i32) -> bool {
         declarative::can_talk_at(self.def, ctx, npc_id)
     }
@@ -439,6 +447,10 @@ impl QuestHandler for ForestWatchHandler {
 
     fn kill_npcs(&self) -> &[i32] {
         &self.meta.kill_npcs
+    }
+
+    fn client_journal(&self) -> bool {
+        false
     }
 
     fn can_talk(&self, ctx: &ActorContext, npc_id: i32) -> bool {
@@ -5888,7 +5900,20 @@ mod tests {
         };
         assert_eq!(active_quest_entries_with_items(&[row228.clone()], &HashMap::new()), vec![228, 3]);
         let q228_items: HashMap<i32, i64> = [(2844, 1), (2845, 1), (2846, 1)].into_iter().collect();
-        assert_eq!(active_quest_entries_with_items(&[row228], &q228_items), vec![228, 5]);
+        assert_eq!(active_quest_entries_with_items(&[row228], &q228_items), vec![228, 4]);
+        let row228_c4 = CharacterQuestRecord {
+            quest_id: 228,
+            state: "started".to_string(),
+            variables: [
+                ("cond".to_string(), "4".to_string()),
+                ("elements".to_string(), "1".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        assert_eq!(active_quest_entries_with_items(&[row228_c4.clone()], &HashMap::new()), vec![228, 5]);
+        let q228_tones: HashMap<i32, i64> = [(2856, 1), (2857, 1), (2858, 1), (2859, 1)].into_iter().collect();
+        assert_eq!(active_quest_entries_with_items(&[row228_c4], &q228_tones), vec![228, 6]);
 
         // 3. SecondProf Q216 on_skill_see grants Spoil beads once per mob instance.
         let (_ds, rts, conns, chars, _objs) = setup_quest_runtime(40);
@@ -9032,5 +9057,183 @@ mod tests {
             "Q605 tier-1 betrayal must reset to Created: {:?}",
             down1.actions
         );
+    }
+
+    #[test]
+    fn quest_list_0x80_omits_non_na_quests_and_maps_valid_conditions() {
+        use l2_c4_protocol::wire::PacketReader;
+
+        let mut rows: Vec<CharacterQuestRecord> = Vec::new();
+        // Custom/internal quests that must never appear in NA C4 656 QuestList (0x80).
+        for qid in (1001..=1013).chain(201..=208).chain([255, 507]) {
+            rows.push(CharacterQuestRecord {
+                quest_id: qid,
+                state: "started".to_string(),
+                variables: [("cond".to_string(), "1".to_string())].into_iter().collect(),
+            });
+        }
+        // Valid NA quests that must appear.
+        rows.push(CharacterQuestRecord {
+            quest_id: 258,
+            state: "started".to_string(),
+            variables: [("cond".to_string(), "1".to_string())].into_iter().collect(),
+        });
+        rows.push(CharacterQuestRecord {
+            quest_id: 231,
+            state: "started".to_string(),
+            variables: [("cond".to_string(), "3".to_string())].into_iter().collect(),
+        });
+        rows.push(CharacterQuestRecord {
+            quest_id: 231,
+            state: "started".to_string(),
+            variables: [("cond".to_string(), "17".to_string())].into_iter().collect(),
+        });
+
+        let entries = active_quest_entries(&rows);
+        assert_eq!(entries, vec![258, 1, 231, 1, 231, 2]);
+
+        let pkt = encode_quest_list(&entries);
+        let mut r = PacketReader::new(&pkt);
+        assert_eq!(pkt[0], 0x80);
+        let count = r.read_h().unwrap();
+        assert_eq!(count, 3);
+        let mut decoded = Vec::new();
+        for _ in 0..count {
+            decoded.push((r.read_d().unwrap(), r.read_d().unwrap()));
+        }
+        assert_eq!(decoded, vec![(258, 1), (231, 1), (231, 2)]);
+        // Trailing quest-item count (chbhb layout) must be present and zero.
+        assert_eq!(r.read_h().unwrap(), 0);
+        for hidden in (1001..=1013).chain(201..=208).chain([255, 507]) {
+            assert!(
+                !decoded.iter().any(|(id, _)| *id == hidden),
+                "Q{hidden} must be omitted from QuestList (0x80)"
+            );
+        }
+
+        // Verify MidQuest & Scripted client_condition overrides emit only NA C4 656 progress IDs.
+        let allowed_q171 = 1..=11;
+        for cond in 1..=13 {
+            let row = CharacterQuestRecord {
+                quest_id: 171,
+                state: "started".to_string(),
+                variables: [("cond".to_string(), cond.to_string())].into_iter().collect(),
+            };
+            let out = active_quest_entries(&[row]);
+            assert_eq!(out.len(), 2);
+            assert!(allowed_q171.contains(&out[1]), "Q171 cond {cond} -> {}", out[1]);
+        }
+        assert_eq!(
+            active_quest_entries(&[CharacterQuestRecord {
+                quest_id: 171,
+                state: "started".to_string(),
+                variables: [("cond".to_string(), "12".to_string())].into_iter().collect(),
+            }]),
+            vec![171, 10]
+        );
+        assert_eq!(
+            active_quest_entries(&[CharacterQuestRecord {
+                quest_id: 171,
+                state: "started".to_string(),
+                variables: [("cond".to_string(), "13".to_string())].into_iter().collect(),
+            }]),
+            vec![171, 11]
+        );
+
+        for cond in 1..=8 {
+            let row = CharacterQuestRecord {
+                quest_id: 344,
+                state: "started".to_string(),
+                variables: [("cond".to_string(), cond.to_string())].into_iter().collect(),
+            };
+            let out = active_quest_entries(&[row]);
+            assert!(matches!(out[1], 1 | 2), "Q344 cond {cond} -> {}", out[1]);
+        }
+        assert_eq!(
+            active_quest_entries(&[CharacterQuestRecord {
+                quest_id: 344,
+                state: "started".to_string(),
+                variables: [("cond".to_string(), "4".to_string())].into_iter().collect(),
+            }]),
+            vec![344, 2]
+        );
+
+        let allowed_q345 = [1, 2, 3, 6, 7];
+        for (cond, spirit) in [(1, 0), (2, 0), (3, 0), (6, 0), (7, 0), (8, 1), (8, 3)] {
+            let row = CharacterQuestRecord {
+                quest_id: 345,
+                state: "started".to_string(),
+                variables: [
+                    ("cond".to_string(), cond.to_string()),
+                    ("spirit".to_string(), spirit.to_string()),
+                ]
+                .into_iter()
+                .collect(),
+            };
+            let out = active_quest_entries(&[row]);
+            assert!(
+                allowed_q345.contains(&out[1]),
+                "Q345 cond {cond} spirit {spirit} -> {}",
+                out[1]
+            );
+        }
+
+        for cond in 1..=2 {
+            let row = CharacterQuestRecord {
+                quest_id: 325,
+                state: "started".to_string(),
+                variables: [("cond".to_string(), cond.to_string())].into_iter().collect(),
+            };
+            assert_eq!(active_quest_entries(&[row]), vec![325, 1]);
+        }
+        for cond in 1..=2 {
+            let row = CharacterQuestRecord {
+                quest_id: 408,
+                state: "started".to_string(),
+                variables: [("cond".to_string(), cond.to_string())].into_iter().collect(),
+            };
+            assert_eq!(active_quest_entries(&[row]), vec![408, 1]);
+        }
+        for cond in 1..=2 {
+            let row = CharacterQuestRecord {
+                quest_id: 504,
+                state: "started".to_string(),
+                variables: [("cond".to_string(), cond.to_string())].into_iter().collect(),
+            };
+            assert_eq!(active_quest_entries(&[row]), vec![504, 1]);
+        }
+
+        // Verify SecondProf multi-step progress maps produce distinct valid NA C4 656 steps.
+        let q218_out: Vec<i32> = (1..=18)
+            .map(|c| {
+                active_quest_entries_with_items(
+                    &[CharacterQuestRecord {
+                        quest_id: 218,
+                        state: "started".to_string(),
+                        variables: [("cond".to_string(), c.to_string())].into_iter().collect(),
+                    }],
+                    &HashMap::new(),
+                )[1]
+            })
+            .collect();
+        assert!(q218_out.iter().all(|v| (1..=21).contains(v)));
+        assert_eq!(q218_out.first().copied(), Some(1));
+        assert_eq!(q218_out.last().copied(), Some(21));
+
+        let q225_out: Vec<i32> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 20, 21, 22]
+            .into_iter()
+            .map(|c| {
+                active_quest_entries_with_items(
+                    &[CharacterQuestRecord {
+                        quest_id: 225,
+                        state: "started".to_string(),
+                        variables: [("cond".to_string(), c.to_string())].into_iter().collect(),
+                    }],
+                    &HashMap::new(),
+                )[1]
+            })
+            .collect();
+        assert!(q225_out.iter().all(|v| (1..=19).contains(v)));
+        assert_eq!(&q225_out[14..], &[16, 17, 18, 19]);
     }
 }
