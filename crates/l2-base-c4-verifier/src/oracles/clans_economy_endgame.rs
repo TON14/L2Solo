@@ -10484,7 +10484,9 @@ fn run_isolated_clan_war_lifecycle_e2e(
     config: &OracleConfig,
     timeout: Duration,
 ) -> Result<String, String> {
-    let arena_spot = (-28_664, 109_960, -3_696);
+    // Verified non-peace open field with 0 NPC spawns within 3500u (avoids monster 923
+    // 282u from -28_664, 109_960 setting FLAG_COMBAT during the 24h expiry wait).
+    let arena_spot = (80_000, 140_000, -3_500);
     let opts = HarnessOptions {
         data_dir: Some(config.data_dir.clone()),
         ini_content: Some(make_war_ini(0)),
@@ -10652,16 +10654,23 @@ fn run_clan_war_full_lifecycle_e2e(
         admin_give_item_local(&mut wl1, WL1_CHAR, 123, 1, timeout)?;
         let saber_obj_id = wl1
             .packets_from(seq_saber)
-            .find(|p| p.opcode == Some(0x1b))
-            .filter(|p| p.body.len() >= 11)
-            .map(|p| i32::from_le_bytes([p.body[7], p.body[8], p.body[9], p.body[10]]));
-        if let Some(obj_id) = saber_obj_id.filter(|&id| id > 0) {
-            let _ = wl1.use_item(obj_id);
-            wl1.pump(Duration::from_millis(120));
-        }
+            .filter(|p| p.opcode == Some(0x1b))
+            .filter_map(|p| decode_items_list(&p.body).ok())
+            .last()
+            .and_then(|il| il.items.iter().find(|i| i.item_id == 123).map(|i| i.object_id))
+            .ok_or_else(|| "Saber (123) missing from WarLead1 inventory 0x1b".to_string())?;
+        let seq_eq = wl1.next_seq();
+        wl1.use_item(saber_obj_id)?;
+        wl1.wait_packet(seq_eq, timeout, |p| {
+            p.opcode == Some(0x1b)
+                && decode_items_list(&p.body)
+                    .is_ok_and(|il| il.items.iter().any(|x| x.object_id == saber_obj_id && x.equipped))
+        })
+        .map_err(|e| format!("Saber (123) did not report equipped=true in 0x1b: {e}"))?;
         let seq_kill = wl2.next_seq();
         let seq_kill_atk = wl1.next_seq();
-        let kill_deadline = Instant::now() + Duration::from_secs(35);
+        let kill_budget = timeout.max(Duration::from_secs(45));
+        let kill_deadline = Instant::now() + kill_budget;
         let mut last_atk = Instant::now() - Duration::from_secs(10);
         loop {
             if last_atk.elapsed() >= Duration::from_secs(3) {
@@ -10683,7 +10692,7 @@ fn run_clan_war_full_lifecycle_e2e(
                 let wl2_su: Vec<_> = wl2.packets_from(seq_kill).filter(|p| p.opcode == Some(0x0e)).filter_map(|p| decode_status_update(&p.body).ok()).filter(|su| su.object_id == wl2_ui.actor_id).map(|su| su.attrs).collect();
                 let wl2_ops: Vec<_> = wl2.packets_from(seq_kill).map(|p| p.opcode).collect();
                 let wl1_ops: Vec<_> = wl1.packets_from(seq_kill_atk).map(|p| p.opcode).collect();
-                return Err(format!("WarLead1 did not kill WarLead2 in mutual clan war within 35s (atk_0x05={dmg_cnt} wl2_su={wl2_su:?} wl1_ops_n={} wl2_ops_n={})", wl1_ops.len(), wl2_ops.len()));
+                return Err(format!("WarLead1 did not kill WarLead2 in mutual clan war within {}s (atk_0x05={dmg_cnt} wl2_su={wl2_su:?} wl1_ops_n={} wl2_ops_n={})", kill_budget.as_secs(), wl1_ops.len(), wl2_ops.len()));
             }
         }
         wl1.pump(Duration::from_millis(200));
@@ -10775,7 +10784,7 @@ fn run_clan_war_full_lifecycle_e2e(
         .saturating_add(war_timeout_i64)
         .saturating_sub(300_000)
         .saturating_sub(now_wall_ms()?);
-    harness.rewrite_ini_and_restart(&make_war_ini(pre_offset_ms), Duration::from_secs(45))?;
+    harness.rewrite_ini_and_restart(&make_war_ini(pre_offset_ms), Duration::from_secs(60))?;
     let port_pre = harness.game_port();
     let (mut pre1, _pre1_ui) = login_or_create_char(port_pre, WL1_ACC, WL1_CHAR, 0, timeout)?;
     let (mut pre2, pre2_ui) = login_or_create_char(port_pre, WL2_ACC, WL2_CHAR, 0, timeout)?;
@@ -10807,16 +10816,16 @@ fn run_clan_war_full_lifecycle_e2e(
     pre2.logout_graceful(Duration::from_secs(2));
     pre_res?;
 
-    // Positive control: restart at exact 24h - 55s after startedAt so the boot tick retains the war
-    // (even if restart approaches its 45s timeout) while both leaders log in and stand face-to-face,
+    // Positive control: restart at exact 24h - 75s after startedAt so the boot tick retains the war
+    // (even if restart approaches its 60s timeout) while both leaders log in and stand face-to-face,
     // then the very next 60s tick_clan_wars fires past 24h and MUST delete both DB rows, clear
     // player_clan_wars, AND push RelationChanged(0xce) clearing 0x18000 / auto_attackable=0 directly
     // to both online clients without any withdraw packet.
     let post_offset_ms = war_started_ms
         .saturating_add(war_timeout_i64)
-        .saturating_sub(55_000)
+        .saturating_sub(75_000)
         .saturating_sub(now_wall_ms()?);
-    harness.rewrite_ini_and_restart(&make_war_ini(post_offset_ms), Duration::from_secs(45))?;
+    harness.rewrite_ini_and_restart(&make_war_ini(post_offset_ms), Duration::from_secs(60))?;
     let port_post = harness.game_port();
     let (mut post1, post1_ui) = login_or_create_char(port_post, WL1_ACC, WL1_CHAR, 0, timeout)?;
     let (mut post2, post2_ui) = login_or_create_char(port_post, WL2_ACC, WL2_CHAR, 0, timeout)?;
@@ -10830,9 +10839,9 @@ fn run_clan_war_full_lifecycle_e2e(
         if count_clan_wars_ro(db_path, clan_a, clan_b)? != 1
             || count_clan_wars_ro(db_path, clan_b, clan_a)? != 1
         {
-            return Err("clan war expired prematurely at 24h - 55s boot tick".to_string());
+            return Err("clan war expired prematurely at 24h - 75s boot tick".to_string());
         }
-        let exp_deadline = Instant::now() + Duration::from_secs(115);
+        let exp_deadline = Instant::now() + Duration::from_secs(140);
         let mut rel1_cleared = false;
         let mut rel2_cleared = false;
         loop {
@@ -14283,7 +14292,9 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                         GROUP_CLAN,
                         Some("TON14/L2Solo#364"),
                         Some("clan_war.period_and_cooldown"),
-                        "Clan war vector audit, live lifecycle, or 24h timeout check failed",
+                        format!(
+                            "Clan war vector audit, live lifecycle, or 24h timeout check failed: base={base:?} iso={iso:?}"
+                        ),
                         Some(format!("base={base:?} iso={iso:?}")),
                     ),
                 }

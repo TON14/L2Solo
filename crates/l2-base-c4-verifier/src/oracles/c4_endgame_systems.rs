@@ -11474,16 +11474,16 @@ fn verify_lv40_prob_failures_live(
 
     // 1. Live Lv40 vs Lv10 harvest failure (harvest_success_chance(40, 10) == 1%).
     let mut harvest_failed = false;
-    let mut tried_mobs = HashSet::new();
+    let mut bad_mobs = HashSet::new();
     let mut diag = Vec::new();
     let mut no_sown_mob_count = 0usize;
     let mut kill_fail_count = 0usize;
     let mut one_pct_hit_count = 0usize;
+    let farm_oid = farm.actor_id();
     for attempt in 0..3 {
         if attempt > 0 {
             admin_set_level(farm, 10, timeout).map_err(fail_msg)?;
             farm.pump(Duration::from_millis(8_200));
-            tried_mobs.clear();
         }
         let seed_stock = read_char_item_qty_ro(db_path, farm_name, SEED_DARK_CODA).map_err(fail_msg)?;
         if seed_stock < 1 {
@@ -11505,17 +11505,27 @@ fn verify_lv40_prob_failures_live(
         let mut sown_mob = None;
         for _pick in 0..4 {
             let (ax, ay, az) = farm.actor_loc();
-            let Some(ni) = farm
+            let dead_mobs: HashSet<i32> = farm
                 .packets_from(seq_tp)
                 .filter_map(|p| {
-                    (p.opcode == Some(0x16))
-                        .then(|| decode_npc_info_header(&p.body).ok())
-                        .flatten()
-                        .filter(|ni| {
-                            (ni.template_id == 386 || ni.template_id == 321)
-                                && !tried_mobs.contains(&ni.object_id)
-                        })
+                    (p.opcode == Some(0x06) && p.body.len() >= 5)
+                        .then(|| i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]))
                 })
+                .collect();
+            let mut latest_mobs: std::collections::HashMap<i32, crate::wire_client::NpcInfoHeader> =
+                std::collections::HashMap::new();
+            for p in farm.packets_from(seq_tp) {
+                if p.opcode == Some(0x16)
+                    && let Ok(ni) = decode_npc_info_header(&p.body)
+                    && (ni.template_id == 386 || ni.template_id == 321)
+                    && !bad_mobs.contains(&ni.object_id)
+                    && !dead_mobs.contains(&ni.object_id)
+                {
+                    latest_mobs.insert(ni.object_id, ni);
+                }
+            }
+            let Some(ni) = latest_mobs
+                .into_values()
                 .min_by(|a, b| {
                     let da = f64::from(a.x - ax).hypot(f64::from(a.y - ay));
                     let db = f64::from(b.x - ax).hypot(f64::from(b.y - ay));
@@ -11525,22 +11535,27 @@ fn verify_lv40_prob_failures_live(
                 farm.pump(Duration::from_millis(400));
                 continue;
             };
-            tried_mobs.insert(ni.object_id);
+            bad_mobs.insert(ni.object_id);
             let dist = f64::from(ni.x - ax).hypot(f64::from(ni.y - ay));
-            if dist > 90.0 {
-                let seq_mv = farm.next_seq();
-                farm.move_to(ni.x, ni.y, LV10_ORC_SPOT.2, ax, ay, az).map_err(fail_msg)?;
-                farm.pump(Duration::from_millis(250));
-                if farm.packets_from(seq_mv).any(|p| p.opcode == Some(0x01)) {
-                    let walk_secs = ((dist - 50.0).max(0.0) / 115.0).clamp(0.3, 10.0);
-                    farm.pump(Duration::from_secs_f64(walk_secs));
-                }
+            if dist > 90.0 || (ni.z - az).abs() > 120 {
+                // Teleport onto the mob's elevation/spot (matching the positive sow probe below);
+                // walking from LV10_ORC_SPOT (z=-3664) toward ridge mobs (z=-3143) gets geodata-blocked.
+                let _ = admin_teleport_and_appear(farm, ni.x, ni.y, ni.z, timeout).map_err(fail_msg)?;
+                farm.pump(Duration::from_millis(300));
             }
-            if select_target(farm, ni.object_id, ni.x, ni.y, ni.z, Duration::from_secs(3)).is_err() {
+            let (lax0, lay0, laz0) = farm.actor_loc();
+            let dist_after = f64::from(ni.x - lax0).hypot(f64::from(ni.y - lay0));
+            let sel_ok = select_target(farm, ni.object_id, ni.x, ni.y, ni.z, Duration::from_secs(3)).is_ok();
+            if !sel_ok {
+                diag.push(format!(
+                    "hv_attempt={attempt}:pick_fail(oid={},ax={lax0},ay={lay0},az={laz0},mob=({},{},{}),dist={dist_after:.1},sel_ok=false,ops=[])",
+                    ni.object_id, ni.x, ni.y, ni.z
+                ));
                 continue;
             }
             let mut sown_ok = false;
             let mut last_sow_msg = String::new();
+            let mut sow_ops = Vec::new();
             let seed_before_sow = read_char_item_qty_ro(db_path, farm_name, SEED_DARK_CODA).unwrap_or(-1);
             for _retry in 0..3 {
                 let seq_sow = farm.next_seq();
@@ -11548,6 +11563,9 @@ fn verify_lv40_prob_failures_live(
                 farm.pump(Duration::from_millis(450));
                 let mut stop = false;
                 for p in farm.packets_from(seq_sow) {
+                    if let Some(op) = p.opcode {
+                        sow_ops.push(format!("0x{op:02x}"));
+                    }
                     if p.opcode == Some(0x4a)
                         && let Ok(s) = decode_speak(&p.body)
                     {
@@ -11563,7 +11581,8 @@ fn verify_lv40_prob_failures_live(
                 if stop {
                     break;
                 }
-                let _ = farm.move_to(ni.x, ni.y, LV10_ORC_SPOT.2, ax, ay, az);
+                let (lax, lay, laz) = farm.actor_loc();
+                let _ = farm.move_to(ni.x, ni.y, ni.z, lax, lay, laz);
                 farm.pump(Duration::from_millis(400));
             }
             if sown_ok {
@@ -11571,9 +11590,10 @@ fn verify_lv40_prob_failures_live(
                 break;
             }
             let seed_after_sow = read_char_item_qty_ro(db_path, farm_name, SEED_DARK_CODA).unwrap_or(-1);
+            let (lax, lay, laz) = farm.actor_loc();
             diag.push(format!(
-                "hv_attempt={attempt}:pick_fail(oid={},seed={}->{},msg={last_sow_msg:?})",
-                ni.object_id, seed_before_sow, seed_after_sow
+                "hv_attempt={attempt}:pick_fail(oid={},ax={lax},ay={lay},az={laz},mob=({},{},{}),dist={dist_after:.1},sel_ok={sel_ok},ops={sow_ops:?},seed={seed_before_sow}->{seed_after_sow},msg={last_sow_msg:?})",
+                ni.object_id, ni.x, ni.y, ni.z
             ));
         }
         let Some(ni) = sown_mob else {
@@ -11583,26 +11603,58 @@ fn verify_lv40_prob_failures_live(
         };
         let seq_kill = farm.next_seq();
         let mut last_atk = Instant::now() - Duration::from_secs(2);
-        let k_deadline = Instant::now() + Duration::from_secs(20);
+        let k_deadline = Instant::now() + timeout.max(Duration::from_secs(20));
         let mut killed = false;
+        let mut actor_dead = false;
+        let mut mob_pos = (ni.x, ni.y, ni.z);
+        let mut mob_hp_updates = 0usize;
+        let mut kill_cursor = seq_kill;
         while Instant::now() < k_deadline {
             if last_atk.elapsed() >= Duration::from_millis(1000) {
-                farm.attack(ni.object_id, ni.x, ni.y, ni.z, false).map_err(fail_msg)?;
+                farm.attack(ni.object_id, mob_pos.0, mob_pos.1, mob_pos.2, false).map_err(fail_msg)?;
                 last_atk = Instant::now();
             }
             let _ = farm.poll_packet(Duration::from_millis(180));
-            if farm.packets_from(seq_kill).any(|p| {
-                p.opcode == Some(0x06)
-                    && p.body.len() >= 5
-                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == ni.object_id
-            }) {
-                killed = true;
+            let next_cursor = farm.next_seq();
+            for p in farm.packets_from(kill_cursor) {
+                match p.opcode {
+                    Some(0x06) if p.body.len() >= 5 => {
+                        let dead_oid = i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]);
+                        if dead_oid == ni.object_id {
+                            killed = true;
+                        } else if farm_oid == Some(dead_oid) {
+                            actor_dead = true;
+                        }
+                    }
+                    Some(0x16) => {
+                        if let Ok(upd) = decode_npc_info_header(&p.body)
+                            && upd.object_id == ni.object_id
+                        {
+                            mob_pos = (upd.x, upd.y, upd.z);
+                        }
+                    }
+                    Some(0x0e) => {
+                        if let Ok(su) = decode_status_update(&p.body)
+                            && su.object_id == ni.object_id
+                            && su.attrs.iter().any(|&(a, _)| a == 9)
+                        {
+                            mob_hp_updates += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            kill_cursor = next_cursor;
+            if killed || actor_dead {
                 break;
             }
         }
         if !killed {
             kill_fail_count += 1;
-            diag.push(format!("hv_attempt={attempt}:kill_fail(oid={})", ni.object_id));
+            diag.push(format!(
+                "hv_attempt={attempt}:kill_fail(oid={},actor_dead={actor_dead},mob_hp_upd={mob_hp_updates},mob_pos={mob_pos:?})",
+                ni.object_id
+            ));
             continue;
         }
         // Raise player to Lv40 immediately before casting Harvester on the Lv10 corpse.
@@ -11719,7 +11771,7 @@ fn verify_lv40_prob_failures_live(
                     .flatten()
                     .filter(|ni| {
                         (ni.template_id == 386 || ni.template_id == 321)
-                            && !tried_mobs.contains(&ni.object_id)
+                            && !bad_mobs.contains(&ni.object_id)
                             && !sow_tried_mobs.contains(&ni.object_id)
                             && !dead_after_tp.contains(&ni.object_id)
                     })
@@ -11732,9 +11784,9 @@ fn verify_lv40_prob_failures_live(
         else {
             no_mob_polls += 1;
             // After waiting past the first poll with no unkilled mob, also allow
-            // respawned mobs whose object_id appeared in step 1's tried_mobs.
+            // respawned mobs whose object_id appeared in step 1's bad_mobs.
             if no_mob_polls == 6 {
-                tried_mobs.clear();
+                bad_mobs.clear();
             }
             farm.pump(Duration::from_millis(800));
             continue;
@@ -12899,7 +12951,7 @@ fn measure_regen_in_hall(
         let mut atk_stopped = false;
         while Instant::now() < hurt_deadline {
             let hp_low = max_hp_seen > 0 && cur_hp_seen > 0 && cur_hp_seen * 2 <= max_hp_seen;
-            let mp_low = max_mp_seen > 0 && cur_mp_seen + 35 <= max_mp_seen;
+            let mp_low = max_mp_seen > 0 && cur_mp_seen + 45 <= max_mp_seen;
             if hp_low && mp_low {
                 break;
             }
@@ -12952,10 +13004,10 @@ fn measure_regen_in_hall(
         attacker.pump(Duration::from_millis(250));
         // Burn extra MP right before entering Moonstone Hall if MP is still close to cap.
         let mut cur_mp_now = cur_mp_seen;
-        for _ in 0..3 {
+        for _ in 0..4 {
             let atk_dead = attacker.packets_from(seq_atk_start).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid))
                 || victim.packets_from(seq_dmg).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid));
-            if atk_dead || (max_mp_seen > 0 && cur_mp_now + 35 <= max_mp_seen) {
+            if atk_dead || (max_mp_seen > 0 && cur_mp_now + 45 <= max_mp_seen) {
                 break;
             }
             let _ = victim.skill_use(1177, true, false);
@@ -12987,7 +13039,9 @@ fn measure_regen_in_hall(
         (max_hp_seen, max_mp_seen)
     };
 
-    // Teleport victim inside Moonstone Hall bounds and measure regen ticks.
+    // Teleport victim inside Moonstone Hall bounds and align regen measurement to complete
+    // discrete 0x0e 3s ticks (first uncapped tick anchors the window, discarding partial tick;
+    // 6 complete intervals = 7 ticks so 1.3x MP regen clears integer rounding reliably).
     admin_teleport_and_appear(
         victim,
         MOONSTONE_HALL_SPAWN.0,
@@ -12997,16 +13051,18 @@ fn measure_regen_in_hall(
     )
     .map_err(fail_msg)?;
     victim.pump(Duration::from_millis(600));
+    const TARGET_SAMPLES: usize = 7;
+    const MIN_TICK_GAP_SECS: f64 = 1.5;
     let mut hp_samples: Vec<(f64, u32)> = Vec::new();
     let mut mp_samples: Vec<(f64, u32)> = Vec::new();
     let mut max_hp_m = max_hp;
     let mut max_mp_m = max_mp;
     let seq_m = victim.next_seq();
     let t0 = Instant::now();
-    let deadline = t0 + Duration::from_secs(12);
+    let deadline = t0 + Duration::from_secs(28);
     let mut seen_cursor = seq_m;
     while Instant::now() < deadline {
-        let _ = victim.poll_packet(Duration::from_millis(250));
+        let _ = victim.poll_packet(Duration::from_millis(80));
         let dt = t0.elapsed().as_secs_f64();
         let next_cur = victim.next_seq();
         for p in victim.packets_from(seen_cursor) {
@@ -13023,18 +13079,41 @@ fn measure_regen_in_hall(
                 }
                 for &(attr, val) in &su.attrs {
                     if attr == 9 && (max_hp_m == 0 || val < max_hp_m) {
-                        hp_samples.push((dt, val));
-                    } else if attr == 11 && (max_mp_m == 0 || val < max_mp_m) {
+                        if hp_samples.len() < TARGET_SAMPLES
+                            && hp_samples.last().is_none_or(|&(prev_t, _)| dt - prev_t >= MIN_TICK_GAP_SECS)
+                        {
+                            hp_samples.push((dt, val));
+                        }
+                    } else if attr == 11
+                        && (max_mp_m == 0 || val < max_mp_m)
+                        && mp_samples.len() < TARGET_SAMPLES
+                        && mp_samples.last().is_none_or(|&(prev_t, _)| dt - prev_t >= MIN_TICK_GAP_SECS)
+                    {
                         mp_samples.push((dt, val));
                     }
                 }
             }
         }
         seen_cursor = next_cur;
+        if hp_samples.len() >= TARGET_SAMPLES && mp_samples.len() >= TARGET_SAMPLES {
+            break;
+        }
     }
-    if hp_samples.len() < 2 || mp_samples.len() < 2 {
+    if hp_samples.len() < TARGET_SAMPLES || mp_samples.len() < TARGET_SAMPLES {
+        let hp_rate_part = match (hp_samples.first(), hp_samples.last()) {
+            (Some(&(ht0, hv0)), Some(&(ht1, hv1))) if ht1 > ht0 => (f64::from(hv1) - f64::from(hv0)) / (ht1 - ht0),
+            _ => 0.0,
+        };
+        let mp_rate_part = match (mp_samples.first(), mp_samples.last()) {
+            (Some(&(mt0, mv0)), Some(&(mt1, mv1))) if mt1 > mt0 => (f64::from(mv1) - f64::from(mv0)) / (mt1 - mt0),
+            _ => 0.0,
+        };
         return Err(fail_ev(
-            "insufficient uncapped HP/MP StatusUpdate samples in Moonstone Hall",
+            format!(
+                "insufficient discrete uncapped HP/MP 0x0e ticks in Moonstone Hall (want {TARGET_SAMPLES}, got hp={} mp={}, hp_rate={hp_rate_part:.2}/s mp_rate={mp_rate_part:.2}/s)",
+                hp_samples.len(),
+                mp_samples.len(),
+            ),
             format!("max_hp={max_hp_m} hp_samples={hp_samples:?} max_mp={max_mp_m} mp_samples={mp_samples:?}"),
         ));
     }

@@ -2640,6 +2640,15 @@ fn check_4_12_consumable_skill_integrity(
         issues.push(format!("live_healing_potion_setup_failed_to_damage_c1(max_hp={max_hp}, seen_hp={seen_hp:?}, c2_ops={c2_ops:?})"));
     }
 
+    // Fetch Healing Potion object_id before anchoring the passive 3s regen baseline so
+    // `use_item` fires immediately after the anchor tick `r1`.
+    let seq_il_hp = c1.next_seq();
+    c1.send_raw(&[0x0f]).map_err(fail_msg)?;
+    let hp_pot_oid = c1
+        .wait_packet(seq_il_hp, timeout, |p| p.opcode == Some(0x1b))
+        .ok()
+        .and_then(|il_pkt| decode_items_list(&il_pkt.body).ok())
+        .and_then(|il| il.items.iter().find(|i| i.item_id == HEALING_POTION_ID).map(|i| i.object_id));
     // Drain c1's socket buffer after separation, then measure passive standing 3s HP regen baseline.
     c1.pump(Duration::from_millis(400));
     let mut passive_per_3s: u32 = 0;
@@ -2653,6 +2662,7 @@ fn check_4_12_consumable_skill_integrity(
         .ok()
         .and_then(|p| decode_status_update(&p.body).ok())
         .and_then(|su| su.attrs.iter().find_map(|&(a, v)| (a == 0x09).then_some(v)));
+    let mut r1_hp: Option<u32> = None;
     if let Some(r0) = r0_hp {
         let seq_r1 = c1.next_seq();
         if let Ok(p1) = c1.wait_packet(seq_r1, Duration::from_secs(5), |p| {
@@ -2662,22 +2672,22 @@ fn check_4_12_consumable_skill_integrity(
         }) && let Ok(su1) = decode_status_update(&p1.body)
             && let Some(&(_, r1)) = su1.attrs.iter().find(|&&(a, _)| a == 0x09)
         {
+            r1_hp = Some(r1);
             passive_per_3s = r1.saturating_sub(r0);
         }
     }
-    let hp_before_pot = latest_hp_mp_for(c1, c1_id, seq_hurt)
-        .0
-        .map(|v| v as u32)
+    if r0_hp.is_none() || r1_hp.is_none() {
+        issues.push(format!(
+            "live_healing_potion_1061_missing_passive_regen_baseline(r0={r0_hp:?}, r1={r1_hp:?})"
+        ));
+    }
+    let hp_before_pot = r1_hp
+        .or_else(|| latest_hp_mp_for(c1, c1_id, seq_hurt).0.map(|v| v as u32))
         .or(c1_hp_damaged);
     let hp_pot_before = read_item_amount_ro(db_path, CHAR_1, HEALING_POTION_ID).map_err(fail_msg)?;
-    let seq_il_hp = c1.next_seq();
-    c1.send_raw(&[0x0f]).map_err(fail_msg)?;
-    if let Ok(il_pkt) = c1.wait_packet(seq_il_hp, timeout, |p| p.opcode == Some(0x1b))
-        && let Ok(il) = decode_items_list(&il_pkt.body)
-        && let Some(pot) = il.items.iter().find(|i| i.item_id == HEALING_POTION_ID)
-    {
+    if let Some(pot_oid) = hp_pot_oid {
         let seq_use = c1.next_seq();
-        c1.use_item(pot.object_id).map_err(fail_msg)?;
+        c1.use_item(pot_oid).map_err(fail_msg)?;
         let t_use = Instant::now();
         let mut cursor = seq_use;
         let mut hp_timeline: Vec<(u128, u32)> = Vec::new();
@@ -2758,8 +2768,8 @@ fn check_4_12_consumable_skill_integrity(
         }
         // Verify live 0ms reuse: two back-to-back 1061 uses both emit 0x48(2032), zero ActionFailed, -2 stack.
         let seq_reuse = c1.next_seq();
-        c1.use_item(pot.object_id).map_err(fail_msg)?;
-        c1.use_item(pot.object_id).map_err(fail_msg)?;
+        c1.use_item(pot_oid).map_err(fail_msg)?;
+        c1.use_item(pot_oid).map_err(fail_msg)?;
         c1.pump(Duration::from_millis(450));
         let reuse_msu_count = c1
             .packets_from(seq_reuse)
@@ -2825,21 +2835,9 @@ fn check_4_12_consumable_skill_integrity(
     } else {
         issues.push("live_cp_potion_5591_c1_missing_from_inventory".to_string());
     }
-    // Near-cap clamp check: chip c2's CP slightly (< 50 below max_cp), then verify 5591 clamps to exact max_cp.
+    // Near-cap clamp check: give c2 5591 BEFORE chipping so no admin-panel round trip elapses
+    // while passive 3s CP ticks refill c2 back to max_cp.
     let c2_max_cp = latest_user_info_for(c2, c2_id, 0).and_then(|u| u32::try_from(u.max_cp).ok()).unwrap_or(0);
-    admin_teleport_and_appear(c1, OPEN_FIELD_SPOT.0 + 1235, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
-    select_target(c1, c2_id, OPEN_FIELD_SPOT.0 + 1200, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
-    let seq_chip = c2.next_seq();
-    let _ = c1.attack(c2_id, OPEN_FIELD_SPOT.0 + 1200, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, true);
-    let _ = c2.wait_packet(seq_chip, Duration::from_secs(6), |p| {
-        p.opcode == Some(0x0e)
-            && decode_status_update(&p.body)
-                .is_ok_and(|su| su.object_id == c2_id && su.attrs.iter().any(|&(a, v)| a == 0x21 && v < c2_max_cp))
-    });
-    let _ = crate::oracles::parity_helpers::stop_auto_attack(c1, (OPEN_FIELD_SPOT.0 + 1235, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2));
-    admin_teleport_and_appear(c1, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
-    c2.pump(Duration::from_millis(200));
-    let c2_cp_before = latest_cp_for(c2, c2_id).unwrap_or(c2_max_cp);
     open_admin_panel(c2, timeout).map_err(fail_msg)?;
     let seq_give_cp2 = c2.next_seq();
     c2.bypass(&format!("admin-give-item {CHAR_2} 5591 2")).map_err(fail_msg)?;
@@ -2848,25 +2846,65 @@ fn check_4_12_consumable_skill_integrity(
         .ok()
         .and_then(|p| decode_items_list(&p.body).ok())
         .and_then(|il| il.items.iter().find(|i| i.item_id == 5591).map(|i| i.object_id));
-    if c2_cp_before >= c2_max_cp || c2_cp_before.saturating_add(50) <= c2_max_cp {
-        issues.push(format!("live_cp_potion_5591_clamp_setup_out_of_band(cp={c2_cp_before}, max_cp={c2_max_cp})"));
-    } else if let Some(cp_oid) = cp2_oid {
-        let cp2_db0 = read_item_amount_ro(db_path, CHAR_2, 5591).map_err(fail_msg)?;
-        let seq_clamp = c2.next_seq();
-        c2.use_item(cp_oid).map_err(fail_msg)?;
-        c2.pump(Duration::from_millis(400));
-        let cp2_after = c2.packets_from(seq_clamp)
-            .filter(|p| p.opcode == Some(0x0e))
-            .filter_map(|p| decode_status_update(&p.body).ok())
-            .filter(|su| su.object_id == c2_id)
-            .filter_map(|su| su.attrs.iter().find_map(|&(a, v)| (a == 0x21).then_some(v)))
-            .max();
-        let cp2_db1 = read_item_amount_ro(db_path, CHAR_2, 5591).map_err(fail_msg)?;
-        if cp2_after != Some(c2_max_cp) {
-            issues.push(format!("live_cp_potion_5591_clamp_mismatch({c2_cp_before}->{cp2_after:?}, max_cp={c2_max_cp})"));
+    if let Some(cp_oid) = cp2_oid {
+        let mut c2_cp_before = latest_cp_for(c2, c2_id).unwrap_or(c2_max_cp);
+        let mut clamp_seq: Option<u64> = None;
+        let mut clamp_db0: Option<i64> = None;
+        admin_teleport_and_appear(c1, OPEN_FIELD_SPOT.0 + 1235, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
+        select_target(c1, c2_id, OPEN_FIELD_SPOT.0 + 1200, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
+        for _attempt in 0..3 {
+            let seq_chip = c2.next_seq();
+            let _ = c1.attack(c2_id, OPEN_FIELD_SPOT.0 + 1200, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, true);
+            let chip_deadline = Instant::now() + Duration::from_secs(6);
+            let mut in_band_cp: Option<u32> = None;
+            while Instant::now() < chip_deadline {
+                let _ = c2.poll_packet(Duration::from_millis(60));
+                if let Some(cp) = c2
+                    .packets_from(seq_chip)
+                    .filter(|p| p.opcode == Some(0x0e))
+                    .filter_map(|p| decode_status_update(&p.body).ok())
+                    .filter(|su| su.object_id == c2_id)
+                    .filter_map(|su| su.attrs.iter().find_map(|&(a, v)| (a == 0x21).then_some(v)))
+                    .last()
+                    && cp < c2_max_cp
+                {
+                    c2_cp_before = cp;
+                    if cp.saturating_add(50) > c2_max_cp {
+                        in_band_cp = Some(cp);
+                        break;
+                    }
+                    // Deeper than 50 below max_cp: stop attacking and wait for passive CP ticks to climb into band.
+                    let _ = crate::oracles::parity_helpers::stop_auto_attack(c1, (OPEN_FIELD_SPOT.0 + 1235, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2));
+                }
+            }
+            let _ = crate::oracles::parity_helpers::stop_auto_attack(c1, (OPEN_FIELD_SPOT.0 + 1235, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2));
+            if let Some(cp) = in_band_cp {
+                c2_cp_before = cp;
+                clamp_db0 = Some(read_item_amount_ro(db_path, CHAR_2, 5591).map_err(fail_msg)?);
+                let seq_clamp = c2.next_seq();
+                c2.use_item(cp_oid).map_err(fail_msg)?;
+                clamp_seq = Some(seq_clamp);
+                break;
+            }
         }
-        if cp2_db1 != cp2_db0 - 1 {
-            issues.push(format!("live_cp_potion_5591_clamp_stack_mismatch({cp2_db0}->{cp2_db1})"));
+        admin_teleport_and_appear(c1, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
+        if let (Some(seq_clamp), Some(cp2_db0)) = (clamp_seq, clamp_db0) {
+            c2.pump(Duration::from_millis(400));
+            let cp2_after = c2.packets_from(seq_clamp)
+                .filter(|p| p.opcode == Some(0x0e))
+                .filter_map(|p| decode_status_update(&p.body).ok())
+                .filter(|su| su.object_id == c2_id)
+                .filter_map(|su| su.attrs.iter().find_map(|&(a, v)| (a == 0x21).then_some(v)))
+                .max();
+            let cp2_db1 = read_item_amount_ro(db_path, CHAR_2, 5591).map_err(fail_msg)?;
+            if cp2_after != Some(c2_max_cp) {
+                issues.push(format!("live_cp_potion_5591_clamp_mismatch({c2_cp_before}->{cp2_after:?}, max_cp={c2_max_cp})"));
+            }
+            if cp2_db1 != cp2_db0 - 1 {
+                issues.push(format!("live_cp_potion_5591_clamp_stack_mismatch({cp2_db0}->{cp2_db1})"));
+            }
+        } else {
+            issues.push(format!("live_cp_potion_5591_clamp_setup_out_of_band(cp={c2_cp_before}, max_cp={c2_max_cp})"));
         }
     } else {
         issues.push("live_cp_potion_5591_c2_missing_from_inventory".to_string());
@@ -9454,9 +9492,10 @@ fn cast_skill_wait_start(
     }
 }
 
-/// Samples seated MP regeneration over 10.0s on Lv 19 Human Mystic (MEN 39, rev_mp 1.2,
-/// level_mod 1.08, seated 1.5x => 0.9590 MP/s): grade 0 yields {9,10}, grades 1 & 3
-/// yield {4,5}, grade 4 yields {0,1} — strictly disjoint truncated integer ranges.
+/// Samples seated MP regeneration over exactly 4 complete discrete 3.0s `0x0e` ticks
+/// (anchoring on the first tick after sitting so any partial pre-anchor tick is discarded).
+/// On Lv 19 Human Mystic (MEN 39, rev_mp 1.2, level_mod 1.08, seated 1.5x => 0.9590 MP/s):
+/// 4 ticks (12.0s) yield grade 0 ~{11,12}, grades 1 & 3 ~{5,6}, grade 4 ~{1,2}.
 fn measure_seated_mp_regen_delta(
     cli: &mut C4WireClient,
     actor_id: i32,
@@ -9478,22 +9517,57 @@ fn measure_seated_mp_regen_delta(
         set_wait_type(cli, actor_id, 0, timeout)?;
         *seated = true;
     }
-    let u_start = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
-    if u_start.mp + 15 >= u_start.max_mp {
+    let u_check = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
+    if u_check.mp + 15 >= u_check.max_mp {
         return Err(fail_msg(format!(
             "{label}: insufficient MP headroom before seated regen sampling ({}/{})",
-            u_start.mp, u_start.max_mp
+            u_check.mp, u_check.max_mp
         )));
     }
-    cli.pump(Duration::from_millis(9_920));
-    let u_end = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
-    if label == "grade 0" && u_end.mp - u_start.mp < 8 {
+    const COMPLETE_TICKS: usize = 4;
+    const MIN_TICK_GAP: Duration = Duration::from_millis(1500);
+    let mut cursor = cli.next_seq();
+    let mut samples: Vec<(u128, i32)> = Vec::with_capacity(COMPLETE_TICKS + 1);
+    let mut last_tick_at: Option<Instant> = None;
+    let t0 = Instant::now();
+    let deadline = t0 + Duration::from_secs(24);
+    while Instant::now() < deadline && samples.len() <= COMPLETE_TICKS {
+        let _ = cli.poll_packet(Duration::from_millis(80));
+        let next_cur = cli.next_seq();
+        for p in cli.packets_from(cursor) {
+            if p.opcode == Some(0x0e)
+                && let Ok(su) = decode_status_update(&p.body)
+                && su.object_id == actor_id
+                && let Some(&(_, mp_val)) = su.attrs.iter().find(|&&(a, _)| a == 11)
+            {
+                let now = Instant::now();
+                if last_tick_at.is_none_or(|prev| now.duration_since(prev) >= MIN_TICK_GAP) {
+                    samples.push((t0.elapsed().as_millis(), mp_val as i32));
+                    last_tick_at = Some(now);
+                    if samples.len() > COMPLETE_TICKS {
+                        break;
+                    }
+                }
+            }
+        }
+        cursor = next_cur;
+    }
+    if samples.len() <= COMPLETE_TICKS {
+        return Err(fail_ev(
+            format!("{label}: insufficient discrete 0x0e MP ticks (got {}, want {})", samples.len(), COMPLETE_TICKS + 1),
+            format!("samples={samples:?} max_mp={}", u_check.max_mp),
+        ));
+    }
+    let mp_start = samples[0].1;
+    let mp_end = samples[COMPLETE_TICKS].1;
+    let delta = mp_end - mp_start;
+    if label == "grade 0" && delta < 8 {
         return Err(fail_msg(format!(
-            "{label}: mp {}->{} (max {}), lvl={}, men={}, con={}, sit={}",
-            u_start.mp, u_end.mp, u_end.max_mp, u_end.level, u_end.men, u_end.con, *seated
+            "{label}: mp {mp_start}->{mp_end} (max {}), lvl={}, men={}, con={}, sit={}, samples={samples:?}",
+            u_check.max_mp, u_check.level, u_check.men, u_check.con, *seated
         )));
     }
-    Ok(u_end.mp - u_start.mp)
+    Ok(delta)
 }
 
 fn check_d1_weight_penalties(

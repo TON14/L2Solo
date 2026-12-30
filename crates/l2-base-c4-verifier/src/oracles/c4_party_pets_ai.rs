@@ -328,46 +328,119 @@ fn check_new_2_1_individual_level_gap(
         return Err(fail_ev("unexpected squared-level share ratio", format!("ratio={ratio:.4}")));
     }
 
-    // Live TCP party kill: Lv13 HeadlessChar1 + Lv28 HeadlessChar2 vs Lv13 Stone Giant (378).
+    // Live TCP party kill: Lv13 HeadlessChar1 + Lv28 HeadlessChar2 vs passive Lv13 Stone Giant (378)
+    // spawned at mob-free OPEN_FIELD_PET_WAR_SPOT (avoiding hostile Silent Horror 404 near STONE_GIANT_SPOT).
     // Both explicitly confirm PartySmallWindowAll (0x4e) AND teleport right beside the mob before the kill.
     admin_set_level(c1, 13, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 28, timeout).map_err(fail_msg)?;
-    let _ = admin_give_adena(c1, CHAR_1, 50_000, timeout);
-    if let Ok(items) = admin_shop_buy(c1, "weapon-none", 1, 1, timeout)
-        && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
-    {
-        let _ = c1.use_item(wpn.object_id);
-        c1.pump(Duration::from_millis(120));
-    }
-    admin_teleport_and_appear(c1, STONE_GIANT_SPOT.0, STONE_GIANT_SPOT.1, STONE_GIANT_SPOT.2, timeout)
-        .map_err(fail_msg)?;
-    admin_teleport_and_appear(c2, STONE_GIANT_SPOT.0 + 30, STONE_GIANT_SPOT.1, STONE_GIANT_SPOT.2, timeout)
-        .map_err(fail_msg)?;
+    admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
+    let items = admin_shop_buy(c1, "weapon-none", 1, 1, timeout).map_err(fail_msg)?;
+    let wpn = items
+        .iter()
+        .find(|i| i.item_id == 1)
+        .ok_or_else(|| fail_msg("bought Short Sword (1) missing from inventory"))?;
+    let seq_eq = c1.next_seq();
+    c1.use_item(wpn.object_id).map_err(fail_msg)?;
+    c1.wait_packet(seq_eq, timeout, |p| {
+        p.opcode == Some(0x1b)
+            && decode_items_list(&p.body)
+                .is_ok_and(|il| il.items.iter().any(|x| x.object_id == wpn.object_id && x.equipped))
+    })
+    .map_err(|e| fail_ev("Short Sword (1) did not report equipped=true in 0x1b", e))?;
+    let _ = admin_full_buff(c1, timeout);
+    admin_teleport_and_appear(
+        c1,
+        OPEN_FIELD_PET_WAR_SPOT.0,
+        OPEN_FIELD_PET_WAR_SPOT.1,
+        OPEN_FIELD_PET_WAR_SPOT.2,
+        timeout,
+    )
+    .map_err(fail_msg)?;
+    admin_teleport_and_appear(
+        c2,
+        OPEN_FIELD_PET_WAR_SPOT.0 + 30,
+        OPEN_FIELD_PET_WAR_SPOT.1,
+        OPEN_FIELD_PET_WAR_SPOT.2,
+        timeout,
+    )
+    .map_err(fail_msg)?;
 
     form_party(c1, c2, CHAR_2, 0, timeout).map_err(fail_msg)?;
 
-    let empty = HashSet::new();
-    let mob = wait_for_mob(c1, STONE_GIANT_ID, false, &empty, 2500.0, timeout)
-        .map_err(|e| {
-            let _ = c1.dismiss_party();
-            fail_ev("wait for Stone Giant (378) failed", e)
-        })?;
+    let mob = admin_spawn_npc(
+        c1,
+        STONE_GIANT_ID,
+        OPEN_FIELD_PET_WAR_SPOT.0 + 40,
+        OPEN_FIELD_PET_WAR_SPOT.1,
+        OPEN_FIELD_PET_WAR_SPOT.2,
+        timeout,
+    )
+    .map_err(|e| {
+        let _ = c1.dismiss_party();
+        fail_ev("spawn Stone Giant (378) at open field failed", e)
+    })?;
     // Move BOTH members directly next to the mob so distance is guaranteed < 100u.
     admin_teleport_and_appear(c1, mob.x + 25, mob.y, mob.z, timeout).map_err(fail_msg)?;
     admin_teleport_and_appear(c2, mob.x - 25, mob.y, mob.z, timeout).map_err(fail_msg)?;
-    let _ = admin_full_buff(c1, timeout);
 
     let exp1_before = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
     let exp2_before = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
-    let killed = kill_mob_with_client(c1, mob.object_id, mob.x, mob.y, mob.z, 30, timeout)
-        .map_err(fail_msg)?;
+    let c1_oid = c1.actor_id();
+    let kill_budget = timeout.max(Duration::from_secs(45));
+    let seq_kill = c1.next_seq();
+    select_target(c1, mob.object_id, mob.x, mob.y, mob.z, timeout).map_err(fail_msg)?;
+    let deadline = Instant::now() + kill_budget;
+    let mut last_send = Instant::now() - Duration::from_secs(2);
+    let mut killed = false;
+    let mut c1_dead = false;
+    let mut dmg_pkts = 0usize;
+    let mut mob_hp_last: Option<u32> = None;
+    let mut c1_hp_last: Option<u32> = None;
+    let mut cursor = seq_kill;
+    while Instant::now() < deadline {
+        if last_send.elapsed() >= Duration::from_millis(900) {
+            c1.attack(mob.object_id, mob.x, mob.y, mob.z, false).map_err(fail_msg)?;
+            last_send = Instant::now();
+        }
+        let _ = c1.poll_packet(Duration::from_millis(160));
+        let next_cur = c1.next_seq();
+        for p in c1.packets_from(cursor) {
+            match p.opcode {
+                Some(0x06) if p.body.len() >= 5 => {
+                    let dead_id = i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]);
+                    if dead_id == mob.object_id {
+                        killed = true;
+                    } else if c1_oid == Some(dead_id) {
+                        c1_dead = true;
+                    }
+                }
+                Some(0x05) => dmg_pkts += 1,
+                Some(0x0e) => {
+                    if let Ok(su) = decode_status_update(&p.body)
+                        && let Some(&(_, hp)) = su.attrs.iter().find(|&&(a, _)| a == 9)
+                    {
+                        if su.object_id == mob.object_id {
+                            mob_hp_last = Some(hp);
+                        } else if c1_oid == Some(su.object_id) {
+                            c1_hp_last = Some(hp);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        cursor = next_cur;
+        if killed || c1_dead {
+            break;
+        }
+    }
     c1.pump(Duration::from_millis(400));
     let _ = c1.dismiss_party();
     c1.pump(Duration::from_millis(200));
     if !killed {
         return Err(fail_ev(
-            "party kill of Lv13 Stone Giant (378) did not complete within 30s",
-            format!("mob_obj={}", mob.object_id),
+            format!("party kill of Lv13 Stone Giant (378) did not complete within {}s", kill_budget.as_secs()),
+            format!("mob_obj={} c1_dead={c1_dead} atk_0x05={dmg_pkts} mob_hp={mob_hp_last:?} c1_hp={c1_hp_last:?}", mob.object_id),
         ));
     }
 
