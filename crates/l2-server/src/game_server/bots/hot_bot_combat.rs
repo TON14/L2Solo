@@ -887,7 +887,14 @@ fn resolve_bot_pending_support(
                         || distance_2d(cx, cy, f64::from(snap.x), f64::from(snap.y)) <= reach)
             })
             .collect()
-    } else if members.contains(&pending.target_id) {
+    } else if members.contains(&pending.target_id)
+        && u32::try_from(pending.target_id).ok().is_some_and(|eid| {
+            state
+                .hot_world
+                .get_entity(eid)
+                .is_some_and(|s| (s.flags & FLAG_ALIVE) != 0)
+        })
+    {
         vec![pending.target_id]
     } else {
         Vec::new()
@@ -4166,6 +4173,186 @@ mod tests {
         assert_eq!(
             state.sim.living.bots[idx].sp, 65,
             "companion bot must receive exact 2-member party SP share (65)"
+        );
+    }
+
+    #[test]
+    fn single_target_support_buff_drops_when_target_dies_mid_cast() {
+        let (_temp, runtime) = super::super::super::teleport::tests::setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let leader_char = {
+            let mut st = runtime.store.lock().unwrap();
+            st.ensure_account("headless_dead_midcast", "test").unwrap();
+            st.create_character(crate::persistence::NewCharacterSpec {
+                username: "headless_dead_midcast".to_string(),
+                name: "DeadMidcast".to_string(),
+                class_id: 1,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 20,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 100.0,
+                max_mp: 100.0,
+                cp: 0.0,
+                max_cp: 0.0,
+                loc_x: 81_920,
+                loc_y: 148_000,
+                loc_z: -3_464,
+                starter_items: Vec::new(),
+                starter_skills: Vec::new(),
+                starter_shortcuts: Vec::new(),
+            })
+            .expect("create DeadMidcast")
+        };
+        let leader_id = leader_char.id;
+        let mut leader_session = ConnSession::new([0u8; 8]);
+        leader_session.phase = ConnPhase::InWorld;
+        let (_, leader_view) = build_user_info_and_view_with_stats(&leader_char, &runtime.world_data, 0, true);
+        leader_session.actor = Some(leader_view);
+        state.char_to_conn.insert(leader_id, 1);
+        state.sessions.insert(1, leader_session);
+
+        let mut caster = super::super::living_world::make_bot(
+            &runtime.world_data,
+            &[],
+            &runtime.store,
+            871,
+            "Giran",
+            0,
+            Some(17),
+            10_000,
+            872,
+        )
+        .expect("make caster");
+        let caster_id = caster.id;
+        let caster_name = caster.name.clone();
+        caster.activity = "party_companion".to_string();
+        caster.phase = "hot".to_string();
+        caster.dead = false;
+        let mut ally = super::super::living_world::make_bot(
+            &runtime.world_data,
+            &[],
+            &runtime.store,
+            873,
+            "Giran",
+            0,
+            Some(0),
+            10_000,
+            874,
+        )
+        .expect("make ally");
+        let ally_id = ally.id;
+        let ally_name = ally.name.clone();
+        ally.activity = "party_companion".to_string();
+        ally.phase = "hot".to_string();
+        ally.dead = true;
+        let c_idx = state.sim.living.bots.len();
+        state.sim.living.by_id.insert(caster_id, c_idx);
+        state.sim.living.bots.push(caster);
+        let a_idx = state.sim.living.bots.len();
+        state.sim.living.by_id.insert(ally_id, a_idx);
+        state.sim.living.bots.push(ally);
+        state.sim.living.bot_visibility.insert_test_tracked(caster_id);
+        state.sessions.get_mut(&1).unwrap().known_bots.insert(caster_id);
+
+        let pid = state.sim.parties.insert_test_party(
+            leader_id,
+            0,
+            &[
+                (leader_id, "DeadMidcast"),
+                (caster_id, &caster_name),
+                (ally_id, &ally_name),
+            ],
+        );
+        state.sessions.get_mut(&1).unwrap().party_id = Some(pid);
+
+        let spec = |id: u32, flags: u32| l2_hot_world_core::EntitySpec {
+            entity_id: id,
+            flags,
+            hp: if (flags & FLAG_ALIVE) != 0 { 500.0 } else { 0.0 },
+            max_hp: 500.0,
+            mp: 200.0,
+            max_mp: 200.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: 81_920.0,
+            y: 148_000.0,
+            z: -3_464.0,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        };
+        let _ = state.hot_world.upsert_entity(spec(caster_id as u32, FLAG_ALIVE | l2_hot_world_core::FLAG_BOT));
+        // Human leader and bot ally are both dead when the buff lands.
+        let _ = state.hot_world.upsert_entity(spec(leader_id as u32, 0));
+        let _ = state.hot_world.upsert_entity(spec(ally_id as u32, l2_hot_world_core::FLAG_BOT));
+
+        let mk_pending = |target_id: i64| BotPendingSupport {
+            target_id,
+            is_heal: false,
+            is_party: false,
+            skill_id: 1068,
+            level: 1,
+            skill_type: "effect".to_string(),
+            power: 0.0,
+            mana_heal_percent: 0.0,
+            effect: Some("might".to_string()),
+            effect_type: "buff".to_string(),
+            stack_family: Some("pAtk".to_string()),
+            stack_order: 1.0,
+            stat_keys: vec!["pAtkMul".to_string()],
+            duration_ms: 1_200_000.0,
+            range: 400.0,
+            aura_radius: 0.0,
+            land_at_ms: 10_000,
+        };
+
+        // Human target dead mid-cast: no 0x76, no 0x7f, no ActiveEffect.
+        let mut out = Vec::new();
+        resolve_bot_pending_support(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            caster_id,
+            mk_pending(leader_id),
+            10_000,
+            &mut out,
+        );
+        assert!(
+            state.sessions[&1].effects.is_empty(),
+            "dead human player must not receive a buff landing mid-cast"
+        );
+        assert!(
+            !out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && matches!(f[2], 0x76 | 0x7f))),
+            "dead human target must not emit MagicSkillLaunched (0x76) or AbnormalStatusUpdate (0x7f)"
+        );
+
+        // Bot ally dead mid-cast: no 0x76 and companion_buffs must stay empty.
+        out.clear();
+        resolve_bot_pending_support(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            caster_id,
+            mk_pending(ally_id),
+            10_000,
+            &mut out,
+        );
+        assert!(
+            state.sim.living.bot_visibility.companion_buffs.get(&ally_id).is_none(),
+            "dead bot ally must not repopulate companion_buffs"
+        );
+        assert!(
+            !out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x76)),
+            "dead bot target must not emit MagicSkillLaunched (0x76)"
         );
     }
 }

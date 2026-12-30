@@ -118,10 +118,7 @@ pub fn hot_party_follow_decision(
             break_rest: resting,
         };
     }
-    if in_combat && !resting {
-        return HotPartyFollowDecision::HoldForCombat;
-    }
-    if resting {
+    if in_combat || resting {
         return HotPartyFollowDecision::HoldForCombat;
     }
     if dist_to_leader <= stop_radius {
@@ -238,6 +235,10 @@ pub fn decide_hot_party_support(
     // 1 & 2. Heal injured party members (prefer lowest HP ratio, human leader on tie).
     let heal_threshold = caster_role.heal_threshold_ratio();
     if !heals.is_empty() {
+        let hurt_count = members
+            .iter()
+            .filter(|o| o.alive && o.hp_ratio() <= HOT_PARTY_HEAL_NORMAL_HP_RATIO)
+            .count();
         let mut best_target: Option<(bool, i64, usize, f64, i64)> = None;
         for m in members {
             if !m.alive || m.max_hp <= 0.0 || m.hp >= m.max_hp {
@@ -256,10 +257,6 @@ pub fn decide_hot_party_support(
             let d = dist_2d(caster_x, caster_y, m.x, m.y);
             // Pick highest-power ready affordable heal in range (prefer single-target
             // unless multiple members are hurt).
-            let hurt_count = members
-                .iter()
-                .filter(|o| o.alive && o.hp_ratio() <= HOT_PARTY_HEAL_NORMAL_HP_RATIO)
-                .count();
             let mut best_heal: Option<(usize, bool, f64)> = None;
             for (h_idx, h) in heals.iter().enumerate() {
                 if !h.ready || h.mp_cost > caster_mp {

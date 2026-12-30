@@ -1038,19 +1038,16 @@ fn support_skill_from(
     );
     if semantic.not_used_in_c4
         || semantic.operate_type.as_deref() == Some("toggle")
+        || semantic.condition.is_some()
         || level_def.item_id > 0
         || semantic.item_consume_id.is_some_and(|id| id > 0.0)
         || semantic.hp_consume.is_some_and(|hp| hp > 0.0)
     {
         return None;
     }
-    let is_heal = matches!(
-        semantic.skill_type.as_str(),
-        "heal" | "healPercent" | "healStatic" | "healHot"
-    ) && matches!(
-        semantic.target.as_str(),
-        "friendly" | "ally" | "party" | "self"
-    );
+    // Classify buffs ahead of heals so hybrid `healPercent` party buffs (e.g.
+    // Chant of Victory 1363, Body of Avatar 1311) apply their buff effects and
+    // respect refresh/non-spam tracking instead of looping as pure heals.
     let is_buff = l2_bot_party_core::support_revival::support_plan_is_support_skill(
         def.passive,
         Some(semantic.skill_type.as_str()),
@@ -1060,6 +1057,12 @@ fn support_skill_from(
         Some(semantic.target.as_str()),
         &[],
     );
+    let is_heal = !is_buff
+        && matches!(
+            semantic.skill_type.as_str(),
+            "heal" | "healPercent" | "healStatic"
+        )
+        && matches!(semantic.target.as_str(), "friendly" | "ally" | "party");
     if !is_heal && !is_buff {
         return None;
     }
@@ -8658,5 +8661,62 @@ pub(in crate::game_server) mod tests {
             offensive_skill_from(&world, 100, 15, Some(&blunt_gear)).is_some(),
             "Stun Attack (100) must be allowed when holding a Blunt"
         );
+    }
+
+    #[test]
+    fn support_skill_from_routes_hybrids_and_rejects_conditional_or_self_heals() {
+        let (_temp, runtime) = super::super::super::teleport::tests::setup_runtime();
+        let world = &runtime.world_data;
+
+        // Positive controls: standard single-target heal (1011) and buff (1068).
+        let heal = support_skill_from(world, 1011, 1).expect("Heal (1011)");
+        assert!(heal.0, "Heal (1011) must be routed into heals");
+        let might = support_skill_from(world, 1068, 1).expect("Might (1068)");
+        assert!(!might.0, "Might (1068) must be routed into buffs");
+
+        // Hybrid `healPercent` + `buff` party skill (no reagent) must land in buffs, not heals.
+        let boa = support_skill_from(world, 1311, 1).expect("Body of Avatar (1311)");
+        assert!(!boa.0, "Body of Avatar (1311) must route to buffs, not heals");
+        // Chant of Victory (1363) consumes 40x Spirit Ore (3031), so bots without
+        // reagent tracking reject it cleanly; confirm its rule itself classifies as buff.
+        assert!(
+            support_skill_from(world, 1363, 1).is_none(),
+            "reagent-gated Chant of Victory (1363, 40x Spirit Ore 3031) must be excluded"
+        );
+        let cov_def = world.skill_def(1363).expect("1363 def");
+        let cov_lv = cov_def.resolve_level_def(1).expect("1363 lv1");
+        let cov_sem = resolve_rule(
+            1363,
+            cov_lv.level,
+            &cov_def.name,
+            cov_lv.power,
+            f64::from(cov_def.buff),
+            cov_def.spell,
+            f64::from(cov_def.distance),
+        );
+        assert!(
+            l2_bot_party_core::support_revival::support_plan_is_support_skill(
+                cov_def.passive,
+                Some(cov_sem.skill_type.as_str()),
+                cov_sem.hp_consume.unwrap_or(0.0),
+                cov_sem.effect_type.as_deref(),
+                cov_sem.effect.as_deref(),
+                Some(cov_sem.target.as_str()),
+                &[],
+            ),
+            "1363 semantic rule must classify as buff ahead of healPercent"
+        );
+
+        // Negative controls: conditional Benediction (1271) and self-only heals (45, 58, 1216).
+        assert!(
+            support_skill_from(world, 1271, 1).is_none(),
+            "conditional Benediction (1271) must be rejected"
+        );
+        for self_heal_id in [45, 58, 1216] {
+            assert!(
+                support_skill_from(world, self_heal_id, 1).is_none(),
+                "self-only heal ({self_heal_id}) must be rejected from party support"
+            );
+        }
     }
 }
