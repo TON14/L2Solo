@@ -787,7 +787,7 @@ impl LiveClient {
 
     fn equip_combat_gear(&mut self) {
         self.admin_give_gear(SOULSHOT_S, 4000);
-        self.admin_give_gear(HEAL_POTION, 500);
+        self.admin_give_gear(HEAL_POTION, 120);
         for &gid in COMBAT_GEAR {
             self.admin_give_gear(gid, 1);
             let items = self.request_items();
@@ -844,20 +844,63 @@ impl LiveClient {
                 wave_ids.push(spawned.0);
                 wave.push(spawned);
             }
+            let wave_start_log = self.logged.len();
             let wave_deadline = Instant::now() + Duration::from_secs(60);
             let mut skill_toggle = 0usize;
             // Clear the entire spawned wave so leftover aggro mobs do not camp the spot
             // when a subsequent quest farms at the same anchor.
             while wave.iter().any(|&(obj, _, _, _)| !self.dead_npcs.contains_key(&obj)) {
+                let diag = || {
+                    let mut counts: HashMap<u8, usize> = HashMap::new();
+                    let mut last_mob_hp: Option<(i32, i32)> = None;
+                    let mut last_player_hp: Option<(i32, i32)> = None;
+                    for p in &self.logged[wave_start_log..] {
+                        if let Some(&op) = p.first() {
+                            *counts.entry(op).or_insert(0) += 1;
+                            if op == 0x0e && p.len() >= 9 {
+                                let oid = i32::from_le_bytes([p[1], p[2], p[3], p[4]]);
+                                let n = i32::from_le_bytes([p[5], p[6], p[7], p[8]]);
+                                let mut cur = -1;
+                                let mut max = -1;
+                                for i in 0..n.max(0) as usize {
+                                    let off = 9 + i * 8;
+                                    if off + 8 <= p.len() {
+                                        let attr = i32::from_le_bytes([p[off], p[off+1], p[off+2], p[off+3]]);
+                                        let val = i32::from_le_bytes([p[off+4], p[off+5], p[off+6], p[off+7]]);
+                                        if attr == 9 { cur = val; }
+                                        if attr == 10 { max = val; }
+                                    }
+                                }
+                                if cur >= 0 {
+                                    if oid == self.actor_id {
+                                        last_player_hp = Some((cur, max));
+                                    } else if wave.iter().any(|&(w, _, _, _)| w == oid) {
+                                        last_mob_hp = Some((cur, max));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    format!(
+                        "player_hp={last_player_hp:?} mob_hp={last_mob_hp:?} op_25_fail={} op_05_atk={} op_48_skill={} op_62_sysmsg={} op_06_die={}",
+                        counts.get(&0x25).copied().unwrap_or(0),
+                        counts.get(&0x05).copied().unwrap_or(0),
+                        counts.get(&0x48).copied().unwrap_or(0),
+                        counts.get(&0x62).copied().unwrap_or(0),
+                        counts.get(&0x06).copied().unwrap_or(0),
+                    )
+                };
                 assert!(
                     !self.dead_npcs.contains_key(&self.actor_id),
-                    "player died while farming mob {mob_self_id} after {total_killed} kills"
+                    "player died while farming mob {mob_self_id} after {total_killed} kills ({})",
+                    diag()
                 );
                 assert!(
                     Instant::now() < wave_deadline,
-                    "wave of mob {mob_self_id} failed to die within 60s (alive={}/{})",
+                    "wave of mob {mob_self_id} failed to die within 60s (alive={}/{}, {})",
                     wave.iter().filter(|&&(o, _, _, _)| !self.dead_npcs.contains_key(&o)).count(),
-                    wave.len()
+                    wave.len(),
+                    diag()
                 );
                 if Instant::now() >= next_pot {
                     if let Some(pobj) = pot_obj {
