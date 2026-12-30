@@ -1968,138 +1968,272 @@ fn check_fishing_full_catch_loop(
         }
 
         // --- Sub-loop 2: Charge D-grade shot (6536), cast final lure (1->0), catch & extract fish ---
-        let seq_sd = c.next_seq();
-        c.use_item(shot_d_obj).map_err(fail_msg)?;
-        c.pump(Duration::from_millis(200));
-        if read_char_item_sum_ro(db_path, FISH_LOOP_CHAR, 6536).map_err(fail_msg)? != 0
-            || !c.packets_from(seq_sd).any(|p| {
-                p.opcode == Some(0x4a)
-                    && decode_speak(&p.body).is_ok_and(|s| s.text.contains("now charged."))
-            })
-        {
-            return Err(fail_msg("D-grade fishing shot (6536) failed to consume and charge"));
-        }
-
-        let (mut cur_mode, start_hp) = cast_and_wait_combat(&mut c)?;
-        let lures_after_cast2 = read_char_item_sum_ro(db_path, FISH_LOOP_CHAR, lure_id).map_err(fail_msg)?;
-        if lures_after_cast2 != 0 {
-            return Err(fail_ev(
-                "cast #2 did not consume final lure to 0",
-                format!("lure={lure_id}, remaining={lures_after_cast2}, want=0"),
-            ));
-        }
-        let mut prev_hp = start_hp;
+        // Retry up to 5 peaceful attempts strictly when the intentional 5% C4 fishing monster
+        // ambush (13245..=13252 + exact ambush Speak message) triggers on catch (0.05^5 = 3.1e-7).
+        const FISHING_AMBUSH_MSG: &str =
+            "You have reeled in a monster instead of a peaceful catch!";
+        let mut active_shot_d_obj = shot_d_obj;
+        let mut catch_items_pkt: Option<Vec<u8>> = None;
         let mut max_hit_dmg = 0i32;
-        let mut saw_tick = false;
         let mut saw_pump = false;
         let mut saw_reel = false;
-        let mut saw_zero_hp = false;
-        let mut catch_win: Option<bool> = None;
-        let mut catch_items_pkt: Option<Vec<u8>> = None;
-        let mut flip_wait_started: Option<Instant> = None;
-        let mut ready_tick = false;
-        let mut scan = c.next_seq();
-        let fight_deadline = Instant::now() + Duration::from_secs(55);
-        while Instant::now() < fight_deadline && catch_win.is_none() {
-            let need_other_mode = (saw_pump ^ saw_reel) && prev_hp > 40;
-            let waiting_for_flip = need_other_mode
-                && ((saw_pump && cur_mode == 0) || (saw_reel && cur_mode == 1))
-                && flip_wait_started.is_none_or(|t| t.elapsed() < Duration::from_secs(25));
-            if waiting_for_flip && flip_wait_started.is_none() {
-                flip_wait_started = Some(Instant::now());
-            }
-            if ready_tick && !waiting_for_flip {
-                ready_tick = false;
-                let skill = if cur_mode == 0 { SKILL_PUMPING } else { SKILL_REELING };
-                c.skill_use(skill, false, false).map_err(fail_msg)?;
+        let mut ambush_retries = 0usize;
+        let mut fish_after_catch = fish_before;
+        let mut landed_peaceful = false;
+        for attempt in 1..=5usize {
+            if attempt > 1 {
+                talk_to_npc_at(&mut c, FISHERMAN_KLAUS_ID, FISHERMAN_KLAUS_SPOT, timeout)
+                    .map_err(fail_msg)?;
+                let seq_rb = c.next_seq();
+                c.bypass("buy-shop npc").map_err(fail_msg)?;
+                let rpl_pkt = c
+                    .wait_packet(seq_rb, timeout, |p| p.opcode == Some(0x11))
+                    .map_err(|e| fail_ev("Fisherman Klaus retry buy-shop missing 0x11", e))?;
+                let rpl = decode_purchase_list(&rpl_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+                let s_buy = c.next_seq();
+                send_purchase_raw(&mut c, rpl.list_id, lure_id, 1).map_err(fail_msg)?;
+                let rinv_pkt = c
+                    .wait_packet(s_buy, timeout, |p| p.opcode == Some(0x1b))
+                    .map_err(|e| fail_ev(format!("retry buy lure {lure_id} missing 0x1b"), e))?;
+                let rinv = decode_items_list(&rinv_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+                let retry_lure_obj = rinv
+                    .items
+                    .iter()
+                    .find(|i| i.item_id == lure_id)
+                    .map(|i| i.object_id)
+                    .ok_or_else(|| fail_msg(format!("replacement lure {lure_id} missing in 0x1b")))?;
+                let seq_rel = c.next_seq();
+                c.use_item(retry_lure_obj).map_err(fail_msg)?;
                 c.pump(Duration::from_millis(250));
-            } else {
-                c.pump(Duration::from_millis(120));
-            }
-            let pkts: Vec<(Option<u8>, Vec<u8>)> = c
-                .packets_from(scan)
-                .map(|p| (p.opcode, p.body.clone()))
-                .collect();
-            scan = c.next_seq();
-            for (op, body) in pkts {
-                if op == Some(0x1b) && catch_win == Some(true) {
-                    catch_items_pkt = Some(body);
-                    continue;
+                if !c.packets_from(seq_rel).any(|p| {
+                    p.opcode == Some(0x4a)
+                        && decode_speak(&p.body)
+                            .is_ok_and(|s| s.text.contains("equipped for fishing."))
+                }) {
+                    return Err(fail_msg("replacement lure equip did not confirm via Speak"));
                 }
-                match ex_sub_opcode(&body) {
-                    Some(0x16) => {
-                        let rg = decode_ex_fishing_hp_regen(&body)
-                            .map_err(|e| fail_msg(format!("{e}")))?;
-                        if rg.object_id != obj_id {
-                            continue;
-                        }
-                        if rg.hp_mode > 1 || rg.penalty != 0 {
-                            return Err(fail_ev(
-                                "invalid ExFishingHpRegen (0xfe:0x16) field",
-                                format!("{rg:?}"),
-                            ));
-                        }
-                        cur_mode = rg.hp_mode;
-                        if rg.good_use == 0 {
-                            saw_tick = true;
-                            ready_tick = true;
-                        } else if rg.good_use == 1 {
-                            let dmg = prev_hp - rg.fish_hp;
-                            if dmg <= 0 {
+                admin_give_item_cmd(&mut c, FISH_LOOP_CHAR, 6536, 1, timeout).map_err(fail_msg)?;
+                let inv_rsd = request_items_list(&mut c, timeout).map_err(fail_msg)?;
+                active_shot_d_obj = inv_rsd
+                    .items
+                    .iter()
+                    .find(|i| i.item_id == 6536)
+                    .map(|i| i.object_id)
+                    .ok_or_else(|| fail_msg("replacement D-grade fishing shot 6536 missing in 0x1b"))?;
+                admin_teleport_and_appear(
+                    &mut c,
+                    WATER_HARBOR_SPOT.0,
+                    WATER_HARBOR_SPOT.1,
+                    WATER_HARBOR_SPOT.2,
+                    timeout,
+                )
+                .map_err(fail_msg)?;
+            }
+
+            let seq_sd = c.next_seq();
+            c.use_item(active_shot_d_obj).map_err(fail_msg)?;
+            c.pump(Duration::from_millis(200));
+            if read_char_item_sum_ro(db_path, FISH_LOOP_CHAR, 6536).map_err(fail_msg)? != 0
+                || !c.packets_from(seq_sd).any(|p| {
+                    p.opcode == Some(0x4a)
+                        && decode_speak(&p.body).is_ok_and(|s| s.text.contains("now charged."))
+                })
+            {
+                return Err(fail_msg("D-grade fishing shot (6536) failed to consume and charge"));
+            }
+
+            let cast_seq = c.next_seq();
+            let (mut cur_mode, start_hp) = cast_and_wait_combat(&mut c)?;
+            let lures_after_cast2 =
+                read_char_item_sum_ro(db_path, FISH_LOOP_CHAR, lure_id).map_err(fail_msg)?;
+            if lures_after_cast2 != 0 {
+                return Err(fail_ev(
+                    "cast #2 did not consume final lure to 0",
+                    format!("attempt={attempt}, lure={lure_id}, remaining={lures_after_cast2}, want=0"),
+                ));
+            }
+            let mut prev_hp = start_hp;
+            max_hit_dmg = 0;
+            let mut saw_tick = false;
+            saw_pump = false;
+            saw_reel = false;
+            let mut saw_zero_hp = false;
+            let mut catch_win: Option<bool> = None;
+            catch_items_pkt = None;
+            let mut flip_wait_started: Option<Instant> = None;
+            let mut ready_tick = false;
+            let mut scan = c.next_seq();
+            let fight_deadline = Instant::now() + Duration::from_secs(55);
+            while Instant::now() < fight_deadline && catch_win.is_none() {
+                let need_other_mode = (saw_pump ^ saw_reel) && prev_hp > 40;
+                let waiting_for_flip = need_other_mode
+                    && ((saw_pump && cur_mode == 0) || (saw_reel && cur_mode == 1))
+                    && flip_wait_started.is_none_or(|t| t.elapsed() < Duration::from_secs(25));
+                if waiting_for_flip && flip_wait_started.is_none() {
+                    flip_wait_started = Some(Instant::now());
+                }
+                if ready_tick && !waiting_for_flip {
+                    ready_tick = false;
+                    let skill = if cur_mode == 0 { SKILL_PUMPING } else { SKILL_REELING };
+                    c.skill_use(skill, false, false).map_err(fail_msg)?;
+                    c.pump(Duration::from_millis(250));
+                } else {
+                    c.pump(Duration::from_millis(120));
+                }
+                let pkts: Vec<(Option<u8>, Vec<u8>)> = c
+                    .packets_from(scan)
+                    .map(|p| (p.opcode, p.body.clone()))
+                    .collect();
+                scan = c.next_seq();
+                for (op, body) in pkts {
+                    if op == Some(0x1b) && catch_win == Some(true) {
+                        catch_items_pkt = Some(body);
+                        continue;
+                    }
+                    match ex_sub_opcode(&body) {
+                        Some(0x16) => {
+                            let rg = decode_ex_fishing_hp_regen(&body)
+                                .map_err(|e| fail_msg(format!("{e}")))?;
+                            if rg.object_id != obj_id {
+                                continue;
+                            }
+                            if rg.hp_mode > 1 || rg.penalty != 0 {
                                 return Err(fail_ev(
-                                    "good_use=1 did not lower fish HP",
-                                    format!("prev={prev_hp}, rg={rg:?}"),
+                                    "invalid ExFishingHpRegen (0xfe:0x16) field",
+                                    format!("{rg:?}"),
                                 ));
                             }
-                            max_hit_dmg = max_hit_dmg.max(dmg);
-                            if rg.anim == 1 {
-                                saw_pump = true;
-                            } else if rg.anim == 2 {
-                                saw_reel = true;
+                            cur_mode = rg.hp_mode;
+                            if rg.good_use == 0 {
+                                saw_tick = true;
+                                ready_tick = true;
+                            } else if rg.good_use == 1 {
+                                let dmg = prev_hp - rg.fish_hp;
+                                if dmg <= 0 {
+                                    return Err(fail_ev(
+                                        "good_use=1 did not lower fish HP",
+                                        format!("prev={prev_hp}, rg={rg:?}"),
+                                    ));
+                                }
+                                max_hit_dmg = max_hit_dmg.max(dmg);
+                                if rg.anim == 1 {
+                                    saw_pump = true;
+                                } else if rg.anim == 2 {
+                                    saw_reel = true;
+                                }
+                                if rg.fish_hp == 0 {
+                                    saw_zero_hp = true;
+                                }
                             }
-                            if rg.fish_hp == 0 {
-                                saw_zero_hp = true;
+                            prev_hp = rg.fish_hp;
+                        }
+                        Some(0x14) => {
+                            let end =
+                                decode_ex_fishing_end(&body).map_err(|e| fail_msg(format!("{e}")))?;
+                            if end.object_id != obj_id {
+                                continue;
                             }
+                            if end.is_win && !saw_zero_hp {
+                                return Err(fail_msg(
+                                    "ExFishingEnd(is_win=true) arrived before ExFishingHpRegen(fish_hp=0)",
+                                ));
+                            }
+                            catch_win = Some(end.is_win);
                         }
-                        prev_hp = rg.fish_hp;
+                        _ => {}
                     }
-                    Some(0x14) => {
-                        let end =
-                            decode_ex_fishing_end(&body).map_err(|e| fail_msg(format!("{e}")))?;
-                        if end.object_id != obj_id {
-                            continue;
-                        }
-                        if end.is_win && !saw_zero_hp {
-                            return Err(fail_msg(
-                                "ExFishingEnd(is_win=true) arrived before ExFishingHpRegen(fish_hp=0)",
-                            ));
-                        }
-                        catch_win = Some(end.is_win);
-                    }
-                    _ => {}
                 }
             }
-        }
-        if catch_win == Some(true) && catch_items_pkt.is_none() {
-            if let Ok(p) = c.wait_packet(scan, Duration::from_secs(2), |p| p.opcode == Some(0x1b)) {
-                catch_items_pkt = Some(p.body);
+            if catch_win == Some(true) && catch_items_pkt.is_none() {
+                if let Ok(p) = c.wait_packet(scan, Duration::from_secs(2), |p| p.opcode == Some(0x1b)) {
+                    catch_items_pkt = Some(p.body);
+                }
             }
+            fish_after_catch = count_extractable_fish_ro(db_path, FISH_LOOP_CHAR).map_err(fail_msg)?;
+            if catch_win == Some(false) && saw_zero_hp {
+                c.pump(Duration::from_millis(300));
+                let saw_ambush_msg = c.packets_from(cast_seq).any(|p| {
+                    p.opcode == Some(0x4a)
+                        && decode_speak(&p.body).is_ok_and(|s| s.text == FISHING_AMBUSH_MSG)
+                });
+                let ambush_mob = c
+                    .packets_from(cast_seq)
+                    .filter(|p| p.opcode == Some(0x16))
+                    .filter_map(|p| decode_npc_info(&p.body).ok())
+                    .find(|n| {
+                        let base_id = if n.npc_id >= 1_000_000 {
+                            n.npc_id - 1_000_000
+                        } else {
+                            n.npc_id
+                        };
+                        !n.dead && (13_245..=13_252).contains(&base_id)
+                    });
+                if !saw_ambush_msg || ambush_mob.is_none() || fish_after_catch != fish_before {
+                    return Err(fail_ev(
+                        "fishing catch returned win=false without verified monster ambush",
+                        format!(
+                            "attempt={attempt}, zero_hp={saw_zero_hp}, ambush_msg={saw_ambush_msg}, ambush_mob={ambush_mob:?}, fish={fish_before}->{fish_after_catch}"
+                        ),
+                    ));
+                }
+                if attempt == 5 {
+                    return Err(fail_ev(
+                        "fishing full catch loop exhausted 5 ambush retries",
+                        format!("ambush_mob={ambush_mob:?}, fish={fish_before}->{fish_after_catch}"),
+                    ));
+                }
+                let mob = ambush_mob.expect("checked is_some above");
+                let inv_wpn = request_items_list(&mut c, timeout).map_err(fail_msg)?;
+                let wpn_obj = inv_wpn
+                    .items
+                    .iter()
+                    .find(|i| i.item_id == 1)
+                    .map(|i| i.object_id)
+                    .ok_or_else(|| fail_msg("starter weapon (1) missing for ambush monster cleanup"))?;
+                c.use_item(wpn_obj).map_err(fail_msg)?;
+                c.pump(Duration::from_millis(120));
+                kill_mob_and_pickup_items(
+                    &mut c,
+                    mob.object_id,
+                    mob.x,
+                    mob.y,
+                    mob.z,
+                    &[],
+                    Duration::from_secs(30),
+                )
+                .map_err(|e| fail_ev("failed clearing fishing ambush monster", e))?;
+                let seq_rerod = c.next_seq();
+                c.use_item(rod_obj).map_err(fail_msg)?;
+                let rerod_pkt = c
+                    .wait_packet(seq_rerod, timeout, |p| p.opcode == Some(0x1b))
+                    .map_err(|e| fail_ev("re-equip fishing rod after ambush missing 0x1b", e))?;
+                let rerod_inv = decode_items_list(&rerod_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+                if !rerod_inv.items.iter().any(|i| i.object_id == rod_obj && i.equipped) {
+                    return Err(fail_msg("fishing rod 6530 was not re-equipped after ambush"));
+                }
+                ambush_retries += 1;
+                continue;
+            }
+            if catch_win != Some(true)
+                || !saw_tick
+                || !saw_pump
+                || !saw_reel
+                || !saw_zero_hp
+                || max_hit_dmg < 76
+                || fish_after_catch != fish_before + 1
+            {
+                return Err(fail_ev(
+                    "fishing full catch loop verification failed",
+                    format!(
+                        "attempt={attempt}, win={catch_win:?}, tick={saw_tick}, pump={saw_pump}, reel={saw_reel}, zero_hp={saw_zero_hp}, max_hit_dmg={max_hit_dmg}, fish={fish_before}->{fish_after_catch}"
+                    ),
+                ));
+            }
+            landed_peaceful = true;
+            break;
         }
-        let fish_after_catch = count_extractable_fish_ro(db_path, FISH_LOOP_CHAR).map_err(fail_msg)?;
-        if catch_win != Some(true)
-            || !saw_tick
-            || !saw_pump
-            || !saw_reel
-            || !saw_zero_hp
-            || max_hit_dmg < 76
-            || fish_after_catch != fish_before + 1
-        {
-            return Err(fail_ev(
-                "fishing full catch loop verification failed",
-                format!(
-                    "win={catch_win:?}, tick={saw_tick}, pump={saw_pump}, reel={saw_reel}, zero_hp={saw_zero_hp}, max_hit_dmg={max_hit_dmg}, fish={fish_before}->{fish_after_catch}"
-                ),
-            ));
+        if !landed_peaceful {
+            return Err(fail_msg("fishing full catch loop did not land a peaceful catch"));
         }
 
         // Verify caught fish appears in ItemsList (0x1b) and extracts cleanly on UseItem.
@@ -2137,7 +2271,7 @@ fn check_fishing_full_catch_loop(
         }
 
         Ok(format!(
-            "Fishing full catch loop verified live: line_break(3strikes,is_win=false,lure=2->1), catch(shot_dmg={max_hit_dmg},pump={saw_pump},reel={saw_reel},zero_hp=true,is_win=true,lure=1->0,fish_id={}), extract=OK, 0-lure-guard=OK",
+            "Fishing full catch loop verified live: line_break(3strikes,is_win=false,lure=2->1), catch(shot_dmg={max_hit_dmg},pump={saw_pump},reel={saw_reel},zero_hp=true,is_win=true,lure=1->0,ambush_retries={ambush_retries},fish_id={}), extract=OK, 0-lure-guard=OK",
             caught_fish.item_id
         ))
     })();
@@ -6821,18 +6955,42 @@ fn dist_2d_i32(ax: i32, ay: i32, bx: i32, by: i32) -> f64 {
     (dx * dx + dy * dy).sqrt()
 }
 
-fn find_nearest_npc_in_history(client: &C4WireClient, since_seq: u64, filter_id: Option<i32>) -> Option<(i32, i32, i32, i32, i32, String)> {
-    let mut best = None;
+fn find_nearest_npc_in_history(
+    client: &C4WireClient,
+    since_seq: u64,
+    near: (i32, i32, i32),
+    filter_id: Option<i32>,
+) -> Option<(i32, i32, i32, i32, i32, String)> {
+    let mut live: std::collections::BTreeMap<i32, (i32, i32, i32, i32, String)> =
+        std::collections::BTreeMap::new();
     for pkt in client.packets_from(since_seq) {
-        if pkt.opcode == Some(0x16) {
-            if let Ok(info) = decode_npc_info(&pkt.body) {
-                if !info.dead && filter_id.is_none_or(|want| info.npc_id == want || info.npc_id == want + 1_000_000) {
-                    best = Some((info.object_id, info.npc_id, info.x, info.y, info.z, info.name));
-                }
+        if pkt.opcode == Some(0x12)
+            && let Ok(oid) = decode_delete_object_id(&pkt.body)
+        {
+            live.remove(&oid);
+        } else if pkt.opcode == Some(0x16)
+            && let Ok(info) = decode_npc_info(&pkt.body)
+        {
+            if info.dead {
+                live.remove(&info.object_id);
+            } else if filter_id
+                .is_none_or(|want| info.npc_id == want || info.npc_id == want + 1_000_000)
+            {
+                live.insert(
+                    info.object_id,
+                    (info.npc_id, info.x, info.y, info.z, info.name),
+                );
             }
         }
     }
-    best
+    live.into_iter()
+        .min_by_key(|(_, (_, x, y, z, _))| {
+            let dx = i128::from(*x) - i128::from(near.0);
+            let dy = i128::from(*y) - i128::from(near.1);
+            let dz = i128::from(*z) - i128::from(near.2);
+            dx * dx + dy * dy + dz * dz
+        })
+        .map(|(oid, (npc_id, x, y, z, name))| (oid, npc_id, x, y, z, name))
 }
 
 fn equip_admin_weapon(
@@ -7179,7 +7337,9 @@ fn check_d8_seven_signs_full_live_cycle(
             timeout,
         )
         .map_err(fail_msg)?;
-        let Some((mob_oid, _, mx, my, mz, _)) = find_nearest_npc_in_history(&c1, seq_cat.saturating_sub(1), Some(1170)) else {
+        let Some((mob_oid, _, mx, my, mz, _)) =
+            find_nearest_npc_in_history(&c1, seq_cat.saturating_sub(1), NECRO_LITH_MEDIUM_SPOT, Some(1170))
+        else {
             return Err(fail_ev("Lith Medium (1170) not visible in Catacomb", format!("spot={NECRO_LITH_MEDIUM_SPOT:?}")));
         };
         admin_teleport_and_appear(&mut c1, mx + 25, my, mz, timeout).map_err(fail_msg)?;
@@ -7304,10 +7464,17 @@ fn check_d8_seven_signs_full_live_cycle(
         // Kill a spawned Festival mob together as a 2-player party for Blood Offerings (5901) and submit score.
         // Prefer 12663 (Lv 76 Offering of Forbidden Path, 4297 HP, 454 P.Def) for fast party kill inside the 13.5s window.
         c1.pump(Duration::from_millis(150));
-        admin_teleport_and_appear(&mut c1, -79_187, 109_528, -4_895, timeout).ok();
-        let fest_mob = find_nearest_npc_in_history(&c1, fest_seq, Some(12_663))
-            .or_else(|| (12_662..=12_671).find_map(|id| find_nearest_npc_in_history(&c1, fest_seq, Some(id))))
-            .or_else(|| find_nearest_npc_in_history(&c1, fest_seq, None).filter(|m| m.5.contains("Offering")));
+        let fest_spot = (-79_187, 109_528, -4_895);
+        admin_teleport_and_appear(&mut c1, fest_spot.0, fest_spot.1, fest_spot.2, timeout).ok();
+        let fest_mob = find_nearest_npc_in_history(&c1, fest_seq, fest_spot, Some(12_663))
+            .or_else(|| {
+                (12_662..=12_671)
+                    .find_map(|id| find_nearest_npc_in_history(&c1, fest_seq, fest_spot, Some(id)))
+            })
+            .or_else(|| {
+                find_nearest_npc_in_history(&c1, fest_seq, fest_spot, None)
+                    .filter(|m| m.5.contains("Offering"))
+            });
         let Some((fm_oid, _, fx, fy, fz, fm_name)) = fest_mob else {
             return Err(fail_msg("No Festival Offering mob spawned after registration"));
         };
@@ -7859,7 +8026,14 @@ fn check_d8_dimensional_rift_full_run(
                 }
                 saw_jump = true;
                 c1.pump(Duration::from_millis(250));
-                if find_nearest_npc_in_history(&c1, seq_jump, Some(ANAKAZEL_RECRUIT_ID)).is_some() {
+                if find_nearest_npc_in_history(
+                    &c1,
+                    seq_jump,
+                    (jtp.x, jtp.y, jtp.z),
+                    Some(ANAKAZEL_RECRUIT_ID),
+                )
+                .is_some()
+                {
                     saw_anakazel = true;
                 }
                 let jump_gk_id = c1
@@ -7946,7 +8120,7 @@ fn check_d8_dimensional_rift_full_run(
                 }
                 last_room_pos = (jt.x, jt.y, jt.z);
                 c1.pump(Duration::from_millis(200));
-                if find_nearest_npc_in_history(&c1, seq_jr, Some(ANAKAZEL_RECRUIT_ID)).is_some() {
+                if find_nearest_npc_in_history(&c1, seq_jr, last_room_pos, Some(ANAKAZEL_RECRUIT_ID)).is_some() {
                     saw_anakazel = true;
                 }
                 let jump_gk_id = c1
@@ -8283,8 +8457,14 @@ fn check_d8_olympiad_live_1v1_match(
                 format!("sends={sends}, 0x05_atk={atk_pkts}, 0x25_af={af_pkts}, 0x06_die={die_pkts}, 0x29_ui={ui_pkts}"),
             ));
         }
+        let _ = c1.wait_packet(seq_combat, Duration::from_secs(2), |p| {
+            decode_ex_olympiad_mode(&p.body).ok() == Some(0)
+        });
         c2.pump(Duration::from_millis(300));
-        c3.pump(Duration::from_millis(300));
+        let _ = c3.wait_packet(seq_obs, Duration::from_secs(2), |p| {
+            decode_ex_olympiad_mode(&p.body).ok() == Some(0)
+        });
+        c3.pump(Duration::from_millis(150));
         let c1_exit_mode = c1.packets_from(seq_combat).filter_map(|p| decode_ex_olympiad_mode(&p.body).ok()).last();
         let c3_exit_mode = c3.packets_from(seq_obs).filter_map(|p| decode_ex_olympiad_mode(&p.body).ok()).last();
         let f1_hud_hp_drop = c1
@@ -8852,7 +9032,7 @@ fn check_d8_noblesse_full_live_flow(
         let seq_qa_loc = c1.next_seq();
         admin_teleport_and_appear(&mut c1, qa_spot.0, qa_spot.1, qa_spot.2, timeout).map_err(fail_msg)?;
         c1.pump(Duration::from_millis(350));
-        let (qa_obj, _, qx, qy, qz, _) = find_nearest_npc_in_history(&c1, seq_qa_loc, Some(12_001))
+        let (qa_obj, _, qx, qy, qz, _) = find_nearest_npc_in_history(&c1, seq_qa_loc, qa_spot, Some(12_001))
             .ok_or_else(|| fail_msg("Queen Ant 12001 missing for 4215 debuff death test"))?;
         select_target(&mut c1, qa_obj, qx, qy, qz, timeout)
             .map_err(|e| fail_ev("c1 select_target Queen Ant failed", e))?;
@@ -9476,7 +9656,7 @@ fn check_d8_grand_epic_bosses_live(
                 let seq = c1.next_seq();
                 admin_teleport_and_appear(&mut c1, bx, by, bz, timeout).map_err(fail_msg)?;
                 c1.pump(Duration::from_millis(350));
-                if let Some(info) = find_nearest_npc_in_history(&c1, seq, Some(boss_id as i32)) {
+                if let Some(info) = find_nearest_npc_in_history(&c1, seq, (bx, by, bz), Some(boss_id as i32)) {
                     found = Some(info);
                     break;
                 }
@@ -9587,7 +9767,7 @@ fn check_d8_grand_epic_bosses_live(
         let seq_qa_re = c1.next_seq();
         admin_teleport_and_appear(&mut c1, -21_610, 181_594, -5_734, timeout).map_err(fail_msg)?;
         c1.pump(Duration::from_millis(350));
-        let (qa_obj, _, qx, qy, qz, _) = find_nearest_npc_in_history(&c1, seq_qa_re, Some(12_001))
+        let (qa_obj, _, qx, qy, qz, _) = find_nearest_npc_in_history(&c1, seq_qa_re, (-21_610, 181_594, -5_734), Some(12_001))
             .ok_or_else(|| fail_msg("Queen Ant 12001 missing on re-entry"))?;
         select_target(&mut c1, qa_obj, qx, qy, qz, timeout)
             .map_err(|e| fail_ev("select_target Queen Ant 12001 failed", e))?;
@@ -9633,7 +9813,7 @@ fn check_d8_grand_epic_bosses_live(
         let seq_c2_qa = c2.next_seq();
         admin_teleport_and_appear(&mut c2, -21_610, 181_594, -5_734, timeout).map_err(fail_msg)?;
         c2.pump(Duration::from_millis(350));
-        let (qa_obj2, _, qx2, qy2, qz2, _) = find_nearest_npc_in_history(&c2, seq_c2_qa, Some(12_001))
+        let (qa_obj2, _, qx2, qy2, qz2, _) = find_nearest_npc_in_history(&c2, seq_c2_qa, (-21_610, 181_594, -5_734), Some(12_001))
             .ok_or_else(|| fail_msg("Queen Ant 12001 missing for c2"))?;
         select_target(&mut c2, qa_obj2, qx2, qy2, qz2, timeout)
             .map_err(|e| fail_ev("c2 select_target Queen Ant 12001 failed", e))?;
@@ -9745,7 +9925,8 @@ fn check_d8_grand_epic_bosses_live(
             let seq_sp = raider.client.next_seq();
             admin_teleport_and_appear(&mut raider.client, sx, stand_spot.1, stand_spot.2, timeout).map_err(fail_msg)?;
             raider.client.pump(Duration::from_millis(200));
-            let (oid, _, cx, cy, cz, _) = find_nearest_npc_in_history(&raider.client, seq_sp, Some(12_052))
+            let (oid, _, cx, cy, cz, _) =
+                find_nearest_npc_in_history(&raider.client, seq_sp, (sx, stand_spot.1, stand_spot.2), Some(12_052))
                 .ok_or_else(|| fail_ev("Core 12052 missing for raider", raider.name.clone()))?;
             core_obj = Some(oid);
             core_pos = (cx, cy, cz);
@@ -9959,13 +10140,13 @@ fn check_d8_grand_epic_bosses_live(
         let seq_core_re = c_re.next_seq();
         admin_teleport_and_appear(&mut c_re, core_spot.0, core_spot.1, core_spot.2, timeout).map_err(fail_msg)?;
         c_re.pump(Duration::from_millis(400));
-        if find_nearest_npc_in_history(&c_re, seq_core_re, Some(12_052)).is_some() {
+        if find_nearest_npc_in_history(&c_re, seq_core_re, core_spot, Some(12_052)).is_some() {
             return Err(fail_msg("killed Core (12052) falsely respawned after restart"));
         }
         let seq_qa_post = c_re.next_seq();
         admin_teleport_and_appear(&mut c_re, -21_610, 181_594, -5_734, timeout).map_err(fail_msg)?;
         c_re.pump(Duration::from_millis(400));
-        if find_nearest_npc_in_history(&c_re, seq_qa_post, Some(12_001)).is_none() {
+        if find_nearest_npc_in_history(&c_re, seq_qa_post, (-21_610, 181_594, -5_734), Some(12_001)).is_none() {
             return Err(fail_msg("alive Queen Ant (12001) vanished after restart"));
         }
         let _ = c_re.logout_graceful(Duration::from_secs(2));
