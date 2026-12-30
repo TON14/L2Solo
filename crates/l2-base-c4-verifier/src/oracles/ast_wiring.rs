@@ -625,6 +625,8 @@ struct RefVisitor<'a> {
     refs: AstRefs,
     /// Local variable/param bindings that shadow same-name module functions/consts.
     locals: Vec<String>,
+    /// Enclosing `impl` target type leaf name for resolving `Self::...` paths.
+    impl_ty: Option<String>,
 }
 
 impl<'a> RefVisitor<'a> {
@@ -647,6 +649,7 @@ impl<'a> RefVisitor<'a> {
             globs: base_globs,
             refs,
             locals: Vec::new(),
+            impl_ty: None,
         }
     }
 
@@ -696,6 +699,16 @@ impl<'a> RefVisitor<'a> {
             return Some((
                 self.current_crate.to_string(),
                 join_mod_path(&prefix, &segs[idx..].join("::")),
+            ));
+        }
+        if first == "Self" {
+            if segs.len() < 2 {
+                return None;
+            }
+            let ty = self.impl_ty.as_deref()?;
+            return Some((
+                self.current_crate.to_string(),
+                join_mod_path(self.current_mod, &format!("{ty}::{}", segs[1..].join("::"))),
             ));
         }
         if self.known_crates.contains(first) {
@@ -898,6 +911,43 @@ impl<'ast> Visit<'ast> for RefVisitor<'_> {
             return;
         }
         visit::visit_item(self, node);
+    }
+
+    fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
+        if !attrs_keep(&node.attrs, self.strip_bots) {
+            return;
+        }
+        let saved = self.impl_ty.clone();
+        self.impl_ty = impl_self_type_leaf(&node.self_ty);
+        visit::visit_item_impl(self, node);
+        self.impl_ty = saved;
+    }
+
+    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+        if !attrs_keep(&node.attrs, self.strip_bots) {
+            return;
+        }
+        let saved = self.impl_ty.take();
+        visit::visit_item_mod(self, node);
+        self.impl_ty = saved;
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        if !attrs_keep(&node.attrs, self.strip_bots) {
+            return;
+        }
+        let saved = self.impl_ty.take();
+        visit::visit_item_fn(self, node);
+        self.impl_ty = saved;
+    }
+
+    fn visit_item_trait(&mut self, node: &'ast syn::ItemTrait) {
+        if !attrs_keep(&node.attrs, self.strip_bots) {
+            return;
+        }
+        let saved = self.impl_ty.take();
+        visit::visit_item_trait(self, node);
+        self.impl_ty = saved;
     }
 
     fn visit_expr(&mut self, node: &'ast Expr) {
@@ -1560,6 +1610,7 @@ fn index_core_items(
                             bindings.clone(),
                             globs.clone(),
                         );
+                        visitor.impl_ty = ty_leaf.clone();
                         visitor.locals = fn_param_locals(&m.sig);
                         if let Some(tk) = &ty_key {
                             visitor
@@ -2843,6 +2894,86 @@ mod tests {
         assert!(
             !unwired.contains(&"StageType::as_str"),
             "StageType::as_str falsely cross-matched check_b's s.as_str(): {unwired:?}"
+        );
+    }
+
+    #[test]
+    fn ast_tracks_self_assoc_calls_in_impl_and_trait_impl_blocks() {
+        struct TempGuard(PathBuf);
+        impl Drop for TempGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "l2-ast-wiring-self-{}-{nonce}",
+            std::process::id()
+        ));
+        let _guard = TempGuard(base.clone());
+        let rules_dir = base.join("crates/l2-c4-rules-core/src");
+        let core_dir = base.join("crates/l2-stat-core/src");
+        let hot_dir = base.join("crates/l2-hot-world-core/src");
+        let server_dir = base.join("crates/l2-server/src");
+        let oracle_dir = base.join("crates/l2-base-c4-verifier/src/oracles");
+        for d in [&rules_dir, &core_dir, &hot_dir, &server_dir, &oracle_dir] {
+            fs::create_dir_all(d).expect("mkdir");
+        }
+        fs::write(rules_dir.join("lib.rs"), "").expect("write rules");
+        fs::write(
+            core_dir.join("lib.rs"),
+            "pub fn via_self() -> f64 { 1.5 }\n\
+             pub fn via_trait_self() -> f64 { 1.1 }\n\
+             pub fn dead_via_self() -> f64 { 0.7 }\n",
+        )
+        .expect("write stat core");
+        fs::write(
+            hot_dir.join("lib.rs"),
+            "pub trait Stepper { fn run(&self) -> f64; }\n\
+             pub struct HotGrid;\n\
+             impl HotGrid {\n\
+               pub fn step(&self) -> f64 {\n\
+                 fn inner() -> f64 { Self::dead_helper() }\n\
+                 let _ = inner;\n\
+                 Self::live_helper()\n\
+               }\n\
+               fn live_helper() -> f64 { l2_stat_core::via_self() }\n\
+               fn dead_helper() -> f64 { l2_stat_core::dead_via_self() }\n\
+               fn trait_helper() -> f64 { l2_stat_core::via_trait_self() }\n\
+             }\n\
+             impl Stepper for HotGrid {\n\
+               fn run(&self) -> f64 { Self::trait_helper() }\n\
+             }\n",
+        )
+        .expect("write hot world core");
+        fs::write(
+            server_dir.join("lib.rs"),
+            "use l2_hot_world_core::{HotGrid, Stepper};\n\
+             pub fn boot(g: &HotGrid) -> f64 { g.step() + g.run() }\n",
+        )
+        .expect("write server");
+        fs::write(
+            oracle_dir.join("sample.rs"),
+            "pub fn check() -> f64 {\n\
+               l2_stat_core::via_self() + l2_stat_core::via_trait_self() + l2_stat_core::dead_via_self()\n\
+             }\n",
+        )
+        .expect("write oracle");
+
+        let res = scan_unwired_rules_core(&base);
+        assert!(res.error.is_none(), "unexpected error: {:?}", res.error);
+        let unwired: Vec<&str> = res.unwired.iter().map(|u| u.name.as_str()).collect();
+        assert!(!unwired.contains(&"via_self"), "via_self falsely unwired: {unwired:?}");
+        assert!(
+            !unwired.contains(&"via_trait_self"),
+            "via_trait_self falsely unwired: {unwired:?}"
+        );
+        assert!(
+            unwired.contains(&"dead_via_self"),
+            "dead_via_self must stay unwired: {unwired:?}"
         );
     }
 }
