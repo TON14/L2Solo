@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex};
 
 use l2_bot_ai_core::combat_policy::rest_limits;
 use l2_bot_economy_core::craft_shop_enchant::{
-    craft_station_at, CRAFT_STATION_COUNT, MAX_PUBLIC_RECIPES,
+    can_attempt_safe_enchant, category_of_kind, craft_station_at, is_safe_level, resolve_scroll,
+    safe_cap, scroll_enchants, valid_enchant_target, EnchantGrade, EquippedInstance,
+    InventorySummaryItem, ItemCategory, SafeEnchantConfig, SafeEnchantState, ScrollTarget,
+    ScrollType, CRAFT_STATION_COUNT, ENCHANT_SCROLLS, MAX_PUBLIC_RECIPES,
 };
 use l2_bot_economy_core::market_counters::is_valid_town;
 use l2_bot_economy_core::market_town_policy::{
@@ -40,8 +43,13 @@ use l2_cold_resolver_core::cold_seeder_gov::base_for_index;
 use l2_population_state_core::party_status_retention::normalize_membership;
 use l2_spot_eval_core::town_ways::flat_dist;
 use l2_wish_core::admit::{admit_gear, AdmitParams};
+use l2_c4_rules_core::is_magic_weapon;
 use l2_cold_world_core::rewards::{calc_acquired_exp, mob_experience_rewards};
 use l2_cold_world_core::rng::{ColdRng, FastRng};
+use l2_items_core::enchant_rules::{
+    break_crystal_yield, crystal_id_for_grade, enchant_category, enchant_chance, is_safe_enchant,
+    max_enchant_for, EnchantScrollType,
+};
 use l2_progression_verified::resolve_exp_progression;
 use l2_trade_core::board_index::{compare_lines, BoardLine};
 use l2_world_data::ADENA_ITEM_ID;
@@ -50,8 +58,9 @@ use serde_json::{json, Value};
 
 use crate::data_loader::{ClanHallDef, LoadedWorldData};
 use crate::persistence::{
-    AddItemSpec, AfkShopPlacement, AfkTradeLineRow, BotLifeRow, ClanHallRow, ColdAfkSellSettlement,
-    EquipStateChange, NewAfkTradeLineSpec, NewAfkTradeShopSpec, WarehouseLineSpec, WorldStore,
+    AddItemSpec, AfkShopPlacement, AfkTradeLineRow, BotEnchantOutcome, BotEnchantRequest,
+    BotLifeRow, ClanHallRow, ColdAfkSellSettlement, EquipStateChange, ItemRecord,
+    NewAfkTradeLineSpec, NewAfkTradeShopSpec, WarehouseLineSpec, WorldStore,
     WAREHOUSE_DEPOSIT_FEE_PER_SLOT,
 };
 use crate::warehouse_limits::CLAN_WAREHOUSE_SHARED_CAPACITY;
@@ -123,6 +132,318 @@ pub(super) const RESOLVE_MS: i64 = 5_000;
 const PERSIST_INTERVAL_MS: i64 = 15_000;
 const CWH_REVIEW_INTERVAL_MS: i64 = 120_000;
 const CH_REVIEW_INTERVAL_MS: i64 = 180_000;
+const ENCHANT_REVIEW_INTERVAL_MS: i64 = 180_000;
+const BOT_ENCHANT_MAX_PER_REVIEW: usize = 24;
+const BOT_ENCHANT_OVER_STEPS: i32 = 3;
+const BOT_ENCHANT_MIN_ADENA_TO_SCAN: i64 = 16_000;
+
+/// Returns the authentic C4 enchant scroll price from loaded `data/Items/Others/others.json`
+/// templates, falling back to the matching explicit reference table only when a minimal
+/// test fixture omits template prices (`price <= 0`).
+fn bot_enchant_scroll_price(world: &LoadedWorldData, scroll_self_id: i32) -> i64 {
+    if let Ok(id) = u32::try_from(scroll_self_id)
+        && let Some(tmpl) = world.static_world.get_item(id)
+        && tmpl.price.is_finite()
+        && tmpl.price >= 1.0
+    {
+        #[allow(clippy::cast_possible_truncation)]
+        return tmpl.price.round().clamp(1.0, i32::MAX as f64) as i64;
+    }
+    match scroll_self_id {
+        955 => 50_000,    // Scroll: Enchant Weapon (Grade D)
+        956 => 6_000,     // Scroll: Enchant Armor (Grade D)
+        951 => 110_000,   // Scroll: Enchant Weapon (Grade C)
+        952 => 15_000,    // Scroll: Enchant Armor (Grade C)
+        947 => 500_000,   // Scroll: Enchant Weapon (Grade B)
+        948 => 80_000,    // Scroll: Enchant Armor (Grade B)
+        729 => 1_800_000, // Scroll: Enchant Weapon (Grade A)
+        730 => 240_000,   // Scroll: Enchant Armor (Grade A)
+        959 => 5_000_000, // Scroll: Enchant Weapon (Grade S)
+        960 => 500_000,   // Scroll: Enchant Armor (Grade S)
+        _ => 0,
+    }
+}
+
+/// Returns the authentic C4 replacement cost for an equipped item from loaded item
+/// templates, with an explicit grade/category fallback only for minimal fixtures.
+fn bot_item_replacement_price(
+    world: &LoadedWorldData,
+    self_id: u32,
+    grade: EnchantGrade,
+    is_weapon: bool,
+) -> i64 {
+    if let Some(tmpl) = world.static_world.get_item(self_id)
+        && tmpl.price.is_finite()
+        && tmpl.price >= 1.0
+    {
+        #[allow(clippy::cast_possible_truncation)]
+        return tmpl.price.round().clamp(1.0, i32::MAX as f64) as i64;
+    }
+    match (grade, is_weapon) {
+        (EnchantGrade::D, true) => 200_000,
+        (EnchantGrade::D, false) => 50_000,
+        (EnchantGrade::C, true) => 1_000_000,
+        (EnchantGrade::C, false) => 200_000,
+        (EnchantGrade::B, true) => 4_000_000,
+        (EnchantGrade::B, false) => 800_000,
+        (EnchantGrade::A, true) => 12_000_000,
+        (EnchantGrade::A, false) => 2_500_000,
+        (EnchantGrade::S, true) => 40_000_000,
+        (EnchantGrade::S, false) => 8_000_000,
+        (EnchantGrade::None, _) => 0,
+    }
+}
+
+/// Small grade-tiered personal Adena reserve kept by bots when enchanting so
+/// enchanting never drains a bot down to 0 Adena.
+fn bot_enchant_personal_reserve(grade: EnchantGrade) -> i64 {
+    match grade {
+        EnchantGrade::D => 10_000,
+        EnchantGrade::C => 50_000,
+        EnchantGrade::B | EnchantGrade::A | EnchantGrade::S => 200_000,
+        EnchantGrade::None => i64::MAX,
+    }
+}
+
+/// Selects the highest-priority valid equipped item enchant action for `bot`:
+/// safe enchants before over-enchants, weapons before armor before accessories,
+/// and lowest current enchant level first. Reuses `craft_shop_enchant` for scroll
+/// lookup/target validation/safe-enchant guards and `l2_items_core::enchant_rules`
+/// for canonical C4 rates and crystallization yields.
+fn plan_bot_enchant_request(
+    world: &LoadedWorldData,
+    enchant_cfg: &l2_items_core::enchant_rules::EnchantConfig,
+    bot: &BotState,
+    items: &[ItemRecord],
+    now_ms: i64,
+    rng_seq: &mut u64,
+) -> Option<BotEnchantRequest> {
+    let safe_cfg = SafeEnchantConfig {
+        safe_max: f64::from(enchant_cfg.safe_max),
+        safe_max_full: f64::from(enchant_cfg.safe_max_full),
+        max_weapon: f64::from(enchant_cfg.max_weapon),
+        max_armor: f64::from(enchant_cfg.max_armor),
+        max_accessory: f64::from(enchant_cfg.max_accessory),
+    };
+    let mut best: Option<((u8, u8, i32, i64), BotEnchantRequest)> = None;
+    for item in items {
+        if !item.equipped || item.amount != 1 {
+            continue;
+        }
+        if crate::game_server::olympiad::is_hero_weapon_unenchantable(item.self_id)
+            || crate::game_server::olympiad::is_hero_circlet(item.self_id)
+            || crate::game_server::olympiad::is_noblesse_tiara(item.self_id)
+        {
+            continue;
+        }
+        let Some(tmpl) = world.static_world.get_item(item.self_id) else {
+            continue;
+        };
+        let Some(meta) = world.static_world.get_item_meta(item.self_id) else {
+            continue;
+        };
+        let Some(cat) = category_of_kind(&meta.kind) else {
+            continue;
+        };
+        let Some(ecat) = enchant_category(&meta.kind) else {
+            continue;
+        };
+        let grade = EnchantGrade::from_rank_str(&meta.rank);
+        if grade == EnchantGrade::None {
+            continue;
+        }
+        let expected_target = match cat {
+            ItemCategory::Weapon => ScrollTarget::Weapon,
+            ItemCategory::Armor | ItemCategory::Accessory => ScrollTarget::Armor,
+        };
+        let Some(scroll) = ENCHANT_SCROLLS
+            .iter()
+            .copied()
+            .find(|s| {
+                s.scroll_type == ScrollType::Normal
+                    && s.grade == grade
+                    && s.target == expected_target
+            })
+            .and_then(|s| resolve_scroll(s.self_id))
+        else {
+            continue;
+        };
+        if !valid_enchant_target(
+            Some(cat),
+            grade,
+            item.self_id as i32,
+            item.amount as f64,
+            scroll,
+        ) {
+            continue;
+        }
+        let canonical_slot = crate::game_server::items::item_canonical_slot(world, item);
+        let safe_limit = safe_cap(cat, canonical_slot, &safe_cfg);
+        let hard_max = max_enchant_for(ecat, enchant_cfg);
+        let target_cap = safe_limit
+            .saturating_add(BOT_ENCHANT_OVER_STEPS)
+            .min(hard_max);
+        let cur_enchant = i32::from(item.enchant.max(0));
+        if cur_enchant >= target_cap || cur_enchant >= hard_max {
+            continue;
+        }
+        let is_safe = is_safe_level(cat, canonical_slot, cur_enchant, &safe_cfg)
+            && is_safe_enchant(
+                Some(ecat.as_str()),
+                canonical_slot,
+                cur_enchant,
+                enchant_cfg.safe_max,
+                enchant_cfg.safe_max_full,
+            );
+        if is_safe && scroll_enchants(Some(scroll)) {
+            let safe_state = SafeEnchantState {
+                character_id: bot.id,
+                phase: bot.phase.clone(),
+                level: f64::from(bot.level),
+                adena: bot.adena as f64,
+                inventory: vec![
+                    InventorySummaryItem {
+                        self_id: item.self_id as i32,
+                        amount: item.amount as f64,
+                        enchant: f64::from(cur_enchant),
+                        equipped: true,
+                        slot: canonical_slot,
+                        equipped_slots: vec![canonical_slot],
+                        equipped_count: 1.0,
+                        instances: Some(vec![EquippedInstance {
+                            equipped: true,
+                            enchant: f64::from(cur_enchant),
+                            slot: canonical_slot,
+                        }]),
+                        kind: meta.kind.clone(),
+                        rank: meta.rank.clone(),
+                    },
+                    InventorySummaryItem {
+                        self_id: scroll.self_id,
+                        amount: 1.0,
+                        enchant: 0.0,
+                        equipped: false,
+                        slot: 0,
+                        equipped_slots: Vec::new(),
+                        equipped_count: 0.0,
+                        instances: None,
+                        kind: "Other.Scroll".to_string(),
+                        rank: String::new(),
+                    },
+                ],
+            };
+            if !can_attempt_safe_enchant(&safe_state) {
+                continue;
+            }
+        }
+        let scroll_cost = bot_enchant_scroll_price(world, scroll.self_id);
+        if scroll_cost <= 0 {
+            continue;
+        }
+        let is_weapon = cat == ItemCategory::Weapon;
+        let replacement_cost = bot_item_replacement_price(world, item.self_id, grade, is_weapon);
+        let required_cost = if is_safe {
+            scroll_cost
+        } else {
+            if replacement_cost <= 0 {
+                continue;
+            }
+            scroll_cost.saturating_add(replacement_cost)
+        };
+        let personal_reserve = bot_enchant_personal_reserve(grade);
+        if bot.adena < personal_reserve.saturating_add(required_cost) {
+            continue;
+        }
+        let is_magic = is_weapon
+            && is_magic_weapon(
+                item.self_id,
+                crate::game_server::packets::rules_weapon_kind_id(&meta.kind),
+                tmpl.p_atk,
+                tmpl.m_atk,
+            );
+        let grade_id = match grade {
+            EnchantGrade::D => 1,
+            EnchantGrade::C => 2,
+            EnchantGrade::B => 3,
+            EnchantGrade::A => 4,
+            EnchantGrade::S => 5,
+            EnchantGrade::None => 0,
+        };
+        let is_full_body = cat == ItemCategory::Armor && canonical_slot == 15;
+        let chance_pct = if is_safe {
+            100.0
+        } else {
+            enchant_chance(
+                ecat,
+                EnchantScrollType::Normal,
+                is_magic,
+                grade_id,
+                is_full_body,
+                cur_enchant,
+                enchant_cfg,
+            )
+        };
+        if !(chance_pct.is_finite() && chance_pct > 0.0) {
+            continue;
+        }
+        let crystal_self_id = crystal_id_for_grade(grade.as_upper()).unwrap_or(0);
+        let crystal_amount = if is_safe || crystal_self_id == 0 {
+            0
+        } else {
+            i64::from(break_crystal_yield(
+                tmpl.cristals,
+                grade.as_upper(),
+                is_weapon,
+                is_full_body,
+                cur_enchant,
+            ))
+        };
+        let crystal_name = if crystal_amount > 0 {
+            world
+                .item_wire
+                .get(&crystal_self_id)
+                .map(|w| w.name.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let rank_key = (u8::from(!is_safe), cat.plan_priority(), cur_enchant, item.id);
+        let max_enchant = target_cap.min(i32::from(i16::MAX)) as i16;
+        if best.as_ref().is_none_or(|(best_key, _)| rank_key < *best_key) {
+            let seq = *rng_seq;
+            *rng_seq = rng_seq.wrapping_add(1);
+            let h = hash64(
+                (bot.id as u64)
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ (item.id as u64).rotate_left(17)
+                    ^ (now_ms as u64).rotate_left(31)
+                    ^ seq,
+            );
+            let roll_pct = ((h >> 11) as f64) / ((1u64 << 53) as f64) * 100.0;
+            best = Some((
+                rank_key,
+                BotEnchantRequest {
+                    character_id: bot.id,
+                    target_item_id: item.id,
+                    target_self_id: item.self_id,
+                    expected_enchant: item.enchant.max(0),
+                    scroll_cost,
+                    replacement_cost,
+                    is_safe,
+                    roll_pct,
+                    chance_pct,
+                    max_enchant,
+                    crystal_self_id,
+                    crystal_name,
+                    crystal_amount,
+                    live_adena_snapshot: None,
+                    now_ms,
+                },
+            ));
+        }
+    }
+    best.map(|(_, req)| req)
+}
 const CH_RENT_PREFUND_SEC: i64 = 86_400;
 const BOT_LEADER_PERSONAL_RESERVE: i64 = 1_000_000;
 const BOT_CWH_MIN_DEPOSIT: i64 = 100_000;
@@ -894,6 +1215,9 @@ pub(in crate::game_server) struct LivingWorld {
     pub next_clan_review_ms: i64,
     pub next_cwh_review_ms: i64,
     pub next_ch_review_ms: i64,
+    pub next_enchant_review_ms: i64,
+    enchant_review_cursor: usize,
+    enchant_rng_seq: u64,
     pub next_siege_tick_ms: i64,
     #[cfg(test)]
     pub cleared_siege_registrations: Vec<u32>,
@@ -1960,6 +2284,7 @@ impl LivingWorld {
         self.next_clan_review_ms = now_ms + config.clan_simulation.resolve_interval_ms.max(1_000) as i64;
         self.next_cwh_review_ms = now_ms + CWH_REVIEW_INTERVAL_MS;
         self.next_ch_review_ms = now_ms + CH_REVIEW_INTERVAL_MS;
+        self.next_enchant_review_ms = now_ms + ENCHANT_REVIEW_INTERVAL_MS;
         self.next_party_ms = now_ms + 10_000;
         self.next_siege_tick_ms = now_ms + 1_000;
         self.next_raid_review_ms = now_ms + 30_000;
@@ -3590,6 +3915,10 @@ impl LivingWorld {
             self.review_clan_halls(world, config, store, now_ms);
             self.next_ch_review_ms = now_ms + CH_REVIEW_INTERVAL_MS;
         }
+        if now_ms >= self.next_enchant_review_ms {
+            self.review_bot_enchanting(world, config, store, now_ms);
+            self.next_enchant_review_ms = now_ms + ENCHANT_REVIEW_INTERVAL_MS;
+        }
         if now_ms >= self.next_raid_review_ms {
             self.review_raids(world, config, store, now_ms);
             self.next_raid_review_ms = now_ms + 30_000;
@@ -4233,6 +4562,131 @@ impl LivingWorld {
         }
         for msg in events {
             self.push_event("clan", msg, now_ms, 1);
+        }
+    }
+
+    /// Periodic bot equipment enchanting review.
+    ///
+    /// Selects a bounded round-robin batch of non-hot, non-seated Lv 20+ bots with
+    /// surplus Adena and attempts up to one authentic C4 enchant per bot using
+    /// `craft_shop_enchant` scroll/target validation, `l2_items_core::enchant_rules`
+    /// success curves and break crystal yields, real `data/Items/Others/others.json`
+    /// scroll prices, and `WorldStore::bot_enchant_equipped_item_atomic` (zero-mint,
+    /// single `IMMEDIATE` transaction with atomic replacement on break).
+    fn review_bot_enchanting(
+        &mut self,
+        world: &LoadedWorldData,
+        config: &SimulationConfig,
+        store: &Arc<Mutex<WorldStore>>,
+        now_ms: i64,
+    ) {
+        if !config.bot_population.enabled || self.bots.is_empty() {
+            return;
+        }
+        let n = self.bots.len();
+        let start = self.enchant_review_cursor % n;
+        let mut scanned = 0usize;
+        let mut candidates = Vec::new();
+        while scanned < n && candidates.len() < BOT_ENCHANT_MAX_PER_REVIEW {
+            let idx = (start + scanned) % n;
+            scanned += 1;
+            let bot = &self.bots[idx];
+            if bot.phase == "hot"
+                || is_seated_bot(bot)
+                || bot.dead
+                || bot.level < 20
+                || bot.adena < BOT_ENCHANT_MIN_ADENA_TO_SCAN
+            {
+                continue;
+            }
+            candidates.push(idx);
+        }
+        self.enchant_review_cursor = (start + scanned) % n;
+        if candidates.is_empty() {
+            return;
+        }
+
+        let enchant_cfg = &config.enchant;
+        let planned: Vec<(usize, String, BotEnchantRequest)> = {
+            let Ok(st) = store.lock() else {
+                return;
+            };
+            let mut out = Vec::new();
+            for idx in candidates {
+                let bot = &self.bots[idx];
+                let items = st.bot_equipped_enchant_items(bot.id);
+                if items.is_empty() {
+                    continue;
+                }
+                if let Some(req) = plan_bot_enchant_request(
+                    world,
+                    enchant_cfg,
+                    bot,
+                    &items,
+                    now_ms,
+                    &mut self.enchant_rng_seq,
+                ) {
+                    out.push((idx, bot.name.clone(), req));
+                }
+            }
+            out
+        };
+        if planned.is_empty() {
+            return;
+        }
+
+        self.flush_persist_barrier();
+        let mut events = Vec::new();
+        {
+            let Ok(mut st) = store.lock() else {
+                return;
+            };
+            for (idx, bot_name, mut req) in planned {
+                let bot = &self.bots[idx];
+                if bot.phase == "hot" || is_seated_bot(bot) || bot.dead {
+                    continue;
+                }
+                req.live_adena_snapshot = Some(bot.adena);
+                match st.bot_enchant_equipped_item_atomic(&req) {
+                    Ok(Some(BotEnchantOutcome::Success {
+                        self_id,
+                        new_enchant,
+                        post_db_adena,
+                        ..
+                    })) => {
+                        self.bots[idx].adena = post_db_adena;
+                        if new_enchant >= 4 {
+                            events.push(format!(
+                                "{bot_name} enchanted item {self_id} to +{new_enchant}"
+                            ));
+                        }
+                    }
+                    Ok(Some(BotEnchantOutcome::BrokenReplaced {
+                        self_id,
+                        old_enchant,
+                        crystal_amount,
+                        post_db_adena,
+                        ..
+                    })) => {
+                        self.bots[idx].adena = post_db_adena;
+                        events.push(format!(
+                            "{bot_name} broke +{old_enchant} item {self_id} ({crystal_amount} crystals) and replaced it"
+                        ));
+                    }
+                    Ok(None) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::InvalidInput
+                        || err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        eprintln!(
+                            "[living-world] bot enchant failed for char {} item {}: {err}",
+                            req.character_id, req.target_item_id
+                        );
+                    }
+                }
+            }
+        }
+        for msg in events {
+            self.push_event("enchant", msg, now_ms, 1);
         }
     }
 
@@ -12078,6 +12532,604 @@ mod tests {
             start_b,
             "exact conservation across CWH deposit, winning bid, settlement, and weekly rent"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bot_enchant_rules_atomic_break_guards_and_reload_persistence() {
+        let dir = std::env::temp_dir().join(format!(
+            "l2_bot_enchant_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("bot_enchant.sqlite");
+        let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world = Arc::new(
+            LoadedWorldData::load_from_dir(&data_dir)
+                .expect("load real C4 world data for enchant test"),
+        );
+        let (mut raw_store, _) = WorldStore::open(&db_path).expect("open store");
+        raw_store.set_world_data(Arc::clone(&world));
+        let store = Arc::new(Mutex::new(raw_store));
+        let mut living = LivingWorld::default();
+        living.initialized = true;
+        let now_ms = 1_750_000_000_000i64;
+        let mut cfg = profession_config();
+        cfg.bot_population.enabled = true;
+
+        // Resolve real D/C weapons & full-body armor dynamically from loaded C4 world data.
+        let pick_item = |grade: &str, kind_prefix: &str, full_body: bool| -> (u32, String, i64, u32) {
+            let mut found: Vec<(u32, String, i64, u32)> = world
+                .item_wire
+                .iter()
+                .filter_map(|(&id, wire)| {
+                    if id == 0 || wire.stackable {
+                        return None;
+                    }
+                    if crate::game_server::olympiad::is_hero_weapon_unenchantable(id)
+                        || crate::game_server::olympiad::is_hero_circlet(id)
+                        || crate::game_server::olympiad::is_noblesse_tiara(id)
+                        || l2_bot_economy_core::craft_shop_enchant::is_enchant_immune_item(id as i32)
+                    {
+                        return None;
+                    }
+                    let meta = world.static_world.get_item_meta(id)?;
+                    if !meta.rank.eq_ignore_ascii_case(grade) || !meta.kind.starts_with(kind_prefix) {
+                        return None;
+                    }
+                    if full_body && wire.slot != 15 {
+                        return None;
+                    }
+                    if !full_body && kind_prefix.starts_with("Armor.") && wire.slot != 10 {
+                        return None;
+                    }
+                    let tmpl = world.static_world.get_item(id)?;
+                    if !(tmpl.price.is_finite() && tmpl.price >= 1.0) || tmpl.cristals == 0 {
+                        return None;
+                    }
+                    Some((id, wire.name.clone(), tmpl.price.round() as i64, tmpl.cristals))
+                })
+                .collect();
+            found.sort_by_key(|row| row.0);
+            found.into_iter().next().expect("find matching C4 item")
+        };
+
+        let (d_wpn_id, d_wpn_name, d_wpn_price, d_wpn_crystals) = pick_item("D", "Weapon.", false);
+        let (d_full_id, d_full_name, _d_full_price, _d_full_crystals) = pick_item("D", "Armor.", true);
+        let (c_mage_id, c_mage_name, _c_mage_price, _c_mage_crystals) = world
+            .item_wire
+            .iter()
+            .filter_map(|(&id, wire)| {
+                let meta = world.static_world.get_item_meta(id)?;
+                let tmpl = world.static_world.get_item(id)?;
+                if !meta.rank.eq_ignore_ascii_case("C") || !meta.kind.starts_with("Weapon.") {
+                    return None;
+                }
+                if !is_magic_weapon(
+                    id,
+                    crate::game_server::packets::rules_weapon_kind_id(&meta.kind),
+                    tmpl.p_atk,
+                    tmpl.m_atk,
+                ) {
+                    return None;
+                }
+                Some((id, wire.name.clone(), tmpl.price.round() as i64, tmpl.cristals))
+            })
+            .min_by_key(|row| row.0)
+            .expect("find C-grade magic weapon");
+        let (ng_wpn_id, ng_wpn_name) = (10u32, "Dagger".to_string());
+
+        // 1. Validate scroll matching rejects NG items, mismatched grades, and mismatched categories.
+        let d_wpn_scroll = resolve_scroll(955).expect("D weapon scroll");
+        let d_arm_scroll = resolve_scroll(956).expect("D armor scroll");
+        assert!(!valid_enchant_target(
+            Some(ItemCategory::Weapon),
+            EnchantGrade::None,
+            ng_wpn_id as i32,
+            1.0,
+            d_wpn_scroll
+        ));
+        assert!(!valid_enchant_target(
+            Some(ItemCategory::Weapon),
+            EnchantGrade::C,
+            c_mage_id as i32,
+            1.0,
+            d_wpn_scroll
+        ));
+        assert!(!valid_enchant_target(
+            Some(ItemCategory::Armor),
+            EnchantGrade::D,
+            d_full_id as i32,
+            1.0,
+            d_wpn_scroll
+        ));
+        assert!(valid_enchant_target(
+            Some(ItemCategory::Weapon),
+            EnchantGrade::D,
+            d_wpn_id as i32,
+            1.0,
+            d_wpn_scroll
+        ));
+        assert!(valid_enchant_target(
+            Some(ItemCategory::Armor),
+            EnchantGrade::D,
+            d_full_id as i32,
+            1.0,
+            d_arm_scroll
+        ));
+
+        // Real scroll prices come directly from data/Items/Others/others.json.
+        assert_eq!(bot_enchant_scroll_price(&world, 955), 50_000);
+        assert_eq!(bot_enchant_scroll_price(&world, 956), 6_000);
+        assert_eq!(bot_enchant_scroll_price(&world, 951), 110_000);
+        assert_eq!(bot_enchant_scroll_price(&world, 952), 15_000);
+
+        // Create test bots (cold, hot, seated shop, low-adena, C-grade mage).
+        let spawn_bot = |living: &mut LivingWorld, seq: u64, level: i32, phase: &str, adena: i64| -> i64 {
+            let mut b = make_bot(&world, &[], &store, seq, "human", seq, Some(level), now_ms, 78)
+                .expect("create bot");
+            b.phase = phase.to_string();
+            b.adena = adena;
+            b.activity = "hunting".to_string();
+            let id = b.id;
+            {
+                let mut st = store.lock().unwrap();
+                st.upsert_bot_life_states(&[bot_life_row(&b, now_ms)]).unwrap();
+            }
+            // Remove provisioned items so each test bot's inventory is explicit and exact.
+            rusqlite::Connection::open(&db_path)
+                .unwrap()
+                .execute("DELETE FROM items WHERE characterId = ?1", rusqlite::params![id])
+                .unwrap();
+            living.add_bot(b);
+            id
+        };
+        let cold_id = spawn_bot(&mut living, 10, 35, "cold", 5_000_000);
+        let hot_id = spawn_bot(&mut living, 11, 35, "hot", 5_000_000);
+        let shop_id = spawn_bot(&mut living, 12, 35, "cold", 5_000_000);
+        let poor_id = spawn_bot(&mut living, 13, 35, "cold", 1_000);
+        let c_mage_bot_id = spawn_bot(&mut living, 14, 45, "cold", 5_000_000);
+
+        // Create an active AFK shop row for shop_id.
+        {
+            let mut st = store.lock().unwrap();
+            let _ = st
+                .open_bot_afk_trade_shop(
+                    &NewAfkTradeShopSpec {
+                        owner_id: shop_id,
+                        store_type: 1,
+                        title: "WTS Test".to_string(),
+                        town: "Giran".to_string(),
+                        loc_x: 82_000,
+                        loc_y: 148_000,
+                        loc_z: -3466,
+                        head: 0,
+                        package_sale: false,
+                        escrow_adena: 0,
+                        owner_adena_snapshot: Some(5_000_000),
+                        lines: vec![NewAfkTradeLineSpec {
+                            self_id: 1463,
+                            name: "Soulshot: D-Grade".to_string(),
+                            count: 10,
+                            price: 15,
+                            enchant: 0,
+                            slot: 0,
+                            stackable: true,
+                        }],
+                    },
+                    now_ms,
+                )
+                .expect("create active shop");
+        }
+
+        let equip_one = |cid: i64, self_id: u32, name: &str, slot: i32| -> i64 {
+            let mut st = store.lock().unwrap();
+            let item = st
+                .add_item(
+                    cid,
+                    AddItemSpec {
+                        self_id,
+                        name: name.to_string(),
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: false,
+                    },
+                )
+                .unwrap()
+                .into_iter()
+                .next()
+                .unwrap();
+            st.apply_equip_changes(
+                cid,
+                &[EquipStateChange {
+                    item_id: item.id,
+                    equipped: true,
+                    slot,
+                }],
+            )
+            .unwrap();
+            item.id
+        };
+
+        let d_wpn_slot = world.item_wire[&d_wpn_id].slot as i32;
+        let cold_wpn_item = equip_one(cold_id, d_wpn_id, &d_wpn_name, d_wpn_slot);
+        let cold_full_item = equip_one(cold_id, d_full_id, &d_full_name, 15);
+        let _cold_ng_item = equip_one(cold_id, ng_wpn_id, &ng_wpn_name, 7);
+        let hot_wpn_item = equip_one(hot_id, d_wpn_id, &d_wpn_name, d_wpn_slot);
+        let shop_wpn_item = equip_one(shop_id, d_wpn_id, &d_wpn_name, d_wpn_slot);
+        let poor_wpn_item = equip_one(poor_id, d_wpn_id, &d_wpn_name, d_wpn_slot);
+        let mage_slot = world.item_wire[&c_mage_id].slot as i32;
+        let mage_wpn_item = equip_one(c_mage_bot_id, c_mage_id, &c_mage_name, mage_slot);
+
+        // 2. Safe enchant 0 -> +3 on D weapon and 0 -> +4 on D full-body armor (100% success, exact scroll debit).
+        let mut expected_cold_adena = 5_000_000i64;
+        for lv in 0..3i16 {
+            let outcome = store
+                .lock()
+                .unwrap()
+                .bot_enchant_equipped_item_atomic(&BotEnchantRequest {
+                    character_id: cold_id,
+                    target_item_id: cold_wpn_item,
+                    target_self_id: d_wpn_id,
+                    expected_enchant: lv,
+                    scroll_cost: 50_000,
+                    replacement_cost: d_wpn_price,
+                    is_safe: true,
+                    roll_pct: 99.9,
+                    chance_pct: 100.0,
+                    max_enchant: 6,
+                    crystal_self_id: 1458,
+                    crystal_name: "Crystal: D-Grade".to_string(),
+                    crystal_amount: 0,
+                    live_adena_snapshot: Some(expected_cold_adena),
+                    now_ms,
+                })
+                .unwrap()
+                .expect("safe weapon enchant committed");
+            expected_cold_adena -= 50_000;
+            assert_eq!(
+                outcome,
+                BotEnchantOutcome::Success {
+                    item_id: cold_wpn_item,
+                    self_id: d_wpn_id,
+                    old_enchant: lv,
+                    new_enchant: lv + 1,
+                    adena_spent: 50_000,
+                    post_db_adena: expected_cold_adena,
+                }
+            );
+        }
+        for lv in 0..4i16 {
+            let outcome = store
+                .lock()
+                .unwrap()
+                .bot_enchant_equipped_item_atomic(&BotEnchantRequest {
+                    character_id: cold_id,
+                    target_item_id: cold_full_item,
+                    target_self_id: d_full_id,
+                    expected_enchant: lv,
+                    scroll_cost: 6_000,
+                    replacement_cost: 50_000,
+                    is_safe: true,
+                    roll_pct: 99.9,
+                    chance_pct: 100.0,
+                    max_enchant: 7,
+                    crystal_self_id: 1458,
+                    crystal_name: "Crystal: D-Grade".to_string(),
+                    crystal_amount: 0,
+                    live_adena_snapshot: Some(expected_cold_adena),
+                    now_ms,
+                })
+                .unwrap()
+                .expect("safe full-body armor enchant committed");
+            expected_cold_adena -= 6_000;
+            assert_eq!(
+                outcome,
+                BotEnchantOutcome::Success {
+                    item_id: cold_full_item,
+                    self_id: d_full_id,
+                    old_enchant: lv,
+                    new_enchant: lv + 1,
+                    adena_spent: 6_000,
+                    post_db_adena: expected_cold_adena,
+                }
+            );
+        }
+        assert_eq!(bot_life_adena_in_db(&store, cold_id), expected_cold_adena);
+
+        // 3. Over-enchant +3 -> +4 uses exact C4 curve: fighter 70% succeeds below 70.0, breaks at >= 70.0.
+        let ecfg = &cfg.enchant;
+        let fighter_chance = enchant_chance(
+            l2_items_core::enchant_rules::EnchantCategory::Weapon,
+            EnchantScrollType::Normal,
+            false,
+            1,
+            false,
+            3,
+            ecfg,
+        );
+        assert_eq!(fighter_chance, 70.0);
+        let mage_chance = enchant_chance(
+            l2_items_core::enchant_rules::EnchantCategory::Weapon,
+            EnchantScrollType::Normal,
+            true,
+            2,
+            false,
+            3,
+            ecfg,
+        );
+        assert_eq!(mage_chance, 40.0);
+        assert_eq!(mage_wpn_item > 0, true);
+
+        let outcome_over_ok = store
+            .lock()
+            .unwrap()
+            .bot_enchant_equipped_item_atomic(&BotEnchantRequest {
+                character_id: cold_id,
+                target_item_id: cold_wpn_item,
+                target_self_id: d_wpn_id,
+                expected_enchant: 3,
+                scroll_cost: 50_000,
+                replacement_cost: d_wpn_price,
+                is_safe: false,
+                roll_pct: 69.99,
+                chance_pct: fighter_chance,
+                max_enchant: 6,
+                crystal_self_id: 1458,
+                crystal_name: "Crystal: D-Grade".to_string(),
+                crystal_amount: 0,
+                live_adena_snapshot: Some(expected_cold_adena),
+                now_ms,
+            })
+            .unwrap()
+            .expect("over-enchant success committed");
+        expected_cold_adena -= 50_000;
+        assert_eq!(
+            outcome_over_ok,
+            BotEnchantOutcome::Success {
+                item_id: cold_wpn_item,
+                self_id: d_wpn_id,
+                old_enchant: 3,
+                new_enchant: 4,
+                adena_spent: 50_000,
+                post_db_adena: expected_cold_adena,
+            }
+        );
+
+        // Over-enchant +4 -> +5 break (roll_pct == 70.0): deletes broken item, credits exact break_crystal_yield,
+        // debits scroll_cost + replacement_cost, and equips fresh +0 replacement in same slot atomically.
+        let expected_crystals = break_crystal_yield(d_wpn_crystals, "D", true, false, 4) as i64;
+        assert!(expected_crystals > 0);
+        let outcome_break = store
+            .lock()
+            .unwrap()
+            .bot_enchant_equipped_item_atomic(&BotEnchantRequest {
+                character_id: cold_id,
+                target_item_id: cold_wpn_item,
+                target_self_id: d_wpn_id,
+                expected_enchant: 4,
+                scroll_cost: 50_000,
+                replacement_cost: d_wpn_price,
+                is_safe: false,
+                roll_pct: 70.0,
+                chance_pct: fighter_chance,
+                max_enchant: 6,
+                crystal_self_id: 1458,
+                crystal_name: "Crystal: D-Grade".to_string(),
+                crystal_amount: expected_crystals,
+                live_adena_snapshot: Some(expected_cold_adena),
+                now_ms,
+            })
+            .unwrap()
+            .expect("over-enchant break committed");
+        expected_cold_adena -= 50_000 + d_wpn_price;
+        match outcome_break {
+            BotEnchantOutcome::BrokenReplaced {
+                broken_item_id,
+                replacement_item_id,
+                self_id,
+                old_enchant,
+                crystal_self_id,
+                crystal_amount,
+                adena_spent,
+                post_db_adena,
+            } => {
+                assert_eq!(broken_item_id, cold_wpn_item);
+                assert_ne!(replacement_item_id, cold_wpn_item);
+                assert_eq!(self_id, d_wpn_id);
+                assert_eq!(old_enchant, 4);
+                assert_eq!(crystal_self_id, 1458);
+                assert_eq!(crystal_amount, expected_crystals);
+                assert_eq!(adena_spent, 50_000 + d_wpn_price);
+                assert_eq!(post_db_adena, expected_cold_adena);
+                let conn = rusqlite::Connection::open(&db_path).unwrap();
+                let broken_exists: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM items WHERE id = ?1",
+                        rusqlite::params![broken_item_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(broken_exists, 0);
+                let (rep_enc, rep_eq, rep_slot): (i64, i64, i64) = conn
+                    .query_row(
+                        "SELECT enchant, equipped, slot FROM items WHERE id = ?1 AND characterId = ?2",
+                        rusqlite::params![replacement_item_id, cold_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .unwrap();
+                assert_eq!((rep_enc, rep_eq, rep_slot), (0, 1, i64::from(d_wpn_slot)));
+                let crys_total: i64 = conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(amount), 0) FROM items WHERE characterId = ?1 AND selfId = 1458",
+                        rusqlite::params![cold_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(crys_total, expected_crystals);
+            }
+            other => panic!("expected BrokenReplaced, got {other:?}"),
+        }
+
+        // 4. Hot DB phase and active AFK shop defer cleanly (Ok(None)) for both higher and lower snapshots.
+        for (blocked_id, item_id) in [(hot_id, hot_wpn_item), (shop_id, shop_wpn_item)] {
+            let db_before = bot_life_adena_in_db(&store, blocked_id);
+            for snap in [db_before + 500_000, db_before.saturating_sub(500_000)] {
+                assert_eq!(
+                    store
+                        .lock()
+                        .unwrap()
+                        .bot_enchant_equipped_item_atomic(&BotEnchantRequest {
+                            character_id: blocked_id,
+                            target_item_id: item_id,
+                            target_self_id: d_wpn_id,
+                            expected_enchant: 0,
+                            scroll_cost: 50_000,
+                            replacement_cost: d_wpn_price,
+                            is_safe: true,
+                            roll_pct: 0.0,
+                            chance_pct: 100.0,
+                            max_enchant: 6,
+                            crystal_self_id: 1458,
+                            crystal_name: "Crystal: D-Grade".to_string(),
+                            crystal_amount: 0,
+                            live_adena_snapshot: Some(snap),
+                            now_ms,
+                        })
+                        .unwrap(),
+                    None
+                );
+                assert_eq!(bot_life_adena_in_db(&store, blocked_id), db_before);
+                let enc: i64 = rusqlite::Connection::open(&db_path)
+                    .unwrap()
+                    .query_row(
+                        "SELECT enchant FROM items WHERE id = ?1",
+                        rusqlite::params![item_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(enc, 0);
+            }
+        }
+
+        // 5. Insufficient adena rejects cleanly without mutating DB (safe scroll & over-enchant replacement).
+        assert!(store
+            .lock()
+            .unwrap()
+            .bot_enchant_equipped_item_atomic(&BotEnchantRequest {
+                character_id: poor_id,
+                target_item_id: poor_wpn_item,
+                target_self_id: d_wpn_id,
+                expected_enchant: 0,
+                scroll_cost: 50_000,
+                replacement_cost: d_wpn_price,
+                is_safe: true,
+                roll_pct: 0.0,
+                chance_pct: 100.0,
+                max_enchant: 6,
+                crystal_self_id: 1458,
+                crystal_name: "Crystal: D-Grade".to_string(),
+                crystal_amount: 0,
+                live_adena_snapshot: Some(1_000),
+                now_ms,
+            })
+            .is_err());
+        assert_eq!(bot_life_adena_in_db(&store, poor_id), 1_000);
+        let poor_enc: i64 = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT enchant FROM items WHERE id = ?1",
+                rusqlite::params![poor_wpn_item],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(poor_enc, 0);
+
+        // Over-enchant without replacement cost coverage rejects cleanly.
+        assert!(store
+            .lock()
+            .unwrap()
+            .bot_enchant_equipped_item_atomic(&BotEnchantRequest {
+                character_id: cold_id,
+                target_item_id: cold_full_item,
+                target_self_id: d_full_id,
+                expected_enchant: 4,
+                scroll_cost: 6_000,
+                replacement_cost: 500_000,
+                is_safe: false,
+                roll_pct: 1.0,
+                chance_pct: 50.0,
+                max_enchant: 7,
+                crystal_self_id: 1458,
+                crystal_name: "Crystal: D-Grade".to_string(),
+                crystal_amount: 0,
+                live_adena_snapshot: Some(100_000),
+                now_ms,
+            })
+            .is_err());
+
+        // 6. Reloading WorldStore + LivingWorld::initialize never downgrades +4 full-body armor back to +0.
+        drop(living);
+        drop(store);
+        let (mut reopened_raw, _) = WorldStore::open(&db_path).expect("reopen store");
+        reopened_raw.set_world_data(Arc::clone(&world));
+        let reopened = Arc::new(Mutex::new(reopened_raw));
+        let mut reloaded = LivingWorld::default();
+        reloaded.initialize(&world, &cfg, &reopened, now_ms + 1_000);
+        let full_enc_after_reload: i64 = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT enchant FROM items WHERE id = ?1",
+                rusqlite::params![cold_full_item],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(full_enc_after_reload, 4);
+
+        // Running LivingWorld::review_bot_enchanting enchants eligible cold bots (never hot/shop/poor/NG).
+        reloaded.review_bot_enchanting(&world, &cfg, &reopened, now_ms + 200_000);
+        let mage_enc: i64 = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT enchant FROM items WHERE id = ?1",
+                rusqlite::params![mage_wpn_item],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mage_enc, 1, "eligible C-grade mage bot should safe-enchant weapon to +1");
+        let hot_enc: i64 = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT enchant FROM items WHERE id = ?1",
+                rusqlite::params![hot_wpn_item],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hot_enc, 0);
+        let shop_enc: i64 = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT enchant FROM items WHERE id = ?1",
+                rusqlite::params![shop_wpn_item],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(shop_enc, 0);
+        let full_enc_post_review: i64 = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT enchant FROM items WHERE id = ?1",
+                rusqlite::params![cold_full_item],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(full_enc_post_review >= 4, "reload/review must never downgrade +4 item");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

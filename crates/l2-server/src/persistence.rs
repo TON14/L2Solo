@@ -6286,6 +6286,332 @@ impl WorldStore {
         out
     }
 
+    /// Returns all currently equipped, non-pet, single-unit items owned by `character_id`.
+    #[cfg(feature = "bots")]
+    pub fn bot_equipped_enchant_items(&self, character_id: i64) -> Vec<ItemRecord> {
+        let Ok(mut stmt) = self.conn.prepare_cached(
+            "SELECT id, selfId, name, amount, enchant, equipped, slot FROM items \
+             WHERE characterId = ?1 AND equipped = 1 AND amount = 1 AND petData IS NULL \
+             ORDER BY id",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![character_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
+        }) else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        for row in rows.flatten() {
+            let (id, self_id, name, amount, enchant, equipped, slot) = row;
+            let self_id = u32::try_from(self_id).unwrap_or(0);
+            items.push(self.build_item_record(
+                id,
+                self_id,
+                name,
+                amount,
+                enchant,
+                equipped != 0,
+                slot,
+            ));
+        }
+        items
+    }
+
+    /// Atomically applies one cold-bot equipment enchant attempt inside a single
+    /// `IMMEDIATE` transaction:
+    /// - Returns `Ok(None)` without debiting or mutating when the character has no
+    ///   `bot_life_state` row, when DB `phase == "hot"`, or when an active
+    ///   `afk_trade_shops` (`kind = 'shop'`) row exists.
+    /// - On success (always for `is_safe`, otherwise `roll_pct < chance_pct`):
+    ///   increments `items.enchant` by 1, keeps `equipped = 1`, and debits only
+    ///   `scroll_cost` from `bot_life_state.adena`.
+    /// - On break (only possible when `!is_safe`): deletes the broken row, credits
+    ///   `crystal_amount` crystals (if `> 0`), inserts and equips a fresh `+0`
+    ///   replacement in the exact same paperdoll slot, and debits
+    ///   `scroll_cost + replacement_cost` from `bot_life_state.adena`.
+    #[cfg(feature = "bots")]
+    pub fn bot_enchant_equipped_item_atomic(
+        &mut self,
+        req: &BotEnchantRequest,
+    ) -> io::Result<Option<BotEnchantOutcome>> {
+        if req.scroll_cost <= 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bot enchant scroll cost must be positive",
+            ));
+        }
+        if req.replacement_cost < 0 || (!req.is_safe && req.replacement_cost <= 0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid bot enchant replacement cost",
+            ));
+        }
+        if !req.roll_pct.is_finite() || !(0.0..100.0).contains(&req.roll_pct) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bot enchant roll must be in [0, 100)",
+            ));
+        }
+        if !req.chance_pct.is_finite() || !(0.0..=100.0).contains(&req.chance_pct) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bot enchant chance must be in [0, 100]",
+            ));
+        }
+        if req.is_safe && req.chance_pct < 100.0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "safe bot enchant requires 100% chance",
+            ));
+        }
+        if req.expected_enchant < 0 || req.expected_enchant >= req.max_enchant {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bot enchant level out of range",
+            ));
+        }
+        if req.crystal_amount < 0
+            || req.crystal_amount > i64::from(i32::MAX)
+            || (req.crystal_amount > 0 && req.crystal_self_id == 0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid bot enchant crystal yield",
+            ));
+        }
+        let required_adena = if req.is_safe {
+            req.scroll_cost
+        } else {
+            req.scroll_cost
+                .checked_add(req.replacement_cost)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "bot enchant required adena overflow",
+                    )
+                })?
+        };
+        let default_crystal_name = if req.crystal_amount > 0 && req.crystal_name.is_empty() {
+            self.item_default_name(req.crystal_self_id)
+        } else {
+            req.crystal_name.clone()
+        };
+        let world_data = self.world_data.clone();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[req.character_id])?;
+
+        let life_row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT adena, phase FROM bot_life_state WHERE characterId = ?1",
+                params![req.character_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some((db_adena, phase)) = life_row else {
+            return Ok(None);
+        };
+        if phase == "hot" {
+            return Ok(None);
+        }
+        let has_active_shop: bool = tx
+            .query_row(
+                "SELECT 1 FROM afk_trade_shops \
+                 WHERE ownerId = ?1 AND status = 'active' AND kind = 'shop' \
+                 LIMIT 1",
+                params![req.character_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(sql_err)?
+            .unwrap_or(false);
+        if has_active_shop {
+            return Ok(None);
+        }
+
+        let target_row: Option<(i64, String, i64, i64, i64, i64, Option<String>)> = tx
+            .query_row(
+                "SELECT selfId, name, amount, enchant, equipped, slot, petData \
+                 FROM items WHERE id = ?1 AND characterId = ?2",
+                params![req.target_item_id, req.character_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some((t_self_id, t_name, t_amount, t_enchant, t_equipped, t_slot, t_pet_data)) =
+            target_row
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "bot enchant target not found",
+            ));
+        };
+        if t_pet_data.is_some()
+            || t_equipped == 0
+            || t_amount != 1
+            || u32::try_from(t_self_id).ok() != Some(req.target_self_id)
+            || t_enchant != i64::from(req.expected_enchant)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bot enchant target changed",
+            ));
+        }
+
+        let cur_adena = req.live_adena_snapshot.map(|v| v.max(0)).unwrap_or(db_adena);
+        if cur_adena < required_adena {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "insufficient bot adena",
+            ));
+        }
+
+        let succeeded = req.is_safe || req.roll_pct < req.chance_pct;
+        let outcome = if succeeded {
+            let new_enchant = req.expected_enchant.checked_add(1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "bot enchant overflow")
+            })?;
+            let adena_spent = req.scroll_cost;
+            let next_adena = cur_adena - adena_spent;
+            let updated = tx_set_item_enchant(
+                &tx,
+                world_data.as_deref(),
+                req.character_id,
+                req.target_item_id,
+                new_enchant,
+            )?;
+            let life_updated = tx
+                .execute(
+                    "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 WHERE characterId = ?3",
+                    params![next_adena, req.now_ms, req.character_id],
+                )
+                .map_err(sql_err)?;
+            if life_updated != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "bot_life_state row disappeared during enchant",
+                ));
+            }
+            BotEnchantOutcome::Success {
+                item_id: req.target_item_id,
+                self_id: req.target_self_id,
+                old_enchant: req.expected_enchant,
+                new_enchant: updated.enchant,
+                adena_spent,
+                post_db_adena: next_adena,
+            }
+        } else {
+            let adena_spent = required_adena;
+            let next_adena = cur_adena - adena_spent;
+            let deleted = tx
+                .execute(
+                    "DELETE FROM items WHERE id = ?1 AND characterId = ?2",
+                    params![req.target_item_id, req.character_id],
+                )
+                .map_err(sql_err)?;
+            if deleted != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "bot enchant target disappeared during break",
+                ));
+            }
+            if req.crystal_amount > 0 {
+                tx_add_item(
+                    &tx,
+                    world_data.as_deref(),
+                    req.character_id,
+                    AddItemSpec {
+                        self_id: req.crystal_self_id,
+                        name: if default_crystal_name.is_empty() {
+                            format!("Crystal {}", req.crystal_self_id)
+                        } else {
+                            default_crystal_name
+                        },
+                        amount: req.crystal_amount,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    },
+                )?;
+            }
+            let replace_slot = i32::try_from(t_slot).unwrap_or(0);
+            let replacement = tx_add_item(
+                &tx,
+                world_data.as_deref(),
+                req.character_id,
+                AddItemSpec {
+                    self_id: req.target_self_id,
+                    name: t_name,
+                    amount: 1,
+                    enchant: 0,
+                    slot: replace_slot,
+                    stackable: false,
+                },
+            )?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Other,
+                    "bot enchant replacement insert returned no row",
+                )
+            })?;
+            tx.execute(
+                "UPDATE items SET equipped = 1, slot = ?1 WHERE id = ?2 AND characterId = ?3",
+                params![replace_slot, replacement.id, req.character_id],
+            )
+            .map_err(sql_err)?;
+            let life_updated = tx
+                .execute(
+                    "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 WHERE characterId = ?3",
+                    params![next_adena, req.now_ms, req.character_id],
+                )
+                .map_err(sql_err)?;
+            if life_updated != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "bot_life_state row disappeared during enchant break",
+                ));
+            }
+            BotEnchantOutcome::BrokenReplaced {
+                broken_item_id: req.target_item_id,
+                replacement_item_id: replacement.id,
+                self_id: req.target_self_id,
+                old_enchant: req.expected_enchant,
+                crystal_self_id: req.crystal_self_id,
+                crystal_amount: req.crystal_amount,
+                adena_spent,
+                post_db_adena: next_adena,
+            }
+        };
+
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&req.character_id);
+        Ok(Some(outcome))
+    }
+
     /// Returns `(wh_row_id, available_amount, total_amount)` for the primary Adena row
     /// in `clan_id`'s clan warehouse.
     #[cfg(feature = "bots")]
@@ -7731,6 +8057,51 @@ pub struct EnchantPersistOutcome {
     pub target_equipped: bool,
     pub target_enchant: Option<i16>,
     pub crystals: Option<ItemRecord>,
+}
+
+/// Request parameters for [`WorldStore::bot_enchant_equipped_item_atomic`].
+#[cfg(feature = "bots")]
+#[derive(Clone, Debug)]
+pub struct BotEnchantRequest {
+    pub character_id: i64,
+    pub target_item_id: i64,
+    pub target_self_id: u32,
+    pub expected_enchant: i16,
+    pub scroll_cost: i64,
+    pub replacement_cost: i64,
+    pub is_safe: bool,
+    pub roll_pct: f64,
+    pub chance_pct: f64,
+    pub max_enchant: i16,
+    pub crystal_self_id: u32,
+    pub crystal_name: String,
+    pub crystal_amount: i64,
+    pub live_adena_snapshot: Option<i64>,
+    pub now_ms: i64,
+}
+
+/// Committed outcome from [`WorldStore::bot_enchant_equipped_item_atomic`].
+#[cfg(feature = "bots")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotEnchantOutcome {
+    Success {
+        item_id: i64,
+        self_id: u32,
+        old_enchant: i16,
+        new_enchant: i16,
+        adena_spent: i64,
+        post_db_adena: i64,
+    },
+    BrokenReplaced {
+        broken_item_id: i64,
+        replacement_item_id: i64,
+        self_id: u32,
+        old_enchant: i16,
+        crystal_self_id: u32,
+        crystal_amount: i64,
+        adena_spent: i64,
+        post_db_adena: i64,
+    },
 }
 
 fn tx_total_adena(tx: &Connection, character_id: i64) -> io::Result<i64> {
