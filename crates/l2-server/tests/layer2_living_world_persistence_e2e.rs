@@ -35,40 +35,40 @@ const DAY_SEC: i64 = 86_400;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const REBOOT_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const PERSIST_GRACE: Duration = Duration::from_secs(10);
-const REBOOT_SETTLE: Duration = Duration::from_secs(5);
-const CH_BID_WAIT_AFTER_LV2: Duration = Duration::from_secs(60);
+const PERSIST_GRACE: Duration = Duration::from_secs(3);
+const REBOOT_SETTLE: Duration = Duration::from_secs(2);
+const CH_BID_WAIT_AFTER_LV2: Duration = Duration::from_secs(40);
 const CH_REBOOT_SETTLE: Duration = Duration::from_secs(2);
 
 #[cfg(not(debug_assertions))]
-const PHASE1_MILESTONE_TIMEOUT: Duration = Duration::from_secs(240);
+const PHASE1_MILESTONE_TIMEOUT: Duration = Duration::from_secs(120);
 #[cfg(debug_assertions)]
-const PHASE1_MILESTONE_TIMEOUT: Duration = Duration::from_secs(360);
+const PHASE1_MILESTONE_TIMEOUT: Duration = Duration::from_secs(180);
 
 const FAST_PROGRESS_INI: &str = r#"
 [General]
 maxLevel = 78
 progressionPreset = x50
-expRate = 2.0
-spRate = 2.0
-adenaRate = 1.0
+expRate = 3.0
+spRate = 3.0
+adenaRate = 3.0
 dropChanceRate = 0.3
 
 [BotPopulation]
 enabled = true
 backgroundResolverEnabled = true
-maxPlayingPopulation = 750
-maxBots = 750
-starterBotsPerRace = 25
+maxPlayingPopulation = 200
+maxBots = 200
+starterBotsPerRace = 10
 classMix = humanFighter:6,humanMystic:5,elfFighter:4,elfMystic:3,darkFighter:4,darkMystic:3,orcFighter:2,orcMystic:2,dwarf:2
 opportunisticRaidsEnabled = true
 
 [ClanSimulation]
 enabled = true
-maxBotClans = 15
-maxBotMemberShare = 0.70
+maxBotClans = 8
+maxBotMemberShare = 0.80
 founderMinLevel = 20
 founderQuorum = 5
 resolveIntervalMs = 5000
@@ -79,9 +79,9 @@ enabled = true
 [Sieges]
 enabled = true
 botSieges = true
-intervalDays = 0.125
-registrationLeadMinutes = 15
-durationMinutes = 60
+intervalDays = 0.02
+registrationLeadMinutes = 5
+durationMinutes = 10
 
 [WorldObserver]
 enabled = true
@@ -792,10 +792,14 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
 
     while Instant::now() < p1_deadline {
         if let Some(live) = fetch_live_summary(srv1.observer_port) {
+            let ch_bid_ready = live.clans_lv2_plus >= 1
+                && db_path.exists()
+                && matches!(find_earliest_bot_hall_auction(&db_path), Ok(Some(_)));
             let ready = live.clans_lv2_plus >= 1
                 && (!live.war_pairs.is_empty() || live.war_clans_nonempty >= 1)
                 && !live.castle_owners.is_empty()
-                && live.respawning_rbs >= 1;
+                && live.respawning_rbs >= 1
+                && ch_bid_ready;
             if Instant::now() >= next_log || ready {
                 println!(
                     "[phase1 {:>5.1}s] bots={} clans={} (lv2+={}) warDecls={} warClans={} castlesOwned={} respRB={}",
