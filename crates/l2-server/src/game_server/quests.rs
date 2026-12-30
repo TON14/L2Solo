@@ -5892,7 +5892,20 @@ mod tests {
         };
         assert_eq!(active_quest_entries_with_items(&[row228.clone()], &HashMap::new()), vec![228, 3]);
         let q228_items: HashMap<i32, i64> = [(2844, 1), (2845, 1), (2846, 1)].into_iter().collect();
-        assert_eq!(active_quest_entries_with_items(&[row228], &q228_items), vec![228, 5]);
+        assert_eq!(active_quest_entries_with_items(&[row228], &q228_items), vec![228, 4]);
+        let row228_c4 = CharacterQuestRecord {
+            quest_id: 228,
+            state: "started".to_string(),
+            variables: [
+                ("cond".to_string(), "4".to_string()),
+                ("elements".to_string(), "1".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        assert_eq!(active_quest_entries_with_items(&[row228_c4.clone()], &HashMap::new()), vec![228, 5]);
+        let q228_tones: HashMap<i32, i64> = [(2856, 1), (2857, 1), (2858, 1), (2859, 1)].into_iter().collect();
+        assert_eq!(active_quest_entries_with_items(&[row228_c4], &q228_tones), vec![228, 6]);
 
         // 3. SecondProf Q216 on_skill_see grants Spoil beads once per mob instance.
         let (_ds, rts, conns, chars, _objs) = setup_quest_runtime(40);
