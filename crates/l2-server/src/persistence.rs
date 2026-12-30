@@ -5913,6 +5913,396 @@ impl WorldStore {
         Ok(true)
     }
 
+    /// Atomically moves `amount` Adena from `bot_life_state.adena` into `items(selfId = 57)`
+    /// for a bot character in one `IMMEDIATE` transaction. When `leader_adena_snapshot` is
+    /// `Some(live)` and the bot is non-hot with no active AFK shop row, `bot_life_state.adena`
+    /// is synced to `live` inside the same transaction before debiting so recent cold-hunt
+    /// earnings stay aligned across the periodic persist window without clobbering AFK escrow.
+    /// Returns `Ok(None)` if the character has no `bot_life_state` row, or `Err` if balance
+    /// is insufficient.
+    #[cfg(feature = "bots")]
+    pub fn transfer_bot_adena_to_items_atomic(
+        &mut self,
+        character_id: i64,
+        amount: i64,
+        leader_adena_snapshot: Option<i64>,
+        now_ms: i64,
+    ) -> io::Result<Option<i64>> {
+        if amount < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "transfer amount must be non-negative",
+            ));
+        }
+        let world_data = self.world_data.clone();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
+        let row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT adena, phase FROM bot_life_state WHERE characterId = ?1",
+                params![character_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some((mut cur_adena, phase)) = row else {
+            return Ok(None);
+        };
+        if let Some(live_adena) = leader_adena_snapshot {
+            if phase == "hot" {
+                return Ok(None);
+            }
+            let has_active_shop: bool = tx
+                .query_row(
+                    "SELECT 1 FROM afk_trade_shops \
+                     WHERE ownerId = ?1 AND status = 'active' AND kind = 'shop' \
+                     LIMIT 1",
+                    params![character_id],
+                    |_| Ok(true),
+                )
+                .optional()
+                .map_err(sql_err)?
+                .unwrap_or(false);
+            if has_active_shop {
+                return Ok(None);
+            }
+            cur_adena = live_adena.max(0);
+            tx.execute(
+                "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 WHERE characterId = ?3",
+                params![cur_adena, now_ms, character_id],
+            )
+            .map_err(sql_err)?;
+        }
+        if amount == 0 {
+            if leader_adena_snapshot.is_some() {
+                tx.commit().map_err(sql_err)?;
+                self.pending.remove(&character_id);
+            }
+            return Ok(Some(cur_adena));
+        }
+        if cur_adena < amount {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "insufficient bot adena",
+            ));
+        }
+        let next_adena = cur_adena - amount;
+        let updated = tx
+            .execute(
+                "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 \
+                 WHERE characterId = ?3 AND adena >= ?4",
+                params![next_adena, now_ms, character_id, amount],
+            )
+            .map_err(sql_err)?;
+        if updated != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "insufficient bot adena",
+            ));
+        }
+        tx_credit_adena(&tx, world_data.as_deref(), character_id, amount)?;
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&character_id);
+        Ok(Some(next_adena))
+    }
+
+    /// Atomically places a clan hall bid funded directly from the clan's
+    /// `clan_warehouse_items` Adena row in a single `IMMEDIATE` transaction (never
+    /// staging funds in the leader's personal `items(selfId = 57)`). Enforces CWH
+    /// access rights, clan level >= `CLAN_HALL_MIN_LEVEL`, non-dissolving status,
+    /// no owned hall (including contestable halls), no active bid on any hall,
+    /// open auction bounds, `top_bid < bid_amount`, and the 2-week rent reserve.
+    #[cfg(feature = "bots")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_clan_hall_bid_from_cwh_atomic(
+        &mut self,
+        hall_id: i64,
+        def_min_bid: i64,
+        weekly_rent: i64,
+        clan_id: i64,
+        leader_id: i64,
+        wh_row_id: i64,
+        bid_amount: i64,
+        now_sec: i64,
+        now_ms: i64,
+    ) -> io::Result<()> {
+        if bid_amount <= 0 || bid_amount > i64::from(i32::MAX) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid clan hall bid amount",
+            ));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[leader_id])?;
+        tx_resolve_clan_wh_actor(&tx, leader_id, clan_id).map_err(|_| {
+            io::Error::new(io::ErrorKind::PermissionDenied, "clan warehouse access denied")
+        })?;
+        let clan_row: Option<(i64, i64, i64)> = tx
+            .query_row(
+                "SELECT leaderId, level, dissolvingExpiryTime FROM clans WHERE id = ?1",
+                params![clan_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some((db_leader, db_level, dissolving_expiry)) = clan_row else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "clan not found"));
+        };
+        let owns_any_hall: bool = tx
+            .query_row(
+                "SELECT 1 FROM clan_halls WHERE ownerClanId = ?1 LIMIT 1",
+                params![clan_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(sql_err)?
+            .unwrap_or(false);
+        let has_any_bid: bool = tx
+            .query_row(
+                "SELECT 1 FROM clan_hall_bids WHERE clanId = ?1 LIMIT 1",
+                params![clan_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(sql_err)?
+            .unwrap_or(false);
+        if owns_any_hall
+            || l2_clan_core::clan_hall::clan_hall_multi_bid_blocked(0, has_any_bid)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "clan already owns or bids on a clan hall",
+            ));
+        }
+        let hall_state: Option<(i64, i64, i64)> = tx
+            .query_row(
+                "SELECT state, auctionEndAt, minimumBid FROM clan_halls WHERE hallId = ?1",
+                params![hall_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some((state, auction_end_at, row_min_bid)) = hall_state else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "clan hall not found"));
+        };
+        let top_bid: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(amount), 0) FROM clan_hall_bids WHERE hallId = ?1",
+                params![hall_id],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?;
+        let min_bid = row_min_bid.max(def_min_bid);
+        let auction_open = state == 1 && auction_end_at > now_sec;
+        let allowed = l2_clan_core::clan_hall::clan_hall_bid_allowed(
+            &l2_clan_core::clan_hall::ClanHallBidInput {
+                level: db_level,
+                has_clan: true,
+                is_leader: db_leader == leader_id,
+                dissolving: dissolving_expiry > 0,
+                already_owns: owns_any_hall,
+                auction_open,
+                amount: bid_amount,
+                minimum: min_bid,
+                previous: 0,
+            },
+        );
+        if !allowed || top_bid >= bid_amount {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "clan hall bid rejected by auction rules",
+            ));
+        }
+        let wh_row: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT amount, reservedAmount FROM clan_warehouse_items \
+                 WHERE id = ?1 AND clanId = ?2 AND selfId = 57 AND enchant = 0 \
+                   AND petData IS NULL AND amount > 0",
+                params![wh_row_id, clan_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some((wh_amount, wh_reserved)) = wh_row else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "clan warehouse adena row not found",
+            ));
+        };
+        let reserved = wh_reserved.max(0);
+        let available = wh_amount.saturating_sub(reserved);
+        let (reserve_short, _) =
+            l2_clan_core::clan_hall::evaluate_clan_hall_reserve(available, bid_amount, weekly_rent);
+        if reserve_short || available < bid_amount {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "insufficient clan warehouse reserve for bid",
+            ));
+        }
+        let wh_rem = wh_amount - bid_amount;
+        if wh_rem < reserved {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bid violates clan warehouse reservation",
+            ));
+        }
+        if wh_rem > 0 {
+            tx.execute(
+                "UPDATE clan_warehouse_items SET amount = ?1, updatedAt = ?2 WHERE id = ?3",
+                params![wh_rem, now_ms, wh_row_id],
+            )
+            .map_err(sql_err)?;
+        } else {
+            tx.execute(
+                "DELETE FROM clan_warehouse_items WHERE id = ?1",
+                params![wh_row_id],
+            )
+            .map_err(sql_err)?;
+        }
+        tx.execute(
+            "INSERT INTO clan_hall_bids (hallId, clanId, amount, placedAt) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![hall_id, clan_id, bid_amount, now_sec],
+        )
+        .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&leader_id);
+        Ok(())
+    }
+
+    /// Atomically drains any unequipped non-pet `items(selfId = 57)` balance back into
+    /// `bot_life_state.adena` for a non-hot bot character.
+    /// Returns `Ok(None)` when the character has no `bot_life_state` row, or
+    /// `Ok(Some((new_db_adena, drained_delta)))` (with `drained_delta == 0` when hot or empty).
+    #[cfg(feature = "bots")]
+    pub fn reconcile_bot_items_adena_to_life_atomic(
+        &mut self,
+        character_id: i64,
+        now_ms: i64,
+    ) -> io::Result<Option<(i64, i64)>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
+        let row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT adena, phase FROM bot_life_state WHERE characterId = ?1",
+                params![character_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some((cur_adena, phase)) = row else {
+            return Ok(None);
+        };
+        if phase == "hot" {
+            return Ok(Some((cur_adena, 0)));
+        }
+        let drain: i64 = tx
+            .query_row(
+                "SELECT COALESCE(SUM(amount), 0) FROM items \
+                 WHERE characterId = ?1 AND selfId = 57 AND equipped = 0 \
+                   AND petData IS NULL AND amount > 0",
+                params![character_id],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?;
+        if drain <= 0 {
+            return Ok(Some((cur_adena, 0)));
+        }
+        let next_adena = cur_adena.checked_add(drain).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "bot adena overflow on reconcile")
+        })?;
+        tx_debit_adena(&tx, character_id, drain)?;
+        tx.execute(
+            "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 WHERE characterId = ?3",
+            params![next_adena, now_ms, character_id],
+        )
+        .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&character_id);
+        Ok(Some((next_adena, drain)))
+    }
+
+    /// Returns `(item_row_id, amount)` for the first unequipped non-pet Adena stack
+    /// owned by `character_id` holding at least `min_amount`.
+    #[cfg(feature = "bots")]
+    pub fn bot_items_adena_row_for_deposit(
+        &self,
+        character_id: i64,
+        min_amount: i64,
+    ) -> Option<(i64, i64)> {
+        self.conn
+            .query_row(
+                "SELECT id, amount FROM items \
+                 WHERE characterId = ?1 AND selfId = 57 AND equipped = 0 \
+                   AND petData IS NULL AND amount >= ?2 \
+                 ORDER BY id LIMIT 1",
+                params![character_id, min_amount],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+    }
+
+    /// Returns total unequipped non-pet Adena currently in `items` for `character_id`.
+    #[cfg(feature = "bots")]
+    pub fn bot_items_adena_total(&self, character_id: i64) -> i64 {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(SUM(amount), 0) FROM items \
+                 WHERE characterId = ?1 AND selfId = 57 AND equipped = 0 \
+                   AND petData IS NULL AND amount > 0",
+                params![character_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    }
+
+    /// Filters `leader_ids` down to those that currently hold any unequipped non-pet
+    /// Adena in `items(selfId = 57)`.
+    #[cfg(feature = "bots")]
+    pub fn bot_leaders_with_items_adena(&self, leader_ids: &[i64]) -> Vec<i64> {
+        let mut out = Vec::new();
+        let Ok(mut stmt) = self.conn.prepare_cached(
+            "SELECT 1 FROM items \
+             WHERE characterId = ?1 AND selfId = 57 AND equipped = 0 \
+               AND petData IS NULL AND amount > 0 \
+             LIMIT 1",
+        ) else {
+            return out;
+        };
+        for &cid in leader_ids {
+            if matches!(stmt.query_row(params![cid], |_| Ok(())), Ok(())) {
+                out.push(cid);
+            }
+        }
+        out
+    }
+
+    /// Returns `(wh_row_id, available_amount, total_amount)` for the primary Adena row
+    /// in `clan_id`'s clan warehouse.
+    #[cfg(feature = "bots")]
+    pub fn bot_cwh_adena_row(&self, clan_id: i64) -> Option<(i64, i64, i64)> {
+        self.conn
+            .query_row(
+                "SELECT id, MAX(0, amount - reservedAmount), amount \
+                 FROM clan_warehouse_items \
+                 WHERE clanId = ?1 AND selfId = 57 AND enchant = 0 \
+                   AND petData IS NULL AND amount > 0 \
+                 ORDER BY id LIMIT 1",
+                params![clan_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok()
+    }
+
     pub fn create_character(
         &mut self,
         spec: NewCharacterSpec,
@@ -17910,6 +18300,114 @@ impl WorldStore {
         a_max_load: f64,
         b_max_load: f64,
     ) -> Result<(), PlayerTradeFailure> {
+        let world_data = self.world_data.clone();
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| PlayerTradeFailure::Storage)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[a_char_id, b_char_id])
+            .map_err(|_| PlayerTradeFailure::Storage)?;
+        Self::tx_settle_player_trade(
+            &tx,
+            world_data.as_deref(),
+            a_char_id,
+            b_char_id,
+            a_items,
+            b_items,
+            a_max_load,
+            b_max_load,
+        )?;
+        tx.commit().map_err(|_| PlayerTradeFailure::Storage)?;
+        self.pending.remove(&a_char_id);
+        self.pending.remove(&b_char_id);
+        self.finish_sqlite_write(t0);
+        Ok(())
+    }
+
+    /// Atomically settles a player-to-bot gift/supply trade in one `IMMEDIATE`
+    /// transaction. When `bot_char_id` exists in `bot_life_state` and receives Adena,
+    /// that exact delta is routed into `bot_life_state.adena` (never leaving a
+    /// duplicate balance in `items(selfId = 57)` alongside the bot's cold wallet).
+    /// Returns `Ok(Some((new_bot_life_adena, credited_delta)))` when `bot_life_state`
+    /// was credited.
+    #[cfg(feature = "bots")]
+    pub fn settle_player_to_bot_trade(
+        &mut self,
+        player_char_id: i64,
+        bot_char_id: i64,
+        player_items: &[PlayerTradeLineSpec],
+        player_max_load: f64,
+        now_ms: i64,
+    ) -> Result<Option<(i64, i64)>, PlayerTradeFailure> {
+        let world_data = self.world_data.clone();
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| PlayerTradeFailure::Storage)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[player_char_id, bot_char_id])
+            .map_err(|_| PlayerTradeFailure::Storage)?;
+        Self::tx_settle_player_trade(
+            &tx,
+            world_data.as_deref(),
+            player_char_id,
+            bot_char_id,
+            player_items,
+            &[],
+            player_max_load,
+            f64::INFINITY,
+        )?;
+        let adena_delta: i64 = player_items
+            .iter()
+            .filter(|l| l.self_id == 57)
+            .map(|l| l.amount)
+            .fold(0i64, i64::saturating_add);
+        let credited = if adena_delta > 0 {
+            let cur_life: Option<i64> = tx
+                .query_row(
+                    "SELECT adena FROM bot_life_state WHERE characterId = ?1",
+                    params![bot_char_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|_| PlayerTradeFailure::Storage)?;
+            if let Some(cur_life_adena) = cur_life {
+                let next_life_adena = cur_life_adena
+                    .checked_add(adena_delta)
+                    .ok_or(PlayerTradeFailure::StackOverflow)?;
+                tx_debit_adena(&tx, bot_char_id, adena_delta)
+                    .map_err(|_| PlayerTradeFailure::Storage)?;
+                tx.execute(
+                    "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 WHERE characterId = ?3",
+                    params![next_life_adena, now_ms, bot_char_id],
+                )
+                .map_err(|_| PlayerTradeFailure::Storage)?;
+                Some((next_life_adena, adena_delta))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        tx.commit().map_err(|_| PlayerTradeFailure::Storage)?;
+        self.pending.remove(&player_char_id);
+        self.pending.remove(&bot_char_id);
+        self.finish_sqlite_write(t0);
+        Ok(credited)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tx_settle_player_trade(
+        tx: &Transaction<'_>,
+        world_data: Option<&LoadedWorldData>,
+        a_char_id: i64,
+        b_char_id: i64,
+        a_items: &[PlayerTradeLineSpec],
+        b_items: &[PlayerTradeLineSpec],
+        a_max_load: f64,
+        b_max_load: f64,
+    ) -> Result<(), PlayerTradeFailure> {
         const MAX_TRADE_LINES: usize = 64;
         if a_char_id < 1
             || b_char_id < 1
@@ -17954,16 +18452,8 @@ impl WorldStore {
             pet_data: Option<String>,
         }
 
-        let world_data = self.world_data.clone();
-        let t0 = self.sqlite_write_start();
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| PlayerTradeFailure::Storage)?;
-        flush_pending_chars_in_tx(&tx, &self.pending, &[a_char_id, b_char_id])
-            .map_err(|_| PlayerTradeFailure::Storage)?;
-        tx_require_character(&tx, a_char_id).map_err(|_| PlayerTradeFailure::Storage)?;
-        tx_require_character(&tx, b_char_id).map_err(|_| PlayerTradeFailure::Storage)?;
+        tx_require_character(tx, a_char_id).map_err(|_| PlayerTradeFailure::Storage)?;
+        tx_require_character(tx, b_char_id).map_err(|_| PlayerTradeFailure::Storage)?;
         let a_race: i32 = tx
             .query_row(
                 "SELECT race FROM characters WHERE id = ?1",
@@ -18020,7 +18510,6 @@ impl WorldStore {
                 }
                 let self_id = u32::try_from(db_self_id).unwrap_or(0);
                 let mass = world_data
-                    .as_deref()
                     .and_then(|wd| wd.item_wire.get(&self_id))
                     .map(|w| w.mass)
                     .filter(|m| m.is_finite() && *m > 0.0)
@@ -18091,13 +18580,12 @@ impl WorldStore {
                                 incoming: &[ResolvedLine],
                                 max_load: f64|
          -> Result<TradeReceiverProjection, PlayerTradeFailure> {
-            let slot_limit = tx_inventory_slot_limit(&tx, char_id, race)
+            let slot_limit = tx_inventory_slot_limit(tx, char_id, race)
                 .map_err(|_| PlayerTradeFailure::Storage)?;
             let rows: Vec<TradeBagRow> = bag
                 .iter()
                 .map(|row| {
                     let wire = world_data
-                        .as_deref()
                         .and_then(|wd| wd.item_wire.get(&row.self_id));
                     TradeBagRow {
                         id: row.id,
@@ -18272,11 +18760,6 @@ impl WorldStore {
         verify_post_outgoing_adena(a_char_id, &b_out)?;
         deliver_incoming(a_char_id, &b_out)?;
         deliver_incoming(b_char_id, &a_out)?;
-
-        tx.commit().map_err(|_| PlayerTradeFailure::Storage)?;
-        self.pending.remove(&a_char_id);
-        self.pending.remove(&b_char_id);
-        self.finish_sqlite_write(t0);
         Ok(())
     }
 
