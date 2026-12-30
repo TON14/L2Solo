@@ -130,6 +130,7 @@ const BOT_CWH_MAX_DEPOSIT_PER_REVIEW: i64 = 25_000_000;
 const BOT_CWH_ADENA_CAP: i64 = 100_000_000;
 const BOT_CWH_DEPOSIT_SHARE_PCT: i64 = 50;
 const BOT_CH_OVERBID_MIN_STEP: i64 = 500_000;
+const BOT_CLAN_OP_BACKOFF_MS: i64 = 900_000;
 const MAX_DT_MS: i64 = 300_000;
 const MARKET_ITEMS: [(u32, &str); 4] = [
     (1835, "Soulshot: No Grade"),
@@ -913,6 +914,8 @@ pub(in crate::game_server) struct LivingWorld {
     geo_failed_until: HashMap<i64, ((i32, i32, i32), i64)>,
     castle_route_retry_after: HashMap<u32, i64>,
     castle_route_attempts: HashMap<u32, usize>,
+    cwh_backoff_until_ms: HashMap<i64, i64>,
+    ch_backoff_until_ms: HashMap<i64, i64>,
     tick_geo_world: Option<l2_geodata_core::GeodataWorld>,
     tick_geo_loaded: HashSet<(i32, i32)>,
     tick_geo_failed: HashSet<(i32, i32)>,
@@ -4051,6 +4054,13 @@ impl LivingWorld {
             if leader.phase == "hot" || is_seated_bot(leader) {
                 continue;
             }
+            if self
+                .cwh_backoff_until_ms
+                .get(&clan.id)
+                .is_some_and(|&until| now_ms < until)
+            {
+                continue;
+            }
             let level_up_reserve = clan_level_requirement(clan.level)
                 .map(|req| req.adena)
                 .unwrap_or(0);
@@ -4121,42 +4131,62 @@ impl LivingWorld {
                 return;
             };
             for (clan_id, clan_name, leader_idx, leader_id, deposit) in plans {
-                if let Ok(Some((_, drained))) =
-                    st.reconcile_bot_items_adena_to_life_atomic(leader_id, now_ms)
-                    && drained > 0
-                {
-                    self.bots[leader_idx].adena =
-                        self.bots[leader_idx].adena.saturating_add(drained);
+                match st.reconcile_bot_items_adena_to_life_atomic(leader_id, now_ms) {
+                    Ok(Some((_, drained))) if drained > 0 => {
+                        self.bots[leader_idx].adena =
+                            self.bots[leader_idx].adena.saturating_add(drained);
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        eprintln!(
+                            "[living-world] bot CWH pre-deposit reconcile failed for clan {clan_id} leader {leader_id}: {err}"
+                        );
+                    }
                 }
                 let total_needed = deposit.saturating_add(WAREHOUSE_DEPOSIT_FEE_PER_SLOT);
                 if self.bots[leader_idx].adena < total_needed {
                     continue;
                 }
-                match st.transfer_bot_adena_to_items_atomic(leader_id, total_needed, now_ms) {
-                    Ok(Some(_)) => {
-                        self.bots[leader_idx].adena =
-                            self.bots[leader_idx].adena.saturating_sub(total_needed);
+                let snapshot = self.bots[leader_idx].adena;
+                match st.transfer_bot_adena_to_items_atomic(
+                    leader_id,
+                    total_needed,
+                    Some(snapshot),
+                    now_ms,
+                ) {
+                    Ok(Some(post_db_adena)) => {
+                        self.bots[leader_idx].adena = post_db_adena;
                     }
                     Ok(None) => continue,
                     Err(err) => {
-                        if err.kind() != std::io::ErrorKind::InvalidInput {
-                            eprintln!(
-                                "[living-world] CWH transfer_bot_adena_to_items_atomic failed for bot {leader_id}: {err}"
-                            );
-                        }
+                        eprintln!(
+                            "[living-world] CWH transfer_bot_adena_to_items_atomic failed for clan {clan_id} leader {leader_id}: {err}"
+                        );
+                        self.cwh_backoff_until_ms
+                            .insert(clan_id, now_ms.saturating_add(BOT_CLAN_OP_BACKOFF_MS));
                         continue;
                     }
                 }
                 let Some((adena_row_id, _)) =
                     st.bot_items_adena_row_for_deposit(leader_id, total_needed)
                 else {
-                    if let Ok(Some((_, drained))) =
-                        st.reconcile_bot_items_adena_to_life_atomic(leader_id, now_ms)
-                        && drained > 0
-                    {
-                        self.bots[leader_idx].adena =
-                            self.bots[leader_idx].adena.saturating_add(drained);
+                    eprintln!(
+                        "[living-world] bot CWH deposit row missing after transfer for clan {clan_id} leader {leader_id}"
+                    );
+                    match st.reconcile_bot_items_adena_to_life_atomic(leader_id, now_ms) {
+                        Ok(Some((_, drained))) if drained > 0 => {
+                            self.bots[leader_idx].adena =
+                                self.bots[leader_idx].adena.saturating_add(drained);
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            eprintln!(
+                                "[living-world] bot CWH rollback reconcile failed for clan {clan_id} leader {leader_id}: {err}"
+                            );
+                        }
                     }
+                    self.cwh_backoff_until_ms
+                        .insert(clan_id, now_ms.saturating_add(BOT_CLAN_OP_BACKOFF_MS));
                     continue;
                 };
                 let lines = [WarehouseLineSpec {
@@ -4174,6 +4204,7 @@ impl LivingWorld {
                     now_ms,
                 ) {
                     Ok(_) => {
+                        self.cwh_backoff_until_ms.remove(&clan_id);
                         events.push(format!(
                             "Clan {clan_name} deposited {deposit} Adena to clan warehouse"
                         ));
@@ -4182,12 +4213,19 @@ impl LivingWorld {
                         eprintln!(
                             "[living-world] bot CWH deposit failed for clan {clan_id} leader {leader_id}: {err}"
                         );
-                        if let Ok(Some((_, drained))) =
-                            st.reconcile_bot_items_adena_to_life_atomic(leader_id, now_ms)
-                            && drained > 0
-                        {
-                            self.bots[leader_idx].adena =
-                                self.bots[leader_idx].adena.saturating_add(drained);
+                        self.cwh_backoff_until_ms
+                            .insert(clan_id, now_ms.saturating_add(BOT_CLAN_OP_BACKOFF_MS));
+                        match st.reconcile_bot_items_adena_to_life_atomic(leader_id, now_ms) {
+                            Ok(Some((_, drained))) if drained > 0 => {
+                                self.bots[leader_idx].adena =
+                                    self.bots[leader_idx].adena.saturating_add(drained);
+                            }
+                            Ok(_) => {}
+                            Err(rec_err) => {
+                                eprintln!(
+                                    "[living-world] bot CWH rollback reconcile failed for clan {clan_id} leader {leader_id}: {rec_err}"
+                                );
+                            }
                         }
                     }
                 }
@@ -4199,9 +4237,9 @@ impl LivingWorld {
     }
 
     /// Periodic bot clan hall bidding and imminent weekly-rent prefund review.
-    /// Bids are funded strictly from the clan's `clan_warehouse_items` Adena via
-    /// `clan_warehouse_withdraw_batch` -> `place_clan_hall_bid_atomic` against the
-    /// untouched 7-day C4 auctions, enforcing `CLAN_HALL_MIN_LEVEL`,
+    /// Bids are placed atomically straight from `clan_warehouse_items` Adena via
+    /// `place_clan_hall_bid_from_cwh_atomic` against untouched 7-day C4 auctions
+    /// (zero personal-wallet staging on failure), enforcing `CLAN_HALL_MIN_LEVEL`,
     /// `clan_hall_bid_allowed`, `clan_hall_multi_bid_blocked`, and
     /// `evaluate_clan_hall_reserve`.
     fn review_clan_halls(
@@ -4217,6 +4255,13 @@ impl LivingWorld {
         let mut eligible = Vec::new();
         for clan in &self.clans {
             if i64::from(clan.level) < CLAN_HALL_MIN_LEVEL {
+                continue;
+            }
+            if self
+                .ch_backoff_until_ms
+                .get(&clan.id)
+                .is_some_and(|&until| now_ms < until)
+            {
                 continue;
             }
             let Some(&leader_idx) = self.by_id.get(&clan.leader_id) else {
@@ -4254,9 +4299,11 @@ impl LivingWorld {
                 return;
             };
             let halls = st.fetch_clan_halls();
+            // Track ALL owned clan halls (including contestable halls) so an owning
+            // clan is never planned to bid on a second hall.
             let owned_by_clan: HashMap<i64, &ClanHallRow> = halls
                 .iter()
-                .filter(|h| h.owner_clan_id > 0 && defs_by_id.contains_key(&h.hall_id))
+                .filter(|h| h.owner_clan_id > 0)
                 .map(|h| (h.owner_clan_id, h))
                 .collect();
             let mut open_halls: Vec<(ClanHallRow, i64, i64, i64, usize)> = halls
@@ -4271,35 +4318,42 @@ impl LivingWorld {
                 })
                 .collect();
 
-            let mut rent_plans: Vec<(i64, i64, usize, i64, u32, i64)> = Vec::new();
-            let mut bid_plans: Vec<(i64, String, usize, i64, u32, i64, i64)> = Vec::new();
-            for (clan_id, clan_name, clan_level, leader_idx, leader_id, leader_class_id) in
+            let mut rent_plans: Vec<(i64, i64, usize, i64, u32)> = Vec::new();
+            let mut bid_plans: Vec<(i64, String, usize, i64, i64, i64, i64, i64, i64)> = Vec::new();
+            for (clan_id, clan_name, _clan_level, leader_idx, leader_id, leader_class_id) in
                 eligible
             {
+                let Some(db_clan) = st.clan_by_id(clan_id) else {
+                    continue;
+                };
+                if db_clan.leader_id != leader_id {
+                    continue;
+                }
                 if let Some(owned) = owned_by_clan.get(&clan_id) {
                     if let Some(def) = defs_by_id.get(&owned.hall_id)
                         && owned.rent_due_at > 0
                         && owned.rent_due_at <= now_sec.saturating_add(CH_RENT_PREFUND_SEC)
                     {
                         let items_adena = st.bot_items_adena_total(leader_id);
-                        let shortfall = def.weekly_rent.saturating_sub(items_adena);
-                        if shortfall > 0 {
+                        if def.weekly_rent > items_adena {
                             rent_plans.push((
                                 clan_id,
                                 owned.hall_id,
                                 leader_idx,
                                 leader_id,
                                 leader_class_id,
-                                shortfall,
                             ));
                         }
                     }
                     continue;
                 }
-                if clan_hall_multi_bid_blocked(0, st.clan_hall_has_bid_for_clan(clan_id)) {
+                if i64::from(db_clan.level) < CLAN_HALL_MIN_LEVEL
+                    || db_clan.dissolving_expiry_time > 0
+                    || clan_hall_multi_bid_blocked(0, st.clan_hall_has_bid_for_clan(clan_id))
+                {
                     continue;
                 }
-                let Some((_, cwh_available, _)) = st.bot_cwh_adena_row(clan_id) else {
+                let Some((wh_id, cwh_available, _)) = st.bot_cwh_adena_row(clan_id) else {
                     continue;
                 };
                 if cwh_available <= 0 {
@@ -4325,10 +4379,10 @@ impl LivingWorld {
                             return None;
                         }
                         let allowed = clan_hall_bid_allowed(&ClanHallBidInput {
-                            level: i64::from(clan_level),
+                            level: i64::from(db_clan.level),
                             has_clan: true,
                             is_leader: true,
-                            dissolving: false,
+                            dissolving: db_clan.dissolving_expiry_time > 0,
                             already_owns: false,
                             auction_open: true,
                             amount: next_bid,
@@ -4340,17 +4394,19 @@ impl LivingWorld {
                         }
                         *top_bid = next_bid;
                         *bid_count = bid_count.saturating_add(1);
-                        Some((h.hall_id, next_bid))
+                        Some((h.hall_id, *min_bid, *weekly_rent, next_bid))
                     },
                 );
-                if let Some((hall_id, bid_amount)) = chosen {
+                if let Some((hall_id, def_min_bid, weekly_rent, bid_amount)) = chosen {
                     bid_plans.push((
                         clan_id,
                         clan_name,
                         leader_idx,
                         leader_id,
-                        leader_class_id,
+                        wh_id,
                         hall_id,
+                        def_min_bid,
+                        weekly_rent,
                         bid_amount,
                     ));
                 }
@@ -4366,10 +4422,16 @@ impl LivingWorld {
             let Ok(mut st) = store.lock() else {
                 return;
             };
-            for (clan_id, hall_id, leader_idx, leader_id, leader_class_id, _) in rent_plans {
+            for (clan_id, hall_id, leader_idx, leader_id, leader_class_id) in rent_plans {
                 let Some(def) = defs_by_id.get(&hall_id) else {
                     continue;
                 };
+                let Some(db_clan) = st.clan_by_id(clan_id) else {
+                    continue;
+                };
+                if db_clan.leader_id != leader_id {
+                    continue;
+                }
                 let Some(row) = st.clan_hall_by_id(hall_id) else {
                     continue;
                 };
@@ -4385,6 +4447,7 @@ impl LivingWorld {
                 if shortfall <= 0 {
                     continue;
                 }
+                let mut cwh_failed = false;
                 if let Some((wh_id, avail, _)) = st.bot_cwh_adena_row(clan_id) {
                     let take = shortfall.min(avail).min(i64::from(i32::MAX));
                     if take > 0 {
@@ -4395,105 +4458,82 @@ impl LivingWorld {
                             stackable: true,
                         }];
                         let max_load = world.max_load_for(leader_class_id);
-                        if st
-                            .clan_warehouse_withdraw_batch(leader_id, clan_id, &lines, max_load, now_ms)
-                            .is_ok()
-                        {
-                            shortfall = shortfall.saturating_sub(take);
+                        match st.clan_warehouse_withdraw_batch(
+                            leader_id, clan_id, &lines, max_load, now_ms,
+                        ) {
+                            Ok(_) => {
+                                shortfall = shortfall.saturating_sub(take);
+                            }
+                            Err(err) => {
+                                cwh_failed = true;
+                                eprintln!(
+                                    "[living-world] bot CH rent CWH withdraw failed for clan {clan_id} hall {hall_id}: {err}"
+                                );
+                                self.ch_backoff_until_ms.insert(
+                                    clan_id,
+                                    now_ms.saturating_add(BOT_CLAN_OP_BACKOFF_MS),
+                                );
+                            }
                         }
                     }
                 }
-                if shortfall > 0
+                if !cwh_failed
+                    && shortfall > 0
                     && self.bots[leader_idx].phase != "hot"
                     && !is_seated_bot(&self.bots[leader_idx])
                     && self.bots[leader_idx].adena >= shortfall
-                    && matches!(
-                        st.transfer_bot_adena_to_items_atomic(leader_id, shortfall, now_ms),
-                        Ok(Some(_))
-                    )
                 {
-                    self.bots[leader_idx].adena =
-                        self.bots[leader_idx].adena.saturating_sub(shortfall);
+                    let snapshot = self.bots[leader_idx].adena;
+                    match st.transfer_bot_adena_to_items_atomic(
+                        leader_id,
+                        shortfall,
+                        Some(snapshot),
+                        now_ms,
+                    ) {
+                        Ok(Some(post_db_adena)) => {
+                            self.bots[leader_idx].adena = post_db_adena;
+                            self.ch_backoff_until_ms.remove(&clan_id);
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            eprintln!(
+                                "[living-world] bot CH rent transfer failed for clan {clan_id} leader {leader_id}: {err}"
+                            );
+                            self.ch_backoff_until_ms
+                                .insert(clan_id, now_ms.saturating_add(BOT_CLAN_OP_BACKOFF_MS));
+                        }
+                    }
                 }
             }
 
-            for (clan_id, clan_name, leader_idx, leader_id, leader_class_id, hall_id, bid_amount) in
-                bid_plans
+            for (
+                clan_id,
+                clan_name,
+                _leader_idx,
+                leader_id,
+                wh_id,
+                hall_id,
+                def_min_bid,
+                weekly_rent,
+                bid_amount,
+            ) in bid_plans
             {
                 let Some(def) = defs_by_id.get(&hall_id) else {
                     continue;
                 };
-                let Some(db_clan) = st.clan_by_id(clan_id) else {
-                    continue;
-                };
-                if db_clan.leader_id != leader_id
-                    || i64::from(db_clan.level) < CLAN_HALL_MIN_LEVEL
-                    || db_clan.dissolving_expiry_time > 0
-                {
-                    continue;
-                }
-                let already_owns = st.clan_hall_for_clan(clan_id).is_some();
-                let has_any_bid = st.clan_hall_has_bid_for_clan(clan_id);
-                if already_owns || clan_hall_multi_bid_blocked(0, has_any_bid) {
-                    continue;
-                }
-                let Some(hall_row) = st.clan_hall_by_id(hall_id) else {
-                    continue;
-                };
-                let auction_open = hall_row.state == 1 && hall_row.auction_end_at > now_sec;
-                let min_bid = hall_row.minimum_bid.max(def.minimum_bid);
-                let top_bid = st.clan_hall_bids(hall_id).first().map_or(0, |b| b.amount);
-                if top_bid >= bid_amount {
-                    continue;
-                }
-                let allowed = clan_hall_bid_allowed(&ClanHallBidInput {
-                    level: i64::from(db_clan.level),
-                    has_clan: true,
-                    is_leader: true,
-                    dissolving: db_clan.dissolving_expiry_time > 0,
-                    already_owns,
-                    auction_open,
-                    amount: bid_amount,
-                    minimum: min_bid,
-                    previous: 0,
-                });
-                if !allowed {
-                    continue;
-                }
-                let Some((wh_id, cwh_available, _)) = st.bot_cwh_adena_row(clan_id) else {
-                    continue;
-                };
-                let (reserve_short, _) =
-                    evaluate_clan_hall_reserve(cwh_available, bid_amount, def.weekly_rent);
-                if reserve_short || bid_amount > i64::from(i32::MAX) {
-                    continue;
-                }
-                if let Ok(Some((_, drained))) =
-                    st.reconcile_bot_items_adena_to_life_atomic(leader_id, now_ms)
-                    && drained > 0
-                {
-                    self.bots[leader_idx].adena =
-                        self.bots[leader_idx].adena.saturating_add(drained);
-                }
-                let lines = [WarehouseLineSpec {
-                    item_id: wh_id,
-                    self_id: ADENA_ITEM_ID,
-                    amount: bid_amount,
-                    stackable: true,
-                }];
-                let max_load = world.max_load_for(leader_class_id);
-                if let Err(err) = st.clan_warehouse_withdraw_batch(
-                    leader_id, clan_id, &lines, max_load, now_ms,
-                ) {
-                    eprintln!(
-                        "[living-world] bot CH bid CWH withdraw failed for clan {clan_id} hall {hall_id}: {err}"
-                    );
-                    continue;
-                }
-                match st.place_clan_hall_bid_atomic(
-                    &hall_row, clan_id, leader_id, bid_amount, 0, now_sec,
+                match st.place_clan_hall_bid_from_cwh_atomic(
+                    hall_id,
+                    def_min_bid,
+                    weekly_rent,
+                    clan_id,
+                    leader_id,
+                    wh_id,
+                    bid_amount,
+                    now_sec,
+                    now_ms,
                 ) {
                     Ok(()) => {
+                        self.ch_backoff_until_ms.remove(&clan_id);
                         events.push(format!(
                             "Clan {clan_name} bid {bid_amount} Adena on {}",
                             def.name
@@ -4501,15 +4541,10 @@ impl LivingWorld {
                     }
                     Err(err) => {
                         eprintln!(
-                            "[living-world] bot CH bid failed for clan {clan_id} hall {hall_id}: {err}"
+                            "[living-world] bot CH atomic bid failed for clan {clan_id} hall {hall_id}: {err}"
                         );
-                        if let Ok(Some((_, drained))) =
-                            st.reconcile_bot_items_adena_to_life_atomic(leader_id, now_ms)
-                            && drained > 0
-                        {
-                            self.bots[leader_idx].adena =
-                                self.bots[leader_idx].adena.saturating_add(drained);
-                        }
+                        self.ch_backoff_until_ms
+                            .insert(clan_id, now_ms.saturating_add(BOT_CLAN_OP_BACKOFF_MS));
                     }
                 }
             }
@@ -11596,13 +11631,30 @@ mod tests {
         {
             let mut st = store.lock().unwrap();
             assert!(
-                st.transfer_bot_adena_to_items_atomic(lid, start_adena + 1, now_ms)
+                st.transfer_bot_adena_to_items_atomic(lid, start_adena + 1, None, now_ms)
                     .is_err()
             );
             assert_eq!(st.bot_items_adena_total(lid), 0);
+            // Persist-window snapshot check: live cold-hunt earnings not yet flushed to SQLite
+            // sync safely inside the same IMMEDIATE transaction before debiting.
+            let snap_post = st
+                .transfer_bot_adena_to_items_atomic(lid, 10_000, Some(start_adena + 50_000), now_ms)
+                .unwrap()
+                .unwrap();
+            assert_eq!(snap_post, start_adena + 40_000);
+            assert_eq!(st.bot_items_adena_total(lid), 10_000);
+            let (snap_reconciled, snap_drained) = st
+                .reconcile_bot_items_adena_to_life_atomic(lid, now_ms)
+                .unwrap()
+                .unwrap();
+            assert_eq!(snap_drained, 10_000);
+            assert_eq!(snap_reconciled, start_adena + 50_000);
+            // Reset DB back to start_adena for the deterministic fee-conservation check below.
+            st.upsert_bot_life_states(&[bot_life_row(&living.bots[living.by_id[&lid]], now_ms)])
+                .unwrap();
             // Hot bot items(57) are never drained by reconcile.
             let _ = st
-                .transfer_bot_adena_to_items_atomic(hot_lid, 50_000, now_ms)
+                .transfer_bot_adena_to_items_atomic(hot_lid, 50_000, None, now_ms)
                 .unwrap();
             let (hot_db, hot_drained) = st
                 .reconcile_bot_items_adena_to_life_atomic(hot_lid, now_ms)
@@ -11613,7 +11665,7 @@ mod tests {
             assert_eq!(st.bot_items_adena_total(hot_lid), 50_000);
             // Non-bot / missing character returns Ok(None).
             assert!(
-                st.transfer_bot_adena_to_items_atomic(999_999_999, 100, now_ms)
+                st.transfer_bot_adena_to_items_atomic(999_999_999, 100, None, now_ms)
                     .unwrap()
                     .is_none()
             );
@@ -11624,7 +11676,7 @@ mod tests {
             );
             // Rollback check: transferring to items and reconciling restores 100% with 0 stranded.
             let _ = st
-                .transfer_bot_adena_to_items_atomic(lid, 123_456, now_ms)
+                .transfer_bot_adena_to_items_atomic(lid, 123_456, None, now_ms)
                 .unwrap();
             assert_eq!(st.bot_items_adena_total(lid), 123_456);
             let (reconciled, drained) = st
@@ -11659,6 +11711,80 @@ mod tests {
         let (lv1_rows, _) = count_cwh_adena_rows_in_db(&db_path, lv1_clan_id);
         assert_eq!(lv1_rows, 0, "level 1 clan must not deposit to CWH");
         assert_eq!(bot_life_adena_in_db(&store, lv1_lid), 30_000_000);
+        let (hot_rows, hot_cwh_sum) = count_cwh_adena_rows_in_db(&db_path, _hot_clan_id);
+        assert_eq!((hot_rows, hot_cwh_sum), (0, 0), "hot bot clan must not deposit to CWH");
+
+        // Player -> bot-leader Adena gift trade routes cleanly into bot_life_state.adena
+        // (zero duplicate balance left in items(57), zero 2x mint on on_clan_hall_tick/CWH review).
+        {
+            let mut st = store.lock().unwrap();
+            st.ensure_account("headless_gift_1", "test_pw")
+                .expect("create player account");
+            let player_id = st
+                .create_character(crate::persistence::NewCharacterSpec {
+                    username: "headless_gift_1".to_string(),
+                    name: "GiftPlayer1".to_string(),
+                    class_id: 0,
+                    race: 0,
+                    sex: 0,
+                    face: 0,
+                    hair: 0,
+                    hair_color: 0,
+                    level: 1,
+                    hp: 100.0,
+                    max_hp: 100.0,
+                    mp: 50.0,
+                    max_mp: 50.0,
+                    cp: 0.0,
+                    max_cp: 0.0,
+                    loc_x: 0,
+                    loc_y: 0,
+                    loc_z: 0,
+                    starter_items: Vec::new(),
+                    starter_skills: Vec::new(),
+                    starter_shortcuts: Vec::new(),
+                })
+                .expect("create player")
+                .id;
+            let gift_amount = 500_000_i64;
+            st.insert_adena_stack_for_test(player_id, gift_amount);
+            let (player_adena_id, _) = st
+                .bot_items_adena_row_for_deposit(player_id, gift_amount)
+                .expect("player adena row");
+            let bot_before = bot_life_adena_in_db_conn(&st, lid);
+            let credited = st
+                .settle_player_to_bot_trade(
+                    player_id,
+                    lid,
+                    &[crate::persistence::PlayerTradeLineSpec {
+                        object_id: player_adena_id,
+                        self_id: 57,
+                        amount: gift_amount,
+                        expected_enchant: 0,
+                        stackable: true,
+                    }],
+                    100_000.0,
+                    now_ms + 130_000,
+                )
+                .expect("player->bot adena trade");
+            assert_eq!(credited, Some((bot_before + gift_amount, gift_amount)));
+            living.bots[living.by_id[&lid]].adena = living.bots[living.by_id[&lid]]
+                .adena
+                .saturating_add(gift_amount);
+            assert_eq!(st.bot_items_adena_total(player_id), 0);
+            assert_eq!(st.bot_items_adena_total(lid), 0, "gift adena must not remain duplicated in items(57)");
+            drop(st);
+            living.on_clan_hall_tick(&world, &store, now_ms + 131_000);
+            assert_eq!(
+                bot_life_adena_in_db(&store, lid) + cwh_sum + 2 * WAREHOUSE_DEPOSIT_FEE_PER_SLOT,
+                start_adena + gift_amount,
+                "player->bot adena trade + on_clan_hall_tick must never duplicate adena"
+            );
+            assert_eq!(
+                living.bots[living.by_id[&lid]].adena,
+                bot_life_adena_in_db(&store, lid)
+            );
+        }
 
         // Failed deposit rollback test: temporarily drop clan level in SQLite to 0 -> CWH
         // rejects with OwnerChanged and rollback restores leader's adena with zero stranded.
@@ -11676,6 +11802,14 @@ mod tests {
         assert_eq!(count_cwh_adena_rows_in_db(&db_path, clan_id).1, cwh_sum);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn bot_life_adena_in_db_conn(st: &WorldStore, char_id: i64) -> i64 {
+        st.load_bot_life_states()
+            .into_iter()
+            .find(|r| r.character_id == char_id)
+            .expect("bot_life_state row")
+            .adena
     }
 
     #[test]
@@ -11720,16 +11854,33 @@ mod tests {
         let (clan_lv1, _lid_lv1) = make_test_bot_clan_in_db(
             &world, &store, &mut living, 4, "BidLvOne", 1, 40_000_000, "cold", now_ms,
         );
+        let (clan_dissolving, _lid_dissolving) = make_test_bot_clan_in_db(
+            &world, &store, &mut living, 5, "BidDissolve", 2, 40_000_000, "cold", now_ms,
+        );
         // Fund clans via real CWH deposits.
         let mut cfg = profession_config();
         cfg.clan_simulation.enabled = true;
         living.review_clan_warehouses(&world, &cfg, &store, now_ms);
+        // Mark clan_dissolving as dissolving AFTER deposit so it must be rejected from bidding.
+        store
+            .lock()
+            .unwrap()
+            .schedule_clan_dissolve(
+                clan_dissolving,
+                _lid_dissolving,
+                now_ms,
+                now_sec + 7 * 86_400,
+                now_sec + 86_400,
+            )
+            .unwrap()
+            .unwrap();
 
-        // Give clan_poor just under min_bid + 2*weekly_rent in CWH (8_399_999).
+        // Verify clan_poor's CWH balance is below min_bid + 2*weekly_rent (8_400_000).
+        let poor_life_before = bot_life_adena_in_db(&store, lid_poor);
         let poor_cwh_before = count_cwh_adena_rows_in_db(&db_path, clan_poor).1;
         assert!(poor_cwh_before < min_bid + 2 * weekly_rent);
 
-        // Trigger CH review: clan_a bids 8M, clan_b outbids to 8.5M, clan_poor & clan_lv1 do not bid.
+        // Trigger CH review: clan_a bids 8M, clan_b outbids to 8.5M; clan_poor, clan_lv1, and dissolving clan do not bid.
         living.review_clan_halls(&world, &cfg, &store, now_ms + 1_000);
         let bids = store.lock().unwrap().clan_hall_bids(hall_id);
         assert_eq!(bids.len(), 2, "both eligible wealthy clans should compete on hall 31");
@@ -11739,6 +11890,25 @@ mod tests {
         assert_eq!(bids[1].amount, 8_000_000);
         assert!(!store.lock().unwrap().clan_hall_has_bid_for_clan(clan_poor));
         assert!(!store.lock().unwrap().clan_hall_has_bid_for_clan(clan_lv1));
+        assert!(!store.lock().unwrap().clan_hall_has_bid_for_clan(clan_dissolving));
+        assert_eq!(bot_life_adena_in_db(&store, lid_poor), poor_life_before);
+        assert_eq!(count_cwh_adena_rows_in_db(&db_path, clan_poor).1, poor_cwh_before);
+
+        // Failed atomic CH bid custody check: attempting an invalid low/over-reserve bid
+        // via place_clan_hall_bid_from_cwh_atomic must leave CWH intact and items(57) at 0.
+        {
+            let mut st = store.lock().unwrap();
+            let (poor_wh_id, _, _) = st.bot_cwh_adena_row(clan_poor).unwrap();
+            assert!(
+                st.place_clan_hall_bid_from_cwh_atomic(
+                    hall_id, min_bid, weekly_rent, clan_poor, lid_poor, poor_wh_id, min_bid, now_sec, now_ms
+                )
+                .is_err()
+            );
+            assert_eq!(st.bot_items_adena_total(lid_poor), 0, "failed bid must never leak CWH funds into leader items(57)");
+            assert_eq!(bot_life_adena_in_db_conn(&st, lid_poor), poor_life_before);
+        }
+        assert_eq!(count_cwh_adena_rows_in_db(&db_path, clan_poor).1, poor_cwh_before);
 
         // Second review must NOT place a duplicate/multi bid for clan_a or clan_b even with a second open hall.
         let hall2_id = 32_i64;
@@ -11778,6 +11948,47 @@ mod tests {
             start_b
         );
 
+        // Mixed player + bot auction check: a player's outbid refund in items(57) must NOT be touched by on_clan_hall_tick.
+        let (player_clan_id, player_leader_id) = {
+            let mut st = store.lock().unwrap();
+            st.ensure_account("headless_ch_p1", "test_pw")
+                .expect("create player leader account");
+            let pl = st
+                .create_character(crate::persistence::NewCharacterSpec {
+                    username: "headless_ch_p1".to_string(),
+                    name: "PlayerChLead".to_string(),
+                    class_id: 0,
+                    race: 0,
+                    sex: 0,
+                    face: 0,
+                    hair: 0,
+                    hair_color: 0,
+                    level: 1,
+                    hp: 100.0,
+                    max_hp: 100.0,
+                    mp: 50.0,
+                    max_mp: 50.0,
+                    cp: 0.0,
+                    max_cp: 0.0,
+                    loc_x: 0,
+                    loc_y: 0,
+                    loc_z: 0,
+                    starter_items: Vec::new(),
+                    starter_skills: Vec::new(),
+                    starter_shortcuts: Vec::new(),
+                })
+                .expect("create player leader")
+                .id;
+            let pc = st.create_clan("PlayerChClan", pl).expect("create player clan").id;
+            st.set_clan_level(pc, 2).unwrap();
+            st.insert_adena_stack_for_test(pl, 8_100_000);
+            let hrow = st.clan_hall_by_id(hall_id).unwrap();
+            st.place_clan_hall_bid_atomic(&hrow, pc, pl, 8_100_000, 0, now_sec + 10)
+                .expect("player competing bid");
+            (pc, pl)
+        };
+        let _ = player_clan_id;
+
         // Settle through the REAL `clan_hall::tick_clan_halls` at (auctionEndAt + 60) * 1000.
         let settle_ms = (end_sec + 60) * 1000;
         let (_ws_tmp, ws_rt) = crate::game_server::clan::tests::setup_clan_runtime("l2_2_ch_ws");
@@ -11792,12 +12003,19 @@ mod tests {
         assert_eq!(hall_after.state, 0);
         assert_eq!(hall_after.auction_end_at, 0);
         assert!(store.lock().unwrap().clan_hall_bids(hall_id).is_empty());
-        // Outbid loser clan_a received 8M in items(57) before reconciliation.
+        // Outbid losers clan_a (bot) and player_clan (human) received refunds in items(57).
         assert_eq!(store.lock().unwrap().bot_items_adena_total(lid_a), 8_000_000);
+        assert_eq!(store.lock().unwrap().bot_items_adena_total(player_leader_id), 8_100_000);
 
-        // on_clan_hall_tick reconciles loser clan_a's 8M refund back to bot_life_state.adena + bot.adena.
+        // on_clan_hall_tick reconciles loser clan_a's 8M refund back to bot_life_state.adena + bot.adena,
+        // while leaving the human player's 8.1M items(57) refund completely untouched.
         living.on_clan_hall_tick(&world, &store, settle_ms);
         assert_eq!(store.lock().unwrap().bot_items_adena_total(lid_a), 0);
+        assert_eq!(
+            store.lock().unwrap().bot_items_adena_total(player_leader_id),
+            8_100_000,
+            "on_clan_hall_tick must never touch a human player's items(57) refund"
+        );
         assert_eq!(
             bot_life_adena_in_db(&store, lid_a) + cwh_a_pre + WAREHOUSE_DEPOSIT_FEE_PER_SLOT,
             start_a,
@@ -11847,8 +12065,6 @@ mod tests {
             start_b,
             "exact conservation across CWH deposit, winning bid, settlement, and weekly rent"
         );
-
-        let _ = lid_poor;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

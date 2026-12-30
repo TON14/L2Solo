@@ -676,12 +676,16 @@ mod imp {
     }
 
     #[inline]
+    pub(in crate::game_server) fn flush_persist_barrier(living: &BotsRuntime) {
+        living.flush_persist_barrier();
+    }
+
+    #[inline]
     pub(in crate::game_server) fn bot_adena_add(living: &mut BotsRuntime, partner_char: i64, adena_delta: i64) {
         if let Some(&idx) = living.by_id.get(&partner_char) {
             living.bots[idx].adena = living.bots[idx]
                 .adena
-                .saturating_add(adena_delta)
-                .min(l2_economy_verified::MAX_ADENA as i64);
+                .saturating_add(adena_delta);
         }
     }
 
@@ -1228,6 +1232,9 @@ mod imp {
     pub(in crate::game_server) fn is_bot_trade_eligible(_state: &WorldState, _conn_id: u64, _bot_id: i64) -> bool {
         false
     }
+
+    #[inline]
+    pub(in crate::game_server) fn flush_persist_barrier(_living: &BotsRuntime) {}
 
     #[inline]
     pub(in crate::game_server) fn bot_adena_add(_living: &mut BotsRuntime, _partner_char: i64, _adena_delta: i64) {}
