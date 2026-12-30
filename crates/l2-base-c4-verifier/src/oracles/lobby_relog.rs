@@ -1059,9 +1059,21 @@ fn run_concurrent_logout_race_probe(
         last_walk_direction = dir;
         pre_walk_x = read_char_loc_ro(db_path, CHAR_NAME)?.0;
         let to_x = ui.x.saturating_add(dir * RACE_WALK_STEP);
+        let actor_id = ui
+            .object_id
+            .ok_or_else(|| format!("cycle {cycle} UserInfo missing object_id"))?;
+        let walk_seq = c.next_seq();
         c.walk(to_x, ui.y, ui.z, ui.x, ui.y, ui.z)
             .map_err(|e| format!("cycle {cycle} walk failed: {e}"))?;
-        c.pump(Duration::from_millis(650));
+        c.wait_packet(walk_seq, timeout, |p| {
+            p.opcode == Some(0x01)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == actor_id
+        })
+        .map_err(|e| {
+            format!("cycle {cycle} walk missing MoveToLocation (0x01) for actor {actor_id}: {e}")
+        })?;
+        c.pump(Duration::from_millis(1000));
 
         // Connect second socket WITHOUT AuthLogin yet so `c` remains alive in state.sessions;
         // then barrier-sync `c`'s Logout (0x09)/close against `racer_sock`'s AuthLogin (0x08),

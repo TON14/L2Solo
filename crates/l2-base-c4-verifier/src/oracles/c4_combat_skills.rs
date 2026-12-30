@@ -2686,7 +2686,7 @@ fn check_4_15_raid_boss_curse(
         let seq_neg = rc_a.next_seq();
         rc_a.attack(boss.object_id, boss.x, boss.y, boss.z, false)
             .map_err(|e| fail_ev("raid neg attack send failed", e))?;
-        let neg_deadline = Instant::now() + Duration::from_secs(5);
+        let neg_deadline = Instant::now() + timeout.max(Duration::from_secs(10));
         let mut confirmed_hit = false;
         while Instant::now() < neg_deadline {
             rc_a.pump(Duration::from_millis(250));
@@ -2738,7 +2738,12 @@ fn check_4_15_raid_boss_curse(
         let seq_pos = rc_a.next_seq();
         rc_a.attack(boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, false)
             .map_err(|e| fail_ev("raid pos attack send failed", e))?;
-        rc_a.pump(Duration::from_millis(1200));
+        let _ = rc_a.wait_packet(seq_pos, timeout, |p| {
+            p.opcode == Some(0x7f)
+                && decode_abnormal_status_entries(&p.body)
+                    .is_ok_and(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515))
+        });
+        rc_a.pump(Duration::from_millis(250));
         let petrify_dur = rc_a
             .packets_from(seq_pos)
             .filter(|p| p.opcode == Some(0x7f))
@@ -2773,7 +2778,7 @@ fn check_4_15_raid_boss_curse(
         rc_a.attack(boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, false)
             .map_err(|e| fail_ev("raid 4515 lockout attack send failed", e))?;
         let lock_a_atk_fail = rc_a
-            .wait_packet(seq_lock_a_atk, Duration::from_millis(1200), |p| p.opcode == Some(0x25))
+            .wait_packet(seq_lock_a_atk, timeout, |p| p.opcode == Some(0x25))
             .is_ok();
         rc_a.pump(Duration::from_millis(250));
         let lock_a_atk = rc_a.packets_from(seq_lock_a_atk).any(|p| {
@@ -2813,7 +2818,7 @@ fn check_4_15_raid_boss_curse(
         )
         .map_err(|e| fail_ev("raid 4515 lockout walk send failed", e))?;
         let lock_a_walk_fail = rc_a
-            .wait_packet(seq_lock_a_walk, Duration::from_millis(1200), |p| p.opcode == Some(0x25))
+            .wait_packet(seq_lock_a_walk, timeout, |p| p.opcode == Some(0x25))
             .is_ok();
         rc_a.pump(Duration::from_millis(250));
         let lock_a_moved = rc_a.packets_from(seq_lock_a_walk).any(|p| {
@@ -2868,7 +2873,7 @@ fn check_4_15_raid_boss_curse(
         let seq_m_neg = rc_b.next_seq();
         rc_b.skill_use(1177, false, false)
             .map_err(|e| fail_ev("raid magic neg Wind Strike send failed", e))?;
-        let m_started = rc_b.wait_packet(seq_m_neg, Duration::from_secs(4), |p| {
+        let m_started = rc_b.wait_packet(seq_m_neg, timeout, |p| {
             p.opcode == Some(0x48)
                 && decode_magic_skill_use(&p.body).is_ok_and(|m| {
                     m.actor_id == b_id && m.target_id == boss_m.object_id && m.skill_id == 1177
@@ -2882,7 +2887,7 @@ fn check_4_15_raid_boss_curse(
                     let total_reuse = u64::try_from(m.reuse_ms.max(0)).unwrap_or(0).min(12_000);
                     total_reuse.saturating_sub(hit_wait)
                 } else {
-                    rc_b.pump(Duration::from_millis(2000));
+                    let _ = rc_b.wait_packet(seq_m_neg, timeout, |p| p.opcode == Some(0x76));
                     4500
                 }
             }
@@ -2924,7 +2929,7 @@ fn check_4_15_raid_boss_curse(
         // MUST apply 4215 Silence (3600s), block 0x48, block subsequent skill casts, and still allow movement.
         let _ = rc_b.restart_point(0);
         if neg_cast_reuse_wait > 0 {
-            rc_b.pump(Duration::from_millis(neg_cast_reuse_wait + 400));
+            rc_b.pump(Duration::from_millis(neg_cast_reuse_wait + 800));
         } else {
             rc_b.pump(Duration::from_millis(250));
         }
@@ -2944,7 +2949,7 @@ fn check_4_15_raid_boss_curse(
         let seq_m_pos = rc_b.next_seq();
         rc_b.skill_use(1177, false, false)
             .map_err(|e| fail_ev("raid magic pos Wind Strike send failed", e))?;
-        let _ = rc_b.wait_packet(seq_m_pos, Duration::from_millis(2000), |p| {
+        let _ = rc_b.wait_packet(seq_m_pos, timeout, |p| {
             p.opcode == Some(0x7f)
                 && decode_abnormal_status_entries(&p.body)
                     .is_ok_and(|entries| entries.iter().any(|(sid, _, _)| *sid == 4215))
@@ -2984,7 +2989,7 @@ fn check_4_15_raid_boss_curse(
         rc_b.skill_use(1177, false, false)
             .map_err(|e| fail_ev("raid 4215 lockout skill send failed", e))?;
         let lock_b_fail = rc_b
-            .wait_packet(seq_lock_b_cast, Duration::from_millis(1200), |p| p.opcode == Some(0x25))
+            .wait_packet(seq_lock_b_cast, timeout, |p| p.opcode == Some(0x25))
             .is_ok();
         rc_b.pump(Duration::from_millis(250));
         let lock_b_cast = rc_b.packets_from(seq_lock_b_cast).any(|p| {
@@ -3023,7 +3028,7 @@ fn check_4_15_raid_boss_curse(
         )
         .map_err(|e| fail_ev("raid 4215 lockout walk send failed", e))?;
         let lock_b_moved = rc_b
-            .wait_packet(seq_lock_b_walk, Duration::from_millis(1500), |p| {
+            .wait_packet(seq_lock_b_walk, timeout, |p| {
                 p.opcode == Some(0x01)
                     && p.body.len() >= 5
                     && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == b_id

@@ -11307,44 +11307,51 @@ fn sow_and_harvest_dark_coda_live(
     let mut mob_diag: Vec<String> = Vec::new();
     for _attempt in 0..5 {
         let (ax, ay, az) = farm.actor_loc();
-        let mob = farm
+        let dead_mobs: HashSet<i32> = farm
             .packets_from(seq_mob_tp)
             .filter_map(|p| {
-                (p.opcode == Some(0x16))
-                    .then(|| decode_npc_info_header(&p.body).ok())
-                    .flatten()
-                    .filter(|ni| {
-                        (ni.template_id == 386 || ni.template_id == 321)
-                            && !tried_mobs.contains(&ni.object_id)
-                    })
+                (p.opcode == Some(0x06) && p.body.len() >= 5)
+                    .then(|| i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]))
             })
-            .min_by(|a, b| {
-                let da = ((a.x - ax) as f64).hypot((a.y - ay) as f64);
-                let db = ((b.x - ax) as f64).hypot((b.y - ay) as f64);
-                da.total_cmp(&db).then_with(|| a.object_id.cmp(&b.object_id))
-            });
-        let Some(ni) = mob else {
+            .collect();
+        let mut latest_mobs: std::collections::HashMap<i32, crate::wire_client::NpcInfoHeader> =
+            std::collections::HashMap::new();
+        for p in farm.packets_from(seq_mob_tp) {
+            if p.opcode == Some(0x16)
+                && let Ok(ni) = decode_npc_info_header(&p.body)
+                && (ni.template_id == 386 || ni.template_id == 321)
+                && !tried_mobs.contains(&ni.object_id)
+                && !dead_mobs.contains(&ni.object_id)
+            {
+                latest_mobs.insert(ni.object_id, ni);
+            }
+        }
+        let Some(ni) = latest_mobs.into_values().min_by(|a, b| {
+            let da = f64::from(a.x - ax).hypot(f64::from(a.y - ay));
+            let db = f64::from(b.x - ax).hypot(f64::from(b.y - ay));
+            da.total_cmp(&db).then_with(|| a.object_id.cmp(&b.object_id))
+        }) else {
             farm.pump(Duration::from_millis(500));
             continue;
         };
         tried_mobs.insert(ni.object_id);
-        let dist = ((ni.x - ax) as f64).hypot((ni.y - ay) as f64);
-        let mut mv_ops: Vec<String> = Vec::new();
-        if dist > 90.0 {
-            let seq_mv = farm.next_seq();
-            farm.move_to(ni.x, ni.y, LV10_ORC_SPOT.2, ax, ay, az).map_err(fail_msg)?;
-            farm.pump(Duration::from_millis(250));
-            for p in farm.packets_from(seq_mv) {
-                if let Some(op) = p.opcode && (op == 0x01 || op == 0x25) {
-                    mv_ops.push(format!("0x{op:02x}"));
-                }
-            }
-            if mv_ops.iter().any(|s| s == "0x01") {
-                let walk_ms = (((dist - 50.0).max(0.0) / 115.0) * 1000.0).clamp(300.0, 10000.0) as u64;
-                farm.pump(Duration::from_millis(walk_ms));
-            }
+        let dist = f64::from(ni.x - ax).hypot(f64::from(ni.y - ay));
+        let mut tp_used = false;
+        if dist > 90.0 || (ni.z - az).abs() > 120 {
+            let _ = admin_teleport_and_appear(farm, ni.x, ni.y, ni.z, timeout).map_err(fail_msg)?;
+            farm.pump(Duration::from_millis(300));
+            tp_used = true;
         }
-        let sel_res = select_target(farm, ni.object_id, ni.x, ni.y, ni.z, Duration::from_secs(3));
+        let (lax0, lay0, laz0) = farm.actor_loc();
+        let dist_after = f64::from(ni.x - lax0).hypot(f64::from(ni.y - lay0));
+        let sel_res = select_target(farm, ni.object_id, ni.x, ni.y, ni.z, timeout);
+        if let Err(sel_err) = sel_res {
+            mob_diag.push(format!(
+                "oid={} tpl={} p=({lax0},{lay0},{laz0}) m=({},{},{}) d={dist:.0}->{dist_after:.0} tp={tp_used} sel_err={sel_err}",
+                ni.object_id, ni.template_id, ni.x, ni.y, ni.z
+            ));
+            continue;
+        }
         let seed_before = read_char_item_qty_ro(db_path, farm_name, SEED_DARK_CODA).unwrap_or(-1);
         let mut sown_ok = false;
         let mut last_sow_msg = String::new();
@@ -11352,7 +11359,15 @@ fn sow_and_harvest_dark_coda_live(
         for _retry in 0..3 {
             let seq_sow = farm.next_seq();
             farm.use_item(seed_oid).map_err(fail_msg)?;
-            farm.pump(Duration::from_millis(450));
+            let _ = farm.wait_packet(seq_sow, timeout, |p| {
+                p.opcode == Some(0x25)
+                    || (p.opcode == Some(0x4a)
+                        && decode_speak(&p.body).is_ok_and(|s| {
+                            s.text.contains("successfully sown")
+                                || s.text.contains("not sown")
+                                || s.text.contains("already")
+                        }))
+            });
             for p in farm.packets_from(seq_sow) {
                 if let Some(op) = p.opcode {
                     if op == 0x4a || op == 0x25 || op == 0x64 || op == 0x06 {
@@ -11371,39 +11386,64 @@ fn sow_and_harvest_dark_coda_live(
             if sown_ok || last_sow_msg.contains("not sown") || last_sow_msg.contains("already") {
                 break;
             }
-            let _ = farm.move_to(ni.x, ni.y, LV10_ORC_SPOT.2, ax, ay, az);
+            let (lax, lay, laz) = farm.actor_loc();
+            let _ = farm.move_to(ni.x, ni.y, ni.z, lax, lay, laz);
             farm.pump(Duration::from_millis(500));
         }
         if !sown_ok {
             let seed_after = read_char_item_qty_ro(db_path, farm_name, SEED_DARK_CODA).unwrap_or(-1);
+            let (lax, lay, laz) = farm.actor_loc();
             mob_diag.push(format!(
-                "oid={} tpl={} p=({},{},{}) m=({},{},{}) d={:.0} mv={:?} sel={} seed={}->{} ops={:?} msg={:?}",
-                ni.object_id, ni.template_id, ax, ay, az, ni.x, ni.y, ni.z, dist, mv_ops,
-                sel_res.is_ok(), seed_before, seed_after, sow_ops, last_sow_msg
+                "oid={} tpl={} p=({lax},{lay},{laz}) m=({},{},{}) d={dist:.0}->{dist_after:.0} tp={tp_used} sel=true seed={seed_before}->{seed_after} ops={sow_ops:?} msg={last_sow_msg:?}",
+                ni.object_id, ni.template_id, ni.x, ni.y, ni.z
             ));
             continue;
         }
+        let farm_oid = farm.actor_id();
         let seq_kill = farm.next_seq();
         let mut last_atk = Instant::now() - Duration::from_secs(2);
-        let k_deadline = Instant::now() + Duration::from_secs(20);
+        let k_deadline = Instant::now() + timeout.max(Duration::from_secs(30));
         let mut killed = false;
+        let mut actor_dead = false;
+        let mut mob_pos = (ni.x, ni.y, ni.z);
+        let mut kill_cursor = seq_kill;
         while Instant::now() < k_deadline {
             if last_atk.elapsed() >= Duration::from_millis(1000) {
-                farm.attack(ni.object_id, ni.x, ni.y, ni.z, false).map_err(fail_msg)?;
+                farm.attack(ni.object_id, mob_pos.0, mob_pos.1, mob_pos.2, false).map_err(fail_msg)?;
                 last_atk = Instant::now();
             }
             let _ = farm.poll_packet(Duration::from_millis(180));
-            if farm.packets_from(seq_kill).any(|p| {
-                p.opcode == Some(0x06)
-                    && p.body.len() >= 5
-                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == ni.object_id
-            }) {
-                killed = true;
+            let next_cursor = farm.next_seq();
+            for p in farm.packets_from(kill_cursor) {
+                match p.opcode {
+                    Some(0x06) if p.body.len() >= 5 => {
+                        let dead_oid = i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]);
+                        if dead_oid == ni.object_id {
+                            killed = true;
+                        } else if farm_oid == Some(dead_oid) {
+                            actor_dead = true;
+                        }
+                    }
+                    Some(0x16) => {
+                        if let Ok(upd) = decode_npc_info_header(&p.body)
+                            && upd.object_id == ni.object_id
+                        {
+                            mob_pos = (upd.x, upd.y, upd.z);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            kill_cursor = next_cursor;
+            if killed || actor_dead {
                 break;
             }
         }
         if !killed {
-            mob_diag.push(format!("oid={} tpl={} d={:.0} sow=ok kill=fail", ni.object_id, ni.template_id, dist));
+            mob_diag.push(format!(
+                "oid={} tpl={} d={dist:.0}->{dist_after:.0} tp={tp_used} sow=ok kill=fail(actor_dead={actor_dead})",
+                ni.object_id, ni.template_id
+            ));
             continue;
         }
         let mut hv_cast_pkt_opt = None;
@@ -12931,7 +12971,8 @@ fn measure_regen_in_hall(
     attacker_oid: i32,
     timeout: Duration,
 ) -> Result<(f64, f64), (String, Option<String>)> {
-    // Hurt victim HP below 50% and spend MP via Wind Strike (1177) outside peace zone.
+    // Hurt victim HP below 1/3 and spend MP via Wind Strike (1177) outside peace zone
+    // so neither HP (3.0x boosted) nor MP (1.3x boosted) caps before 7 discrete 0x0e ticks.
     admin_teleport_and_appear(attacker, OPEN_FIELD_COMBAT_SPOT.0, OPEN_FIELD_COMBAT_SPOT.1, OPEN_FIELD_COMBAT_SPOT.2, timeout).map_err(fail_msg)?;
     admin_teleport_and_appear(victim, OPEN_FIELD_COMBAT_SPOT.0 + 35, OPEN_FIELD_COMBAT_SPOT.1, OPEN_FIELD_COMBAT_SPOT.2, timeout).map_err(fail_msg)?;
     attacker.pump(Duration::from_millis(200));
@@ -12942,16 +12983,18 @@ fn measure_regen_in_hall(
     let seq_atk_start = attacker.next_seq();
     let seq_dmg = victim.next_seq();
     let (max_hp, max_mp) = {
-        let hurt_deadline = Instant::now() + Duration::from_secs(14);
-        let mut last_cast = Instant::now() - Duration::from_secs(5);
+        const MIN_MP_DEFICIT: u32 = 48;
+        let hurt_deadline = Instant::now() + Duration::from_secs(24);
+        let mut next_cast_at = Instant::now();
+        let mut cast_cursor = seq_dmg;
         let mut max_hp_seen = 0u32;
         let mut cur_hp_seen = 0u32;
         let mut max_mp_seen = 0u32;
         let mut cur_mp_seen = 0u32;
         let mut atk_stopped = false;
         while Instant::now() < hurt_deadline {
-            let hp_low = max_hp_seen > 0 && cur_hp_seen > 0 && cur_hp_seen * 2 <= max_hp_seen;
-            let mp_low = max_mp_seen > 0 && cur_mp_seen + 45 <= max_mp_seen;
+            let hp_low = max_hp_seen > 0 && cur_hp_seen > 0 && cur_hp_seen * 3 <= max_hp_seen;
+            let mp_low = max_mp_seen > 0 && cur_mp_seen + MIN_MP_DEFICIT <= max_mp_seen;
             if hp_low && mp_low {
                 break;
             }
@@ -12962,12 +13005,24 @@ fn measure_regen_in_hall(
             if !atk_stopped {
                 let _ = attacker.attack(victim_oid, OPEN_FIELD_COMBAT_SPOT.0 + 35, OPEN_FIELD_COMBAT_SPOT.1, OPEN_FIELD_COMBAT_SPOT.2, true);
             }
-            if !mp_low && last_cast.elapsed() >= Duration::from_millis(1600) {
+            if !mp_low && Instant::now() >= next_cast_at {
                 let _ = victim.skill_use(1177, true, false);
-                last_cast = Instant::now();
+                next_cast_at = Instant::now() + Duration::from_millis(1600);
             }
             let _ = victim.poll_packet(Duration::from_millis(180));
             let _ = attacker.poll_packet(Duration::from_millis(60));
+            let next_cast_cur = victim.next_seq();
+            for p in victim.packets_from(cast_cursor) {
+                if p.opcode == Some(0x48)
+                    && let Ok(m) = decode_magic_skill_use(&p.body)
+                    && m.actor_id == victim_oid
+                    && m.skill_id == 1177
+                {
+                    let reuse_ms = u64::try_from(m.reuse_ms.max(0)).unwrap_or(6000).clamp(1600, 12_000);
+                    next_cast_at = Instant::now() + Duration::from_millis(reuse_ms + 250);
+                }
+            }
+            cast_cursor = next_cast_cur;
             for p in victim.packets_from(seq_dmg) {
                 if p.opcode == Some(0x04)
                     && let Ok(ui) = decode_user_info(&p.body)
@@ -13002,29 +13057,69 @@ fn measure_regen_in_hall(
             let _ = crate::oracles::parity_helpers::stop_auto_attack(attacker, OPEN_FIELD_COMBAT_SPOT);
         }
         attacker.pump(Duration::from_millis(250));
-        // Burn extra MP right before entering Moonstone Hall if MP is still close to cap.
+        // Burn extra MP right before entering Moonstone Hall respecting Wind Strike (1177)
+        // reuse cooldown / 0x48 until cur_mp + MIN_MP_DEFICIT <= max_mp is confirmed.
         let mut cur_mp_now = cur_mp_seen;
-        for _ in 0..4 {
-            let atk_dead = attacker.packets_from(seq_atk_start).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid))
-                || victim.packets_from(seq_dmg).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid));
-            if atk_dead || (max_mp_seen > 0 && cur_mp_now + 45 <= max_mp_seen) {
-                break;
-            }
-            let _ = victim.skill_use(1177, true, false);
-            victim.pump(Duration::from_millis(1400));
-            attacker.pump(Duration::from_millis(120));
+        let refresh_mp = |victim: &C4WireClient, cur_mp_now: &mut u32, max_mp_seen: &mut u32| {
             for p in victim.packets_from(seq_dmg) {
                 if p.opcode == Some(0x0e)
                     && let Ok(su) = decode_status_update(&p.body)
                     && su.object_id == victim_oid
                 {
                     for &(attr, val) in &su.attrs {
-                        if attr == 11 {
-                            cur_mp_now = val;
+                        match attr {
+                            11 => *cur_mp_now = val,
+                            12 => *max_mp_seen = (*max_mp_seen).max(val),
+                            _ => {}
                         }
                     }
                 }
             }
+        };
+        let is_atk_dead = |attacker: &C4WireClient, victim: &C4WireClient| {
+            attacker.packets_from(seq_atk_start).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid))
+                || victim.packets_from(seq_dmg).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid))
+        };
+        for _ in 0..6 {
+            refresh_mp(victim, &mut cur_mp_now, &mut max_mp_seen);
+            if is_atk_dead(attacker, victim)
+                || (max_mp_seen > 0 && cur_mp_now + MIN_MP_DEFICIT <= max_mp_seen)
+            {
+                break;
+            }
+            while Instant::now() < next_cast_at {
+                let _ = victim.poll_packet(Duration::from_millis(120));
+                let _ = attacker.poll_packet(Duration::from_millis(40));
+                refresh_mp(victim, &mut cur_mp_now, &mut max_mp_seen);
+                if is_atk_dead(attacker, victim)
+                    || (max_mp_seen > 0 && cur_mp_now + MIN_MP_DEFICIT <= max_mp_seen)
+                {
+                    break;
+                }
+            }
+            if is_atk_dead(attacker, victim)
+                || (max_mp_seen > 0 && cur_mp_now + MIN_MP_DEFICIT <= max_mp_seen)
+            {
+                break;
+            }
+            let seq_c = victim.next_seq();
+            let _ = victim.skill_use(1177, true, false);
+            if let Ok(pkt) = victim.wait_packet(seq_c, timeout.min(Duration::from_secs(3)), |p| {
+                p.opcode == Some(0x48)
+                    && decode_magic_skill_use(&p.body)
+                        .is_ok_and(|m| m.actor_id == victim_oid && m.skill_id == 1177)
+            }) && let Ok(m) = decode_magic_skill_use(&pkt.body)
+            {
+                let hit_ms = u64::try_from(m.hit_time_ms.max(0)).unwrap_or(4000).clamp(200, 8000);
+                let reuse_ms = u64::try_from(m.reuse_ms.max(0)).unwrap_or(6000).clamp(hit_ms, 12_000);
+                next_cast_at = Instant::now() + Duration::from_millis(reuse_ms + 250);
+                victim.pump(Duration::from_millis(hit_ms + 300));
+            } else {
+                next_cast_at = Instant::now() + Duration::from_millis(1500);
+                victim.pump(Duration::from_millis(1000));
+            }
+            attacker.pump(Duration::from_millis(120));
+            refresh_mp(victim, &mut cur_mp_now, &mut max_mp_seen);
         }
         let atk_dead = attacker.packets_from(seq_atk_start).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid))
             || victim.packets_from(seq_dmg).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid));
