@@ -15,6 +15,7 @@ use l2_quest_core::mid_quest::{self, MidEventNpcs, MidQuestAction, MidQuestConte
 use l2_quest_core::recipe_contract::{
     self, ContractContext, ContractDef, ContractHunt, ContractPool, NextContractRef,
 };
+use l2_quest_core::recipe_quests_s::{self, RecipeQuestSMeta};
 use l2_quest_core::registry::disabled_reason;
 use l2_quest_core::scripted::{self, QuestAction, ScriptedContext, ScriptedMeta, TakeFail};
 use l2_quest_core::second_prof::{self, SecondProfAction, SecondProfContext, SecondProfMeta};
@@ -104,6 +105,14 @@ pub(super) fn build_family_handlers() -> Vec<Box<dyn QuestHandler>> {
             continue;
         }
         handlers.push(Box::new(RecipeContractHandler::new(def.clone())));
+    }
+    for id in recipe_quests_s::all_ids() {
+        if disabled_reason(*id).is_some() {
+            continue;
+        }
+        if let Some(h) = RecipeQuestSHandler::new(*id) {
+            handlers.push(Box::new(h));
+        }
     }
     if disabled_reason(third_profession::QUEST_ID).is_none() {
         handlers.push(Box::new(ThirdProfessionHandler::new()));
@@ -3396,6 +3405,110 @@ impl QuestHandler for RecipeContractHandler {
                 Some(if ok { html } else { None })
             }
         }
+    }
+}
+
+// =========================================================================
+// 4b. RecipeQuestSHandler (Q619, Q620, Q621, Q622 — NA/EN C4 656)
+// =========================================================================
+
+struct RecipeQuestSHandler {
+    id: i32,
+    meta: &'static RecipeQuestSMeta,
+}
+
+impl RecipeQuestSHandler {
+    fn new(id: i32) -> Option<Self> {
+        Some(Self {
+            id,
+            meta: recipe_quests_s::meta(id)?,
+        })
+    }
+}
+
+impl QuestHandler for RecipeQuestSHandler {
+    fn id(&self) -> i32 {
+        self.id
+    }
+    fn name(&self) -> &str {
+        self.meta.name
+    }
+    fn npcs(&self) -> &[i32] {
+        self.meta.npcs
+    }
+    fn start_npcs(&self) -> &[i32] {
+        self.meta.start_npcs
+    }
+    fn kill_npcs(&self) -> &[i32] {
+        self.meta.kill_npcs
+    }
+    fn client_journal(&self) -> bool {
+        true
+    }
+    fn client_condition_override(
+        &self,
+        _ctx: &ActorContext,
+        row: &CharacterQuestRecord,
+    ) -> Option<i32> {
+        recipe_quests_s::client_condition(self.id, quest_cond(row))
+    }
+    fn can_talk(&self, ctx: &ActorContext, npc_id: i32) -> bool {
+        recipe_quests_s::can_talk(self.id, ctx, npc_id)
+    }
+    fn can_talk_with_states(
+        &self,
+        ctx: &ActorContext,
+        npc_id: i32,
+        quest_states: &[CharacterQuestRecord],
+    ) -> bool {
+        let mut sctx = ctx.clone();
+        sctx.status = quest_record(quest_states, self.id)
+            .map(|r| QuestStatus::parse(&r.state))
+            .unwrap_or(QuestStatus::Created);
+        recipe_quests_s::can_talk(self.id, &sctx, npc_id)
+    }
+    fn event_permits_npc(&self, event: &str, npc_id: i32) -> bool {
+        recipe_quests_s::event_permits_npc(self.id, event, npc_id)
+    }
+    fn on_talk(
+        &self,
+        ctx: &ActorContext,
+        npc_id: i32,
+        _names: &WorldNameLookup<'_>,
+        _rng: &mut dyn FnMut() -> f64,
+    ) -> QuestOutcome {
+        recipe_quests_s::on_talk(self.id, ctx, npc_id)
+    }
+    fn on_event(
+        &self,
+        _ctx: &ActorContext,
+        _event: &str,
+        _names: &WorldNameLookup<'_>,
+        _rng: &mut dyn FnMut() -> f64,
+    ) -> QuestOutcome {
+        QuestOutcome::None
+    }
+    fn on_event_at_npc(
+        &self,
+        ctx: &ActorContext,
+        npc_id: i32,
+        event: &str,
+        _quest_states: &[CharacterQuestRecord],
+        _names: &WorldNameLookup<'_>,
+        rng: &mut dyn FnMut() -> f64,
+    ) -> QuestOutcome {
+        recipe_quests_s::on_event(self.id, ctx, npc_id, event, rng)
+    }
+    fn on_kill(
+        &self,
+        ctx: &ActorContext,
+        npc_id: i32,
+        rng: &mut dyn FnMut() -> f64,
+    ) -> QuestOutcome {
+        recipe_quests_s::on_kill(self.id, ctx, npc_id, rng)
+    }
+    fn on_abort(&self, ctx: &ActorContext) -> QuestStepSpec {
+        recipe_quests_s::on_abort(self.id, ctx)
     }
 }
 
