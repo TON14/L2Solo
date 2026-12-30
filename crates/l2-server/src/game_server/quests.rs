@@ -5588,8 +5588,8 @@ mod tests {
         );
         assert_eq!(
             active_ids.len(),
-            308,
-            "expected all 308 active quests registered in QuestRegistry, got {}",
+            313,
+            "expected all 313 active quests registered in QuestRegistry, got {}",
             active_ids.len()
         );
 
@@ -5602,7 +5602,7 @@ mod tests {
         }
 
         // Exact per-family reachability counts:
-        // 5 beginner + 36 low-level + 82 scripted + 145 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 308
+        // 5 beginner + 36 low-level + 82 scripted + 145 mid + 25 second-prof + 5 forest + 7 recipe + 5 recipe_a + 1 third-prof + 2 clan = 313
         let beginner: usize = l2_quest_core::beginner_defs::definitions()
             .iter()
             .filter(|d| active_ids.contains(&d.id))
@@ -5628,17 +5628,22 @@ mod tests {
             .filter(|c| active_ids.contains(&c.id))
             .count();
         let recipe: usize = (1007..=1013).filter(|id| active_ids.contains(id)).count();
+        let recipe_a: usize = l2_quest_core::recipe_quests_a::IDS
+            .iter()
+            .filter(|id| active_ids.contains(id))
+            .count();
         let third_prof = usize::from(active_ids.contains(&1001));
         let clan = usize::from(active_ids.contains(&501)) + usize::from(active_ids.contains(&503));
         assert_eq!(
-            (beginner, low_level, scripted, mid, second_prof, forest, recipe, third_prof, clan),
-            (5, 36, 82, 145, 25, 5, 7, 1, 2),
+            (beginner, low_level, scripted, mid, second_prof, forest, recipe, recipe_a, third_prof, clan),
+            (5, 36, 82, 145, 25, 5, 7, 5, 1, 2),
             "per-family active quest counts mismatch"
         );
 
         // Representative NPCs across every family must be exposed by handles_npc.
         for npc_id in [
-            7029u32, 7141, 7010, 7417, 7115, 7731, 7648, 7103, 8340, 7862, 90002, 7070, 7756,
+            7029u32, 7141, 7010, 7417, 7115, 7731, 7648, 7103, 8340, 7862, 7844, 7515, 8147, 90002,
+            7070, 7756,
             7753, 7864, 8522, 8570, 8434, 8442, 7909, 7629, 7009, 7008, 7598,
             7381, 7620, 8521, 8537, 8554, 8683, 12561,
         ] {
@@ -9235,5 +9240,191 @@ mod tests {
             .collect();
         assert!(q225_out.iter().all(|v| (1..=19).contains(v)));
         assert_eq!(&q225_out[14..], &[16, 17, 18, 19]);
+    }
+
+    #[test]
+    fn recipe_quests_a_adapter_matrix_and_coexistence() {
+        let give = |rt: &GameRuntime, char_id: i64, self_id: u32, amount: i64| {
+            let mut db = rt.store.lock().unwrap();
+            let wire = rt.world_data.item_wire.get(&self_id).unwrap().clone();
+            db.add_item(
+                char_id,
+                AddItemSpec {
+                    self_id,
+                    name: wire.name,
+                    amount,
+                    enchant: 0,
+                    slot: wire.slot as i32,
+                    stackable: wire.stackable,
+                },
+            )
+            .unwrap();
+        };
+        let count_of = |rt: &GameRuntime, char_id: i64, self_id: u32| -> i64 {
+            rt.store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|it| it.self_id == self_id)
+                .map(|it| it.amount)
+                .sum()
+        };
+        let set_talk = |st: &mut WorldState, conn: u64, obj: u32, npc: u32, name: &str| {
+            st.sessions.get_mut(&conn).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj,
+                self_id: npc,
+                name: name.to_string(),
+                title: String::new(),
+            });
+        };
+
+        // 1. Coexistence checks: Q358/Q1007 (7862), Q372/Q1008 (7844), Q374/Q375/Q1009 (7515).
+        let (_d, rt, conn, char_id, obj) = setup_quest_runtime(65);
+        give(&rt, char_id, 5887, 1); // Mysterious Stone from Q374
+        give(&rt, char_id, 5892, 1); // Intermediate Dictionary from Q376
+        {
+            let mut st = rt.state.lock().unwrap();
+            for (npc, expected) in [
+                (7862i32, &[358i32, 1007][..]),
+                (7844, &[372, 1008]),
+                (7515, &[374, 375, 1009]),
+                (8147, &[376, 377]),
+            ] {
+                let ids: Vec<i32> = talk_quests_for_npc(
+                    npc,
+                    &rt.store,
+                    char_id,
+                    &st.sessions[&conn].quest_states,
+                    1.0,
+                )
+                .into_iter()
+                .map(|h| h.id())
+                .collect();
+                for &q in expected {
+                    assert!(ids.contains(&q), "NPC {npc} missing Q{q} in {ids:?}");
+                }
+            }
+
+            // 2. Q372 multi-NPC turn-ins (Walderal, Claudia, Desmond, Holly, Patrin) + QuestList cond=2.
+            let mut out = Vec::new();
+            set_talk(&mut st, conn, obj, 7844, "Walderal");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "372", "start"], &mut out);
+            assert_eq!(
+                active_quest_entries_with_store(&rt.store, char_id, &st.sessions[&conn].quest_states),
+                vec![372, 1]
+            );
+            for id in 5989..=6001u32 {
+                give(&rt, char_id, id, 1);
+            }
+            // Negative control: wrong NPC cannot execute rev_seals or bp_dc.
+            set_talk(&mut st, conn, obj, 7839, "Holly");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "372", "bp_dc"], &mut out);
+            assert_eq!(count_of(&rt, char_id, 5989), 1);
+
+            set_talk(&mut st, conn, obj, 7844, "Walderal");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "372", "bp_dc"], &mut out);
+            assert_eq!(count_of(&rt, char_id, 5989), 0);
+            let dc_rewards: i64 = [5496u32, 5508, 5525, 5368, 5392, 5426]
+                .iter()
+                .map(|&id| count_of(&rt, char_id, id))
+                .sum();
+            assert!(dc_rewards >= 1, "expected Dark Crystal reward from Walderal");
+
+            for id in 5972..=5978u32 {
+                give(&rt, char_id, id, 1);
+            }
+            set_talk(&mut st, conn, obj, 8001, "Claudia Athebalt");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "372", "rev_seals"], &mut out);
+            assert_eq!(count_of(&rt, char_id, 5972), 0);
+            assert!(count_of(&rt, char_id, 57) >= 4_000);
+
+            for id in 5972..=5978u32 {
+                give(&rt, char_id, id, 1);
+            }
+            set_talk(&mut st, conn, obj, 7855, "Desmond");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "372", "rev_seals"], &mut out);
+            assert_eq!(count_of(&rt, char_id, 5972), 0);
+            assert!(count_of(&rt, char_id, 57) >= 8_000);
+
+            for id in 5984..=5988u32 {
+                give(&rt, char_id, id, 1);
+            }
+            set_talk(&mut st, conn, obj, 7839, "Holly");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "372", "genealogy"], &mut out);
+            assert_eq!(count_of(&rt, char_id, 5984), 0);
+            assert!(count_of(&rt, char_id, 57) >= 12_000);
+
+            for id in 5979..=5983u32 {
+                give(&rt, char_id, id, 1);
+            }
+            set_talk(&mut st, conn, obj, 7929, "Patrin");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "372", "ancient_epic"], &mut out);
+            assert_eq!(count_of(&rt, char_id, 5979), 0);
+            assert!(count_of(&rt, char_id, 57) >= 16_000);
+
+            // 3. Q375 start/turn-in/abort preserving 5887 and emitting cond=1 only.
+            set_talk(&mut st, conn, obj, 7515, "Manakia");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "375", "start"], &mut out);
+            give(&rt, char_id, 5888, 100);
+            give(&rt, char_id, 5889, 100);
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "375", "finish"], &mut out);
+            assert_eq!(count_of(&rt, char_id, 5888), 0);
+            assert_eq!(count_of(&rt, char_id, 5889), 0);
+            assert_eq!(count_of(&rt, char_id, 5887), 1, "Q375 finish must keep Mysterious Stone");
+            let robe_recs: i64 = [5348u32, 5350, 5352].iter().map(|&id| count_of(&rt, char_id, id)).sum();
+            assert_eq!(robe_recs, 1, "Q375 finish must grant 1 A-grade robe recipe");
+            give(&rt, char_id, 5888, 5);
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "375", "quit"], &mut out);
+            assert_eq!(count_of(&rt, char_id, 5888), 0);
+            assert_eq!(count_of(&rt, char_id, 5887), 1, "Q375 quit must preserve Mysterious Stone");
+
+            // 4. Q376 Cliff translate_book (5890 -> 5892, cond=3) + all 4 book exchanges.
+            set_talk(&mut st, conn, obj, 8147, "Sobling");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "376", "start"], &mut out);
+            give(&rt, char_id, 5890, 1);
+            set_talk(&mut st, conn, obj, 7182, "Cliff");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "376", "translate_book"], &mut out);
+            assert_eq!(count_of(&rt, char_id, 5890), 0);
+            assert_eq!(count_of(&rt, char_id, 5892), 1);
+            let entries_376 =
+                active_quest_entries_with_store(&rt.store, char_id, &st.sessions[&conn].quest_states);
+            assert!(
+                entries_376.chunks_exact(2).any(|p| p == [376, 3]),
+                "Q376 must emit cond=3 after Cliff translation: {entries_376:?}"
+            );
+            set_talk(&mut st, conn, obj, 8147, "Sobling");
+            for (ev, chs, rews) in [
+                ("book_med", 5937..=5941u32, &[5346u32, 5354][..]),
+                ("book_arch", 5932..=5936, &[5332, 5334]),
+                ("book_golem", 5922..=5926, &[5416, 5418]),
+                ("book_magic", 5927..=5931, &[5424, 5340]),
+            ] {
+                for id in chs {
+                    give(&rt, char_id, id, 1);
+                }
+                handle_bypass_quest(&rt, &mut st, conn, &["quest", "376", ev], &mut out);
+                let got: i64 = rews.iter().map(|&id| count_of(&rt, char_id, id)).sum();
+                assert_eq!(got, 1, "Q376 {ev} must grant 1 recipe");
+            }
+
+            // 5. Q377 start -> both books -> armor recipes -> abort keeps 5892.
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "377", "start"], &mut out);
+            for (ev, chs, rews) in [
+                ("book_sci", 5945..=5949u32, &[5336u32, 5338][..]),
+                ("book_culture", 5950..=5954, &[5420, 5422]),
+            ] {
+                for id in chs {
+                    give(&rt, char_id, id, 1);
+                }
+                handle_bypass_quest(&rt, &mut st, conn, &["quest", "377", ev], &mut out);
+                let got: i64 = rews.iter().map(|&id| count_of(&rt, char_id, id)).sum();
+                assert_eq!(got, 1, "Q377 {ev} must grant 1 recipe");
+            }
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "377", "quit"], &mut out);
+            assert_eq!(count_of(&rt, char_id, 5892), 1, "Q377 quit must preserve Intermediate Dict");
+        }
     }
 }

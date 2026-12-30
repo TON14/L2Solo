@@ -15,6 +15,7 @@ use l2_quest_core::mid_quest::{self, MidEventNpcs, MidQuestAction, MidQuestConte
 use l2_quest_core::recipe_contract::{
     self, ContractContext, ContractDef, ContractHunt, ContractPool, NextContractRef,
 };
+use l2_quest_core::recipe_quests_a;
 use l2_quest_core::registry::disabled_reason;
 use l2_quest_core::scripted::{self, QuestAction, ScriptedContext, ScriptedMeta, TakeFail};
 use l2_quest_core::second_prof::{self, SecondProfAction, SecondProfContext, SecondProfMeta};
@@ -96,6 +97,14 @@ pub(super) fn build_family_handlers() -> Vec<Box<dyn QuestHandler>> {
             continue;
         }
         if let Some(h) = SecondProfQuestHandler::new(id) {
+            handlers.push(Box::new(h));
+        }
+    }
+    for &id in recipe_quests_a::IDS {
+        if disabled_reason(id).is_some() {
+            continue;
+        }
+        if let Some(h) = RecipeQuestAHandler::new(id) {
             handlers.push(Box::new(h));
         }
     }
@@ -4181,5 +4190,237 @@ pub fn probe_quest_family_context_fields(family: &str) -> Result<Vec<&'static st
             Ok(verified)
         }
         _ => Err(format!("unknown quest family '{family}'")),
+    }
+}
+
+// =========================================================================
+// 6. RecipeQuestAHandler (NA/EN C4 A-grade recipe quests Q358/372/375/376/377)
+// =========================================================================
+
+struct RecipeQuestAHandler {
+    inner: MidQuestHandler,
+}
+
+impl RecipeQuestAHandler {
+    fn new(id: i32) -> Option<Self> {
+        let meta = recipe_quests_a::meta(id)?;
+        Some(Self {
+            inner: MidQuestHandler { id, meta },
+        })
+    }
+}
+
+impl QuestHandler for RecipeQuestAHandler {
+    fn id(&self) -> i32 {
+        self.inner.id
+    }
+    fn name(&self) -> &str {
+        self.inner.meta.name
+    }
+    fn npcs(&self) -> &[i32] {
+        self.inner.meta.npcs
+    }
+    fn start_npcs(&self) -> &[i32] {
+        self.inner.meta.start_npcs
+    }
+    fn kill_npcs(&self) -> &[i32] {
+        self.inner.meta.kill_npcs
+    }
+    fn client_journal(&self) -> bool {
+        true
+    }
+    fn can_talk(&self, ctx: &ActorContext, npc_id: i32) -> bool {
+        self.can_talk_with_subclass(ctx, npc_id, &[], false)
+    }
+    fn can_talk_with_subclass(
+        &self,
+        ctx: &ActorContext,
+        _npc_id: i32,
+        quest_states: &[CharacterQuestRecord],
+        is_subclass: bool,
+    ) -> bool {
+        let completed_quests = quest_states
+            .iter()
+            .filter(|r| r.state == "completed")
+            .map(|r| r.quest_id)
+            .collect();
+        let mctx = MidQuestContext {
+            status: ctx.status,
+            variables: ctx.variables.clone(),
+            level: ctx.level,
+            race: ctx.race,
+            class_id: ctx.class_id,
+            is_subclass,
+            quest_adena_rate: ctx.quest_adena_rate,
+            completed_quests,
+            item_counts: ctx.item_counts.clone(),
+            unequipped_item_counts: ctx.unequipped_item_counts.clone(),
+            ..Default::default()
+        };
+        recipe_quests_a::can_talk(self.inner.id, &mctx)
+    }
+    fn event_permits_npc(&self, event: &str, npc_id: i32) -> bool {
+        match recipe_quests_a::event_npcs(self.inner.id, event) {
+            MidEventNpcs::None => false,
+            MidEventNpcs::One(id) => id == npc_id,
+            MidEventNpcs::Many(ids) => ids.contains(&npc_id),
+        }
+    }
+    fn on_talk(
+        &self,
+        _ctx: &ActorContext,
+        _npc_id: i32,
+        _names: &WorldNameLookup<'_>,
+        _rng: &mut dyn FnMut() -> f64,
+    ) -> QuestOutcome {
+        QuestOutcome::None
+    }
+    fn on_event(
+        &self,
+        _ctx: &ActorContext,
+        _event: &str,
+        _names: &WorldNameLookup<'_>,
+        _rng: &mut dyn FnMut() -> f64,
+    ) -> QuestOutcome {
+        QuestOutcome::None
+    }
+    fn on_kill(
+        &self,
+        _ctx: &ActorContext,
+        _npc_id: i32,
+        _rng: &mut dyn FnMut() -> f64,
+    ) -> QuestOutcome {
+        QuestOutcome::None
+    }
+    fn on_abort(&self, _ctx: &ActorContext) -> QuestStepSpec {
+        step_with_vars(QuestStatus::Created, BTreeMap::new(), vec![], vec![], 0, 0)
+    }
+    fn run_talk(
+        &self,
+        world_data: &LoadedWorldData,
+        store: &Arc<Mutex<WorldStore>>,
+        state: &mut WorldState,
+        conn_id: u64,
+        char_id: i64,
+        npc_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) -> Option<Option<String>> {
+        let row = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| quest_record(&s.quest_states, self.inner.id).cloned());
+        let mctx = self.inner.build_context(store, state, conn_id, char_id, row.as_ref(), 0)?;
+        let outcome = recipe_quests_a::on_talk(self.inner.id, &mctx, npc_id);
+        Some(
+            self.inner
+                .execute_outcome(world_data, store, state, conn_id, char_id, None, outcome, outbound),
+        )
+    }
+    fn run_event(
+        &self,
+        runtime: &GameRuntime,
+        state: &mut WorldState,
+        conn_id: u64,
+        char_id: i64,
+        _npc_id: i32,
+        event: &str,
+        outbound: &mut Vec<OutboundCmd>,
+    ) -> Option<Option<String>> {
+        let row = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| quest_record(&s.quest_states, self.inner.id).cloned());
+        let mctx = self
+            .inner
+            .build_context(&runtime.store, state, conn_id, char_id, row.as_ref(), 0)?;
+        let mut rng = || state.npc_world.rng.next_f64();
+        let outcome = recipe_quests_a::on_event(self.inner.id, &mctx, event, &mut rng);
+        Some(self.inner.execute_outcome(
+            &runtime.world_data,
+            &runtime.store,
+            state,
+            conn_id,
+            char_id,
+            None,
+            outcome,
+            outbound,
+        ))
+    }
+    fn run_kill(
+        &self,
+        world_data: &LoadedWorldData,
+        store: &Arc<Mutex<WorldStore>>,
+        state: &mut WorldState,
+        conn_id: u64,
+        char_id: i64,
+        npc_id: i32,
+        hook: QuestHookTarget,
+        outbound: &mut Vec<OutboundCmd>,
+    ) -> bool {
+        let kill_lvl = hook
+            .npc_object_id
+            .and_then(|oid| state.npc_world.npcs.get(&oid))
+            .map(|n| n.template.level)
+            .or_else(|| {
+                u32::try_from(npc_id)
+                    .ok()
+                    .and_then(|u| world_data.npc_templates.get(&u).map(|t| t.level))
+            })
+            .unwrap_or(0);
+        let row = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| quest_record(&s.quest_states, self.inner.id).cloned());
+        if let Some(mctx) =
+            self.inner
+                .build_context(store, state, conn_id, char_id, row.as_ref(), kill_lvl)
+        {
+            let mut rng = || state.npc_world.rng.next_f64();
+            let outcome = recipe_quests_a::on_kill(self.inner.id, &mctx, npc_id, &mut rng);
+            let (ok, _) = self.inner.execute_outcome_with_status(
+                world_data,
+                store,
+                state,
+                conn_id,
+                char_id,
+                hook.npc_object_id,
+                outcome,
+                outbound,
+            );
+            if !ok {
+                eprintln!(
+                    "l2-server: warning: Q{} run_kill outcome failed for char {} npc {}",
+                    self.inner.id, char_id, npc_id
+                );
+            }
+        }
+        true
+    }
+    fn run_abort(
+        &self,
+        world_data: &LoadedWorldData,
+        store: &Arc<Mutex<WorldStore>>,
+        state: &mut WorldState,
+        conn_id: u64,
+        char_id: i64,
+        outbound: &mut Vec<OutboundCmd>,
+    ) -> Option<bool> {
+        let row = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| quest_record(&s.quest_states, self.inner.id).cloned());
+        let mctx = self.inner.build_context(store, state, conn_id, char_id, row.as_ref(), 0)?;
+        let outcome = recipe_quests_a::on_abort(self.inner.id, &mctx);
+        let (ok, _) = self.inner.execute_outcome_with_status(
+            world_data,
+            store,
+            state,
+            conn_id,
+            char_id,
+            None,
+            outcome,
+            outbound,
+        );
+        Some(ok)
     }
 }
