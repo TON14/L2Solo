@@ -26,6 +26,7 @@
 
 use std::collections::BTreeSet;
 use crate::oracles::parity_helpers::read_char_ro;
+use crate::wire_client::decode_npc_info_header;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -2723,6 +2724,15 @@ fn check_4_15_raid_boss_curse(
         rc_a.pump(Duration::from_millis(250));
         admin_teleport_and_appear(
             &mut rc_a,
+            GIRAN_PEACE_SPOT.0,
+            GIRAN_PEACE_SPOT.1,
+            GIRAN_PEACE_SPOT.2,
+            timeout,
+        )
+        .map_err(|e| fail_ev("raid pos peace teleport failed", e))?;
+        admin_set_level(&mut rc_a, 34, timeout).map_err(|e| fail_ev("raid pos level failed", e))?;
+        let seq_pos_tp = admin_teleport_and_appear(
+            &mut rc_a,
             PAN_DRYAD_SPOT.0,
             PAN_DRYAD_SPOT.1,
             PAN_DRYAD_SPOT.2,
@@ -2730,9 +2740,14 @@ fn check_4_15_raid_boss_curse(
         )
         .map_err(|e| fail_ev("raid pos teleport failed", e))?;
         let _ = stop_auto_attack(&mut rc_a, PAN_DRYAD_SPOT);
-        admin_set_level(&mut rc_a, 34, timeout).map_err(|e| fail_ev("raid pos level failed", e))?;
-        let boss_pos = wait_for_mob(&mut rc_a, PAN_DRYAD_ID, true, &empty, 3000.0, timeout)
-            .map_err(|e| fail_ev("raid boss not visible at Lv34 for 4515", e))?;
+        let boss_pos = rc_a
+            .wait_packet(seq_pos_tp, timeout, |p| {
+                p.opcode == Some(0x16)
+                    && decode_npc_info_header(&p.body).is_ok_and(|n| n.template_id == PAN_DRYAD_ID)
+            })
+            .ok()
+            .and_then(|p| decode_npc_info_header(&p.body).ok())
+            .ok_or_else(|| fail_ev("raid boss not visible at Lv34 for 4515", format!("since_tp={seq_pos_tp}")))?;
         select_target(&mut rc_a, boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, timeout)
             .map_err(|e| fail_ev("could not select raid boss at Lv34 for 4515", e))?;
         let seq_pos = rc_a.next_seq();
@@ -2928,12 +2943,21 @@ fn check_4_15_raid_boss_curse(
         // Exact +9 boundary positive control (Lv34 vs Pan Dryad Lv25):
         // MUST apply 4215 Silence (3600s), block 0x48, block subsequent skill casts, and still allow movement.
         let _ = rc_b.restart_point(0);
+        rc_b.pump(Duration::from_millis(250));
+        // Wait out Wind Strike reuse safely in peace zone so Pan Dryad / minions cannot hit or kill rc_b.
+        admin_teleport_and_appear(
+            &mut rc_b,
+            GIRAN_PEACE_SPOT.0,
+            GIRAN_PEACE_SPOT.1,
+            GIRAN_PEACE_SPOT.2,
+            timeout,
+        )
+        .map_err(|e| fail_ev("raid magic pos peace teleport failed", e))?;
         if neg_cast_reuse_wait > 0 {
             rc_b.pump(Duration::from_millis(neg_cast_reuse_wait + 800));
-        } else {
-            rc_b.pump(Duration::from_millis(250));
         }
-        admin_teleport_and_appear(
+        admin_set_level(&mut rc_b, 34, timeout).map_err(|e| fail_ev("raid magic pos level failed", e))?;
+        let seq_m_tp = admin_teleport_and_appear(
             &mut rc_b,
             PAN_DRYAD_SPOT.0,
             PAN_DRYAD_SPOT.1,
@@ -2941,9 +2965,14 @@ fn check_4_15_raid_boss_curse(
             timeout,
         )
         .map_err(|e| fail_ev("raid magic pos teleport failed", e))?;
-        admin_set_level(&mut rc_b, 34, timeout).map_err(|e| fail_ev("raid magic pos level failed", e))?;
-        let boss_m_pos = wait_for_mob(&mut rc_b, PAN_DRYAD_ID, true, &empty, 3000.0, timeout)
-            .map_err(|e| fail_ev("raid boss not visible at Lv34 for 4215", e))?;
+        let boss_m_pos = rc_b
+            .wait_packet(seq_m_tp, timeout, |p| {
+                p.opcode == Some(0x16)
+                    && decode_npc_info_header(&p.body).is_ok_and(|n| n.template_id == PAN_DRYAD_ID)
+            })
+            .ok()
+            .and_then(|p| decode_npc_info_header(&p.body).ok())
+            .ok_or_else(|| fail_ev("raid boss not visible at Lv34 for 4215", format!("since_tp={seq_m_tp}")))?;
         select_target(&mut rc_b, boss_m_pos.object_id, boss_m_pos.x, boss_m_pos.y, boss_m_pos.z, timeout)
             .map_err(|e| fail_ev("could not select raid boss at Lv34 for 4215", e))?;
         let seq_m_pos = rc_b.next_seq();

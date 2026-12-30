@@ -8958,9 +8958,20 @@ fn check_new_4_5_aggro_delay_and_chase(
             .find(|i| i.item_id == SWORD_OF_REVOLUTION_ID)
             .map(|i| i.object_id)
             .ok_or_else(|| fail_msg("Sword of Revolution (129) missing after admin shop buy"))?;
-        let seq_eq = c_test.next_seq();
-        c_test.use_item(wpn_oid).map_err(fail_msg)?;
-        let _ = c_test.wait_packet(seq_eq, timeout, |p| p.opcode == Some(0x1b));
+        if !wpn_items.iter().any(|i| i.object_id == wpn_oid && i.equipped) {
+            let seq_eq = c_test.next_seq();
+            c_test.use_item(wpn_oid).map_err(fail_msg)?;
+            let eq_ok = c_test
+                .wait_packet(seq_eq, timeout, |p| {
+                    p.opcode == Some(0x1b)
+                        && decode_items_list(&p.body)
+                            .is_ok_and(|u| u.items.iter().any(|x| x.object_id == wpn_oid && x.equipped))
+                })
+                .is_ok();
+            if !eq_ok {
+                return Err(fail_msg("Sword of Revolution (129) did not report equipped=true in 0x1b"));
+            }
+        }
         admin_set_level(&mut c_watch, 50, timeout).map_err(fail_msg)?;
 
         // Park c_watch above isolated Giant Spider (103) polygon center:
@@ -9026,9 +9037,25 @@ fn check_new_4_5_aggro_delay_and_chase(
                 tested_territory = true;
                 break;
             }
-            // Spider spawned in interior (>260u from boundary); kill Lv15 spider and wait for 20s respawn.
-            if !kill_mob_with_client(&mut c_test, spider.object_id, spider.x, spider.y, spider.z, 20, timeout).unwrap_or(false) {
-                break;
+            // Spider spawned in interior (>260u from boundary); refresh coords, teleport onto it, kill, and wait for respawn.
+            if let Some(latest) = c_watch
+                .packet_log()
+                .iter()
+                .rev()
+                .filter(|p| p.opcode == Some(0x16))
+                .filter_map(|p| decode_npc_info_header(&p.body).ok())
+                .find(|n| n.object_id == spider.object_id)
+            {
+                spider = latest;
+            }
+            admin_teleport_and_appear(&mut c_test, spider.x, spider.y, spider.z, timeout).map_err(fail_msg)?;
+            match kill_mob_with_client(&mut c_test, spider.object_id, spider.x, spider.y, spider.z, timeout.as_secs().max(30), timeout) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => {
+                    gaps.push(format!("stage1_kill_spider_103_err({e})"));
+                    break;
+                }
             }
             admin_teleport_and_appear(&mut c_test, outside_park.0, outside_park.1, outside_park.2, timeout).map_err(fail_msg)?;
             let mut excl = HashSet::new();
@@ -9062,7 +9089,25 @@ fn check_new_4_5_aggro_delay_and_chase(
         }
 
         // Stage 2: Natural respawn aggro grace (3..=7s discrete window) on isolated Giant Spider (103).
-        if !kill_mob_with_client(&mut c_test, spider.object_id, spider.x, spider.y, spider.z, 20, timeout).unwrap_or(false) {
+        if let Some(latest) = c_watch
+            .packet_log()
+            .iter()
+            .rev()
+            .filter(|p| p.opcode == Some(0x16))
+            .filter_map(|p| decode_npc_info_header(&p.body).ok())
+            .find(|n| n.object_id == spider.object_id)
+        {
+            spider = latest;
+        }
+        admin_teleport_and_appear(&mut c_test, spider.x, spider.y, spider.z, timeout).map_err(fail_msg)?;
+        let stage2_killed = match kill_mob_with_client(&mut c_test, spider.object_id, spider.x, spider.y, spider.z, timeout.as_secs().max(30), timeout) {
+            Ok(k) => k,
+            Err(e) => {
+                gaps.push(format!("failed_to_kill_spider_103_for_respawn_grace_probe({e})"));
+                false
+            }
+        };
+        if !stage2_killed {
             gaps.push("failed_to_kill_spider_103_for_respawn_grace_probe".to_string());
         } else {
             let old_oid = spider.object_id;
