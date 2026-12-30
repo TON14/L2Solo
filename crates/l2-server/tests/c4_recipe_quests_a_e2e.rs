@@ -829,8 +829,10 @@ impl LiveClient {
                 next_buff = Instant::now() + Duration::from_secs(60);
             }
             self.admin_restore_mp();
+            let mut next_pot = Instant::now();
             if let Some(pobj) = pot_obj {
                 self.send_use_item(pobj);
+                next_pot = Instant::now() + Duration::from_secs(3);
             }
             let mut wave = Vec::with_capacity(wave_size);
             let mut wave_ids = Vec::with_capacity(wave_size);
@@ -841,6 +843,8 @@ impl LiveClient {
             }
             let wave_deadline = Instant::now() + Duration::from_secs(60);
             let mut skill_toggle = 0usize;
+            // Clear the entire spawned wave so leftover aggro mobs do not camp the spot
+            // when a subsequent quest farms at the same anchor.
             while wave.iter().any(|&(obj, _, _, _)| !self.dead_npcs.contains_key(&obj)) {
                 assert!(
                     !self.dead_npcs.contains_key(&self.actor_id),
@@ -852,6 +856,12 @@ impl LiveClient {
                     wave.iter().filter(|&&(o, _, _, _)| !self.dead_npcs.contains_key(&o)).count(),
                     wave.len()
                 );
+                if Instant::now() >= next_pot {
+                    if let Some(pobj) = pot_obj {
+                        self.send_use_item(pobj);
+                    }
+                    next_pot = Instant::now() + Duration::from_secs(3);
+                }
                 let Some(&(obj, mx, my, mz)) =
                     wave.iter().find(|&&(o, _, _, _)| !self.dead_npcs.contains_key(&o))
                 else {
@@ -867,9 +877,6 @@ impl LiveClient {
                 }
                 skill_toggle += 1;
                 self.pump(Duration::from_millis(140));
-                if db_item_sum_any(db_path, &self.char_name, item_ids) >= target_count {
-                    break;
-                }
             }
             total_killed += wave
                 .iter()
@@ -986,7 +993,7 @@ fn c4_recipe_quests_a_unseeded_live_tcp_e2e() {
     c.bypass_no_quest_change("quest 372 bp_dc", 372, Some(1));
 
     let t372 = Instant::now();
-    let killed_372 = c.farm_mob_until(&db_path, 825, hunt_spot, &[5966], 1, 3, 80);
+    let killed_372 = c.farm_mob_until(&db_path, 825, hunt_spot, &[5966], 1, 1, 80);
     eprintln!("[e2e] Q372 dropped Red Papyrus in {killed_372} kills ({:.1}s)", t372.elapsed().as_secs_f64());
     c.wait_quest_cond(372, Some(2), &db_path);
     let papyrus_before = db_item_amount(&db_path, &c.char_name, 5966);
@@ -1028,7 +1035,7 @@ fn c4_recipe_quests_a_unseeded_live_tcp_e2e() {
     c.bypass_no_quest_change("quest 376 book_med", 376, Some(1));
 
     let t376 = Instant::now();
-    let killed_376 = c.farm_mob_until(&db_path, 650, hunt_spot, &[5944], 1, 8, 180);
+    let killed_376 = c.farm_mob_until(&db_path, 650, hunt_spot, &[5944], 1, 4, 180);
     eprintln!("[e2e] Q376 dropped Ancient Parchment in {killed_376} kills ({:.1}s)", t376.elapsed().as_secs_f64());
     let parch_before = db_item_amount(&db_path, &c.char_name, 5944);
     let parch_obj = c
