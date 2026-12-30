@@ -18,19 +18,25 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use l2_server::auth_server::SessionAdmissionBook;
-use l2_server::config::ServerConfig;
+use l2_server::config::{
+    BotPopulationConfig, ClanSimulationConfig, ObserverConfig, RuntimeConfig, ServerConfig,
+    SevenSignsConfig, SiegesConfig, StorageConfig,
+};
 use l2_server::data_loader::LoadedWorldData;
 use l2_server::game_server::{GameServer, GameServerOptions, SimulationConfig};
 use l2_server::persistence::WorldStore;
+use l2_world_data::spawn::grand_boss_respawn_hours;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
 const GAME_PROTOCOL: i32 = 656;
 const ADENA_ITEM_ID: i64 = 57;
+const DAY_SEC: i64 = 86_400;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const REBOOT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const PERSIST_GRACE: Duration = Duration::from_secs(10);
 const REBOOT_SETTLE: Duration = Duration::from_secs(5);
 const CH_BID_WAIT_AFTER_LV2: Duration = Duration::from_secs(60);
@@ -80,6 +86,19 @@ durationMinutes = 60
 [WorldObserver]
 enabled = true
 "#;
+
+const STDERR_FORBIDDEN_PATTERNS: &[&str] = &[
+    "error",
+    "panicked at",
+    "panic:",
+    "sqlite_busy",
+    "sqlite_locked",
+    "database is locked",
+    "failed to hydrate",
+    "failed to persist",
+    "failed to clear",
+    "lock poisoned",
+];
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -171,7 +190,12 @@ impl ServerGuard {
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr_file));
 
-        let mut child = cmd.spawn().expect("spawn l2-server");
+        let child = cmd.spawn().expect("spawn l2-server");
+        let mut guard = Self {
+            child: Some(child),
+            observer_port: 0,
+            stderr_path,
+        };
         let deadline = Instant::now() + READY_TIMEOUT;
         let observer_port = loop {
             if let Ok(raw) = fs::read_to_string(&ready_file)
@@ -183,8 +207,11 @@ impl ServerGuard {
                     break op;
                 }
             }
-            if let Some(status) = child.try_wait().expect("poll child") {
-                let err = fs::read_to_string(&stderr_path).unwrap_or_default();
+            if let Some(child) = guard.child.as_mut()
+                && let Some(status) = child.try_wait().expect("poll child")
+            {
+                let err = fs::read_to_string(&guard.stderr_path).unwrap_or_default();
+                guard.child = None;
                 panic!("l2-server ({tag}) exited early ({status}): {err}");
             }
             assert!(
@@ -194,11 +221,8 @@ impl ServerGuard {
             std::thread::sleep(Duration::from_millis(50));
         };
 
-        Self {
-            child: Some(child),
-            observer_port,
-            stderr_path,
-        }
+        guard.observer_port = observer_port;
+        guard
     }
 
     fn stop_clean(&mut self) -> (Option<i32>, bool, String) {
@@ -234,84 +258,123 @@ impl Drop for ServerGuard {
     }
 }
 
-fn check_stderr_hygiene(label: &str, exit_code: Option<i32>, timed_out: bool, stderr: &str, failures: &mut Vec<String>) {
+fn check_stderr_hygiene(
+    label: &str,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    stderr: &str,
+    failures: &mut Vec<String>,
+) {
     if timed_out {
-        failures.push(format!("{label}: server did not exit cleanly within {STOP_TIMEOUT:?} after stdin EOF"));
+        failures.push(format!(
+            "{label}: server did not exit cleanly within {STOP_TIMEOUT:?} after stdin EOF"
+        ));
     } else if exit_code != Some(0) {
-        failures.push(format!("{label}: server exited with non-zero status {exit_code:?}"));
+        failures.push(format!(
+            "{label}: server exited with non-zero status {exit_code:?}"
+        ));
     }
     let bad_lines: Vec<&str> = stderr
         .lines()
         .filter(|line| {
-            line.contains("ERROR")
-                || line.contains("panicked at")
-                || line.contains("panic:")
-                || line.contains("SQLITE_BUSY")
+            let lower = line.to_ascii_lowercase();
+            STDERR_FORBIDDEN_PATTERNS
+                .iter()
+                .any(|pat| lower.contains(pat))
         })
         .collect();
     if !bad_lines.is_empty() {
         failures.push(format!(
-            "{label}: stderr contains {} error/panic/SQLITE_BUSY line(s): {}",
+            "{label}: stderr contains {} forbidden diagnostic line(s): {}",
             bad_lines.len(),
-            bad_lines.into_iter().take(5).collect::<Vec<_>>().join(" | ")
+            bad_lines
+                .into_iter()
+                .take(5)
+                .collect::<Vec<_>>()
+                .join(" | ")
         ));
     }
 }
 
-fn open_db_ro(db_path: &Path) -> Connection {
+fn open_db_ro_result(db_path: &Path) -> rusqlite::Result<Connection> {
     Connection::open_with_flags(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .expect("open SQLite read-only")
 }
 
-fn http_get_json_opt(port: u16, path: &str) -> Option<Value> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
-    stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
-    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-    stream.write_all(req.as_bytes()).ok()?;
-    let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).ok()?;
-    let split = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
-    serde_json::from_slice(&buf[split + 4..]).ok()
+fn open_db_ro(db_path: &Path) -> Connection {
+    open_db_ro_result(db_path).expect("open SQLite read-only")
 }
 
-fn http_get_json(port: u16, path: &str) -> Value {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect observer");
-    stream.set_read_timeout(Some(IO_TIMEOUT)).expect("set read timeout");
-    stream.set_write_timeout(Some(IO_TIMEOUT)).expect("set write timeout");
+fn http_get_body(port: u16, path: &str) -> Result<Vec<u8>, String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .map_err(|e| format!("connect {path}: {e}"))?;
+    stream
+        .set_read_timeout(Some(IO_TIMEOUT))
+        .map_err(|e| format!("set read timeout {path}: {e}"))?;
+    stream
+        .set_write_timeout(Some(IO_TIMEOUT))
+        .map_err(|e| format!("set write timeout {path}: {e}"))?;
     let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-    stream.write_all(req.as_bytes()).expect("write HTTP GET");
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("write GET {path}: {e}"))?;
     let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).expect("read HTTP response");
+    stream
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read GET {path}: {e}"))?;
     let split = buf
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .expect("HTTP header separator");
-    let body = &buf[split + 4..];
-    serde_json::from_slice(body).unwrap_or_else(|e| {
-        panic!("invalid JSON from {path}: {e}; body={}", String::from_utf8_lossy(body))
-    })
+        .ok_or_else(|| format!("missing HTTP header separator for {path}"))?;
+    let status_line = std::str::from_utf8(&buf[..split])
+        .map_err(|e| format!("non-UTF8 HTTP headers for {path}: {e}"))?
+        .lines()
+        .next()
+        .unwrap_or("");
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok());
+    if status_code != Some(200) {
+        return Err(format!("GET {path} returned unexpected HTTP status: {status_line:?}"));
+    }
+    Ok(buf[split + 4..].to_vec())
 }
 
-#[derive(Debug, Default)]
-struct LiveSummary {
-    generated_at_ms: i64,
-    total_bots: u64,
-    clans_total: usize,
-    clans_lv2_plus: usize,
-    war_declarations: usize,
-    war_clans_nonempty: usize,
-    castle_owners: BTreeMap<i64, i64>,
-    respawning_rbs: u64,
-    native_runtime: bool,
+fn http_get_json_opt(port: u16, path: &str) -> Option<Value> {
+    let body = http_get_body(port, path).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn http_get_json(port: u16, path: &str) -> Value {
+    let body = http_get_body(port, path).unwrap_or_else(|e| panic!("{e}"));
+    serde_json::from_slice(&body).unwrap_or_else(|e| {
+        panic!(
+            "invalid JSON from {path}: {e}; body={}",
+            String::from_utf8_lossy(&body)
+        )
+    })
 }
 
 fn json_u64(v: &Value) -> Option<u64> {
     v.as_u64()
         .or_else(|| v.as_f64().filter(|n| n.is_finite() && *n >= 0.0).map(|n| n as u64))
+}
+
+#[derive(Debug, Clone, Default)]
+struct LiveSummary {
+    generated_at_ms: i64,
+    total_bots: u64,
+    clans_total: usize,
+    clans_lv2_plus: usize,
+    war_pairs: BTreeSet<(i64, i64)>,
+    war_clans_nonempty: usize,
+    castle_owners: BTreeMap<i64, i64>,
+    respawning_rbs: u64,
+    raid_boss_respawns: BTreeMap<i64, i64>,
+    native_runtime: bool,
 }
 
 fn fetch_live_summary(observer_port: u16) -> Option<LiveSummary> {
@@ -338,6 +401,26 @@ fn fetch_live_summary(observer_port: u16) -> Option<LiveSummary> {
         .and_then(json_u64)
         .unwrap_or(0);
 
+    let mut raid_boss_respawns = BTreeMap::new();
+    if let Some(bosses) = status
+        .pointer("/raidBosses/bosses")
+        .and_then(Value::as_array)
+    {
+        for boss in bosses {
+            if boss.get("status").and_then(Value::as_str) != Some("respawning") {
+                continue;
+            }
+            if let (Some(boss_id), Some(respawn_at)) = (
+                boss.get("id").and_then(Value::as_i64),
+                boss.get("respawnAt")
+                    .and_then(Value::as_i64)
+                    .filter(|&ts| ts > 0),
+            ) {
+                raid_boss_respawns.insert(boss_id, respawn_at);
+            }
+        }
+    }
+
     let clan_arr = clans.get("clans").and_then(Value::as_array);
     let clans_total = clan_arr.map_or(0, Vec::len);
     let clans_lv2_plus = clan_arr.map_or(0, |arr| {
@@ -354,10 +437,24 @@ fn fetch_live_summary(observer_port: u16) -> Option<LiveSummary> {
             })
             .count()
     });
-    let war_declarations = wars
-        .get("declarations")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
+
+    let mut war_pairs = BTreeSet::new();
+    if let Some(decls) = wars.get("declarations").and_then(Value::as_array) {
+        for decl in decls {
+            let active = decl.get("active").and_then(Value::as_i64).unwrap_or(1);
+            if active == 0 {
+                continue;
+            }
+            if let (Some(from_id), Some(to_id)) = (
+                decl.get("fromClanId").and_then(Value::as_i64),
+                decl.get("toClanId").and_then(Value::as_i64),
+            ) && from_id > 0
+                && to_id > 0
+            {
+                war_pairs.insert((from_id, to_id));
+            }
+        }
+    }
 
     let mut castle_owners = BTreeMap::new();
     if let Some(arr) = sieges.get("castles").and_then(Value::as_array) {
@@ -380,10 +477,11 @@ fn fetch_live_summary(observer_port: u16) -> Option<LiveSummary> {
         total_bots,
         clans_total,
         clans_lv2_plus,
-        war_declarations,
+        war_pairs,
         war_clans_nonempty,
         castle_owners,
         respawning_rbs,
+        raid_boss_respawns,
         native_runtime,
     })
 }
@@ -401,32 +499,33 @@ struct DbSnapshot {
     cwh_bot_rows: i64,
     cwh_bot_adena: i64,
     cwh_bot_duplicate_adena_stacks: i64,
-    clan_halls_open: i64,
+    cwh_bot_by_key: BTreeMap<(i64, i64, i32), i64>,
+    clan_halls_open_ids: BTreeSet<i64>,
     clan_halls_owned_by_bot: i64,
     clan_hall_auction_end_range: Option<(i64, i64)>,
-    ch_bot_bids: BTreeSet<(i64, i64)>,
-    ch_bot_bid_rows: i64,
-    bot_enchanted_items: i64,
-    bot_pvp_chars: i64,
+    ch_bot_bids: BTreeMap<(i64, i64), (i64, i64)>,
+    bot_enchanted_items: BTreeMap<i64, i32>,
+    bot_pvp_chars: BTreeMap<i64, i32>,
 }
 
 fn read_db_snapshot(db_path: &Path) -> DbSnapshot {
     let conn = open_db_ro(db_path);
-    let mut snap = DbSnapshot::default();
-
-    snap.bot_count = conn
-        .query_row(
-            "SELECT COUNT(*) FROM characters WHERE username LIKE 'bot\\_%' ESCAPE '\\'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("query bot_count");
-    snap.clan_count = conn
-        .query_row("SELECT COUNT(*) FROM clans", [], |r| r.get(0))
-        .expect("query clan_count");
-    snap.clan_lv2_plus_count = conn
-        .query_row("SELECT COUNT(*) FROM clans WHERE level >= 2", [], |r| r.get(0))
-        .expect("query clan_lv2_plus_count");
+    let mut snap = DbSnapshot {
+        bot_count: conn
+            .query_row(
+                "SELECT COUNT(*) FROM characters WHERE username LIKE 'bot\\_%' ESCAPE '\\'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("query bot_count"),
+        clan_count: conn
+            .query_row("SELECT COUNT(*) FROM clans", [], |r| r.get(0))
+            .expect("query clan_count"),
+        clan_lv2_plus_count: conn
+            .query_row("SELECT COUNT(*) FROM clans WHERE level >= 2", [], |r| r.get(0))
+            .expect("query clan_lv2_plus_count"),
+        ..DbSnapshot::default()
+    };
 
     {
         let mut stmt = conn
@@ -454,7 +553,10 @@ fn read_db_snapshot(db_path: &Path) -> DbSnapshot {
 
     {
         let mut stmt = conn
-            .prepare("SELECT attackerClanId, defenderClanId FROM clan_wars ORDER BY attackerClanId, defenderClanId")
+            .prepare(
+                "SELECT attackerClanId, defenderClanId FROM clan_wars \
+                 ORDER BY attackerClanId, defenderClanId",
+            )
             .expect("prepare clan_wars");
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
@@ -466,7 +568,10 @@ fn read_db_snapshot(db_path: &Path) -> DbSnapshot {
 
     {
         let mut stmt = conn
-            .prepare("SELECT boss_id, respawn_at_ms FROM raid_boss_state WHERE respawn_at_ms > 0 ORDER BY boss_id")
+            .prepare(
+                "SELECT boss_id, respawn_at_ms FROM raid_boss_state \
+                 WHERE respawn_at_ms > 0 ORDER BY boss_id",
+            )
             .expect("prepare raid_boss_state");
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
@@ -477,28 +582,40 @@ fn read_db_snapshot(db_path: &Path) -> DbSnapshot {
         }
     }
 
-    snap.cwh_bot_rows = conn
-        .query_row(
-            "SELECT COUNT(*) \
-             FROM clan_warehouse_items w \
-             JOIN clans c ON c.id = w.clanId \
-             JOIN characters ch ON ch.id = c.leaderId \
-             WHERE ch.username LIKE 'bot\\_%' ESCAPE '\\' AND w.amount > 0",
-            [],
-            |r| r.get(0),
-        )
-        .expect("query cwh_bot_rows");
-    snap.cwh_bot_adena = conn
-        .query_row(
-            "SELECT COALESCE(SUM(w.amount), 0) \
-             FROM clan_warehouse_items w \
-             JOIN clans c ON c.id = w.clanId \
-             JOIN characters ch ON ch.id = c.leaderId \
-             WHERE ch.username LIKE 'bot\\_%' ESCAPE '\\' AND w.selfId = ?1 AND w.amount > 0",
-            [ADENA_ITEM_ID],
-            |r| r.get(0),
-        )
-        .expect("query cwh_bot_adena");
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT w.clanId, w.selfId, w.enchant, SUM(w.amount), COUNT(*) \
+                 FROM clan_warehouse_items w \
+                 JOIN clans c ON c.id = w.clanId \
+                 JOIN characters ch ON ch.id = c.leaderId \
+                 WHERE ch.username LIKE 'bot\\_%' ESCAPE '\\' AND w.amount > 0 \
+                 GROUP BY w.clanId, w.selfId, w.enchant \
+                 ORDER BY w.clanId, w.selfId, w.enchant",
+            )
+            .expect("prepare cwh_bot_by_key");
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i32>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })
+            .expect("query cwh_bot_by_key");
+        for row in rows {
+            let (clan_id, self_id, enchant, sum_amt, cnt) = row.expect("cwh row");
+            snap.cwh_bot_rows += cnt;
+            if self_id == ADENA_ITEM_ID {
+                snap.cwh_bot_adena += sum_amt;
+            }
+            snap.cwh_bot_by_key
+                .insert((clan_id, self_id, enchant), sum_amt);
+        }
+    }
+
     snap.cwh_bot_duplicate_adena_stacks = conn
         .query_row(
             "SELECT COUNT(*) FROM ( \
@@ -515,13 +632,18 @@ fn read_db_snapshot(db_path: &Path) -> DbSnapshot {
         )
         .expect("query cwh_bot_duplicate_adena_stacks");
 
-    snap.clan_halls_open = conn
-        .query_row(
-            "SELECT COUNT(*) FROM clan_halls WHERE state = 1 AND auctionEndAt > 0",
-            [],
-            |r| r.get(0),
-        )
-        .expect("query clan_halls_open");
+    {
+        let mut stmt = conn
+            .prepare("SELECT hallId FROM clan_halls WHERE state = 1 AND auctionEndAt > 0 ORDER BY hallId")
+            .expect("prepare open clan_halls");
+        let rows = stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .expect("query open clan_halls");
+        for row in rows {
+            snap.clan_halls_open_ids.insert(row.expect("open hall id"));
+        }
+    }
+
     snap.clan_halls_owned_by_bot = conn
         .query_row(
             "SELECT COUNT(*) \
@@ -535,7 +657,8 @@ fn read_db_snapshot(db_path: &Path) -> DbSnapshot {
         .expect("query clan_halls_owned_by_bot");
     snap.clan_hall_auction_end_range = conn
         .query_row(
-            "SELECT MIN(auctionEndAt), MAX(auctionEndAt) FROM clan_halls WHERE state = 1 AND auctionEndAt > 0",
+            "SELECT MIN(auctionEndAt), MAX(auctionEndAt) \
+             FROM clan_halls WHERE state = 1 AND auctionEndAt > 0",
             [],
             |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
         )
@@ -545,7 +668,7 @@ fn read_db_snapshot(db_path: &Path) -> DbSnapshot {
     {
         let mut stmt = conn
             .prepare(
-                "SELECT b.hallId, b.clanId \
+                "SELECT b.hallId, b.clanId, b.amount, b.placedAt \
                  FROM clan_hall_bids b \
                  JOIN clans c ON c.id = b.clanId \
                  JOIN characters ch ON ch.id = c.leaderId \
@@ -556,33 +679,57 @@ fn read_db_snapshot(db_path: &Path) -> DbSnapshot {
             )
             .expect("prepare clan_hall_bids");
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
             .expect("query clan_hall_bids");
         for row in rows {
-            snap.ch_bot_bids.insert(row.expect("clan_hall_bids row"));
-            snap.ch_bot_bid_rows += 1;
+            let (hall_id, clan_id, amount, placed_at) = row.expect("clan_hall_bids row");
+            snap.ch_bot_bids
+                .insert((hall_id, clan_id), (amount, placed_at));
         }
     }
 
-    snap.bot_enchanted_items = conn
-        .query_row(
-            "SELECT COUNT(*) \
-             FROM items i \
-             JOIN characters c ON c.id = i.characterId \
-             WHERE c.username LIKE 'bot\\_%' ESCAPE '\\' AND i.enchant > 0",
-            [],
-            |r| r.get(0),
-        )
-        .expect("query bot_enchanted_items");
-    snap.bot_pvp_chars = conn
-        .query_row(
-            "SELECT COUNT(*) \
-             FROM characters \
-             WHERE username LIKE 'bot\\_%' ESCAPE '\\' AND pvp > 0",
-            [],
-            |r| r.get(0),
-        )
-        .expect("query bot_pvp_chars");
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT i.id, i.enchant \
+                 FROM items i \
+                 JOIN characters c ON c.id = i.characterId \
+                 WHERE c.username LIKE 'bot\\_%' ESCAPE '\\' AND i.enchant > 0 \
+                 ORDER BY i.id",
+            )
+            .expect("prepare bot_enchanted_items");
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?)))
+            .expect("query bot_enchanted_items");
+        for row in rows {
+            let (item_id, enchant) = row.expect("bot enchanted item row");
+            snap.bot_enchanted_items.insert(item_id, enchant);
+        }
+    }
+
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, pvp FROM characters \
+                 WHERE username LIKE 'bot\\_%' ESCAPE '\\' AND pvp > 0 \
+                 ORDER BY id",
+            )
+            .expect("prepare bot_pvp_chars");
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?)))
+            .expect("query bot_pvp_chars");
+        for row in rows {
+            let (char_id, pvp) = row.expect("bot pvp row");
+            snap.bot_pvp_chars.insert(char_id, pvp);
+        }
+    }
 
     snap
 }
@@ -592,6 +739,41 @@ fn current_epoch_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn build_manual_ch_settlement_config(data_dir: PathBuf, db_path: PathBuf) -> ServerConfig {
+    let base = ServerConfig::default();
+    ServerConfig {
+        runtime: RuntimeConfig {
+            data_dir,
+            ..base.runtime
+        },
+        storage: StorageConfig {
+            db_path,
+            checkpoint_interval_ms: 0,
+        },
+        observer: ObserverConfig {
+            enabled: false,
+            ..base.observer
+        },
+        bot_population: BotPopulationConfig {
+            enabled: false,
+            ..base.bot_population
+        },
+        clan_simulation: ClanSimulationConfig {
+            enabled: false,
+            ..base.clan_simulation
+        },
+        sieges: SiegesConfig {
+            enabled: false,
+            ..base.sieges
+        },
+        seven_signs: SevenSignsConfig {
+            enabled: false,
+            ..base.seven_signs
+        },
+        ..base
+    }
 }
 
 #[test]
@@ -611,7 +793,7 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
     while Instant::now() < p1_deadline {
         if let Some(live) = fetch_live_summary(srv1.observer_port) {
             let ready = live.clans_lv2_plus >= 1
-                && (live.war_declarations >= 1 || live.war_clans_nonempty >= 1)
+                && (!live.war_pairs.is_empty() || live.war_clans_nonempty >= 1)
                 && !live.castle_owners.is_empty()
                 && live.respawning_rbs >= 1;
             if Instant::now() >= next_log || ready {
@@ -621,7 +803,7 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
                     live.total_bots,
                     live.clans_total,
                     live.clans_lv2_plus,
-                    live.war_declarations,
+                    live.war_pairs.len(),
                     live.war_clans_nonempty,
                     live.castle_owners.len(),
                     live.respawning_rbs
@@ -642,7 +824,7 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
             "Phase 1 live milestones not reached within {PHASE1_MILESTONE_TIMEOUT:?}: \
              clans_lv2+={}, war_decls={}, war_clans={}, castles_owned={}, respawning_rbs={}",
             last_live.clans_lv2_plus,
-            last_live.war_declarations,
+            last_live.war_pairs.len(),
             last_live.war_clans_nonempty,
             last_live.castle_owners.len(),
             last_live.respawning_rbs
@@ -653,6 +835,7 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
             last_live = live;
         }
     }
+    let p1_stop_epoch_ms = last_live.generated_at_ms.max(current_epoch_ms());
 
     let (p1_code, p1_timeout, p1_stderr) = srv1.stop_clean();
     check_stderr_hygiene("Phase 1", p1_code, p1_timeout, &p1_stderr, &mut failures);
@@ -671,11 +854,11 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
         p1_db.cwh_bot_rows,
         p1_db.cwh_bot_adena,
         p1_db.cwh_bot_duplicate_adena_stacks,
-        p1_db.clan_halls_open,
+        p1_db.clan_halls_open_ids.len(),
         p1_db.clan_halls_owned_by_bot,
-        p1_db.ch_bot_bid_rows,
-        p1_db.bot_enchanted_items,
-        p1_db.bot_pvp_chars
+        p1_db.ch_bot_bids.len(),
+        p1_db.bot_enchanted_items.len(),
+        p1_db.bot_pvp_chars.len()
     );
 
     // Collect ALL 7 Phase 1 SQLite persistence assertions without early exit.
@@ -687,45 +870,92 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
             last_live.castle_owners.len(),
             p1_db.castle_sample
         ));
+    } else {
+        for (&cid, &live_owner) in &last_live.castle_owners {
+            if p1_db.castle_owners.get(&cid) != Some(&live_owner) {
+                failures.push(format!(
+                    "P1-1 castle_sieges: castle {cid} owner mismatch vs live snapshot \
+                     (live={live_owner}, db={:?})",
+                    p1_db.castle_owners.get(&cid)
+                ));
+            }
+        }
     }
+
     if p1_db.clan_war_pairs.is_empty() {
         failures.push(format!(
             "P1-2 clan_wars: expected >= 1 persisted row, got 0 (live warDecls={}, warClans={})",
-            last_live.war_declarations, last_live.war_clans_nonempty
+            last_live.war_pairs.len(),
+            last_live.war_clans_nonempty
         ));
     }
-    if p1_db.raid_boss_respawns.is_empty() {
+
+    let p1_future_rb_count = p1_db
+        .raid_boss_respawns
+        .values()
+        .filter(|&&ts| ts > p1_stop_epoch_ms.saturating_add(60_000))
+        .count();
+    let colliding_grand_bosses: Vec<i64> = p1_db
+        .raid_boss_respawns
+        .keys()
+        .copied()
+        .filter(|&boss_id| {
+            u32::try_from(boss_id)
+                .ok()
+                .and_then(grand_boss_respawn_hours)
+                .is_some()
+        })
+        .collect();
+    if p1_future_rb_count == 0 {
         failures.push(format!(
-            "P1-3 raid_boss_state: expected >= 1 row with respawn_at_ms > 0, got 0 (live respawning={})",
+            "P1-3 raid_boss_state: expected >= 1 row with respawn_at_ms > p1_stop_epoch_ms + 60_000 \
+             ({}), got 0 (total_rows={}, live respawning={})",
+            p1_stop_epoch_ms.saturating_add(60_000),
+            p1_db.raid_boss_respawns.len(),
             last_live.respawning_rbs
         ));
     }
+    if !colliding_grand_bosses.is_empty() {
+        failures.push(format!(
+            "P1-3 raid_boss_state: live hot Grand Boss ID(s) collided into cold raid_boss_state: {colliding_grand_bosses:?}"
+        ));
+    }
+
     if p1_db.cwh_bot_rows < 1 {
         failures.push(
             "P1-4 clan_warehouse_items: expected >= 1 row deposited by a bot clan (amount > 0), got 0"
                 .to_string(),
         );
+    } else if p1_db.cwh_bot_duplicate_adena_stacks > 0 {
+        failures.push(format!(
+            "P1-4 clan_warehouse_items: expected 0 duplicate adena stacks in Phase 1, got {}",
+            p1_db.cwh_bot_duplicate_adena_stacks
+        ));
     }
-    if p1_db.ch_bot_bid_rows < 1 {
+
+    if p1_db.ch_bot_bids.is_empty() {
         failures.push(format!(
             "P1-5 clan_hall_bids: expected >= 1 bid by an eligible bot clan (level >= 2, amount > 0), \
              got 0 (openAuctions={}, auctionEndRange={:?})",
-            p1_db.clan_halls_open, p1_db.clan_hall_auction_end_range
+            p1_db.clan_halls_open_ids.len(),
+            p1_db.clan_hall_auction_end_range
         ));
     }
-    if p1_db.bot_enchanted_items < 1 {
+
+    if p1_db.bot_enchanted_items.is_empty() {
         failures.push(
             "P1-6 items: expected >= 1 bot-owned item with enchant > 0, got 0".to_string(),
         );
     }
-    if p1_db.bot_pvp_chars < 1 {
+
+    if p1_db.bot_pvp_chars.is_empty() {
         failures.push(
             "P1-7 characters: expected >= 1 bot character with pvp > 0, got 0".to_string(),
         );
     }
 
-    // --- Phase 2: Reboot against the exact same SQLite DB ---
-    let mut srv2 = ServerGuard::spawn("phase2_reboot", &dir, &db_path, FAST_PROGRESS_INI, "100");
+    // --- Phase 2: Reboot at 1x real time against the exact same SQLite DB ---
+    let mut srv2 = ServerGuard::spawn("phase2_reboot", &dir, &db_path, FAST_PROGRESS_INI, "1");
     let boot_deadline = Instant::now() + READY_TIMEOUT;
     let mut p2_boot_live: Option<LiveSummary> = None;
     while Instant::now() < boot_deadline {
@@ -736,7 +966,7 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
             p2_boot_live = Some(live);
             break;
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(REBOOT_POLL_INTERVAL);
     }
     let Some(p2_boot_live) = p2_boot_live else {
         failures.push("Phase 2 reboot: observer did not publish hydrated bot population".to_string());
@@ -746,23 +976,14 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
     };
 
     std::thread::sleep(REBOOT_SETTLE);
-    let p2_settled_live = fetch_live_summary(srv2.observer_port).unwrap_or_else(|| LiveSummary {
-        generated_at_ms: p2_boot_live.generated_at_ms,
-        total_bots: p2_boot_live.total_bots,
-        clans_total: p2_boot_live.clans_total,
-        clans_lv2_plus: p2_boot_live.clans_lv2_plus,
-        war_declarations: p2_boot_live.war_declarations,
-        war_clans_nonempty: p2_boot_live.war_clans_nonempty,
-        castle_owners: p2_boot_live.castle_owners.clone(),
-        respawning_rbs: p2_boot_live.respawning_rbs,
-        native_runtime: p2_boot_live.native_runtime,
-    });
+    let p2_settled_live =
+        fetch_live_summary(srv2.observer_port).unwrap_or_else(|| p2_boot_live.clone());
     println!(
         "[phase2 boot] bots={} clans={} (lv2+={}) warDecls={} warClans={} castlesOwned={} respRB={} genAt={}",
         p2_boot_live.total_bots,
         p2_boot_live.clans_total,
         p2_boot_live.clans_lv2_plus,
-        p2_boot_live.war_declarations,
+        p2_boot_live.war_pairs.len(),
         p2_boot_live.war_clans_nonempty,
         p2_boot_live.castle_owners.len(),
         p2_boot_live.respawning_rbs,
@@ -773,7 +994,7 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
         p2_settled_live.total_bots,
         p2_settled_live.clans_total,
         p2_settled_live.clans_lv2_plus,
-        p2_settled_live.war_declarations,
+        p2_settled_live.war_pairs.len(),
         p2_settled_live.war_clans_nonempty,
         p2_settled_live.castle_owners.len(),
         p2_settled_live.respawning_rbs,
@@ -797,15 +1018,14 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
         p2_db.cwh_bot_rows,
         p2_db.cwh_bot_adena,
         p2_db.cwh_bot_duplicate_adena_stacks,
-        p2_db.clan_halls_open,
+        p2_db.clan_halls_open_ids.len(),
         p2_db.clan_halls_owned_by_bot,
-        p2_db.ch_bot_bid_rows,
-        p2_db.bot_enchanted_items,
-        p2_db.bot_pvp_chars
+        p2_db.ch_bot_bids.len(),
+        p2_db.bot_enchanted_items.len(),
+        p2_db.bot_pvp_chars.len()
     );
 
-    // Phase 2 reboot hydration assertions (only enforce survival invariants for
-    // metrics that actually persisted in Phase 1; report blocked checks plainly).
+    // Phase 2 reboot hydration assertions (per-key / exact equality at 1x real time).
     if p1_db.castle_owners.is_empty() {
         println!("[phase2 skip] castle_sieges reboot check blocked by Phase 1=0");
     } else {
@@ -817,9 +1037,9 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
                     p2_boot_live.castle_owners.get(&cid)
                 ));
             }
-            if !p2_db.castle_owners.contains_key(&cid) {
+            if p2_db.castle_owners.get(&cid) != Some(&expected_owner) {
                 failures.push(format!(
-                    "P2-1 castle_sieges (db): castle {cid} lost ownerClanId after reboot \
+                    "P2-1 castle_sieges (db): castle {cid} owner mismatch after reboot \
                      (phase1_db={expected_owner}, phase2_db={:?})",
                     p2_db.castle_owners.get(&cid)
                 ));
@@ -830,112 +1050,173 @@ fn layer2_living_world_persists_and_hydrates_across_reboot() {
     if p1_db.clan_war_pairs.is_empty() {
         println!("[phase2 skip] clan_wars reboot check blocked by Phase 1=0");
     } else {
-        if p2_db.clan_war_pairs.len() < p1_db.clan_war_pairs.len() {
+        if !p1_db.clan_war_pairs.is_subset(&p2_boot_live.war_pairs) {
+            let missing: Vec<(i64, i64)> = p1_db
+                .clan_war_pairs
+                .difference(&p2_boot_live.war_pairs)
+                .copied()
+                .take(5)
+                .collect();
             failures.push(format!(
-                "P2-2 clan_wars (db): row count dropped after reboot ({} -> {})",
+                "P2-2 clan_wars (live boot): Phase 1 wars missing from /observer/api/clans/wars \
+                 (p1={}, p2_live={}, sample_missing={missing:?})",
+                p1_db.clan_war_pairs.len(),
+                p2_boot_live.war_pairs.len()
+            ));
+        }
+        if !p1_db.clan_war_pairs.is_subset(&p2_db.clan_war_pairs) {
+            let missing: Vec<(i64, i64)> = p1_db
+                .clan_war_pairs
+                .difference(&p2_db.clan_war_pairs)
+                .copied()
+                .take(5)
+                .collect();
+            failures.push(format!(
+                "P2-2 clan_wars (db): Phase 1 war pairs missing after reboot \
+                 (p1={}, p2_db={}, sample_missing={missing:?})",
                 p1_db.clan_war_pairs.len(),
                 p2_db.clan_war_pairs.len()
             ));
-        }
-        if p2_boot_live.war_declarations == 0 && p2_boot_live.war_clans_nonempty == 0 {
-            failures.push(
-                "P2-2 clan_wars (live boot): observer reported 0 hydrated clan wars after reboot"
-                    .to_string(),
-            );
         }
     }
 
     if p1_db.raid_boss_respawns.is_empty() {
         println!("[phase2 skip] raid_boss_state reboot check blocked by Phase 1=0");
     } else {
-        let still_dead_at_boot: Vec<i64> = p1_db
+        let still_dead_at_boot: BTreeMap<i64, i64> = p1_db
             .raid_boss_respawns
             .iter()
             .filter(|&(_, &respawn_at)| respawn_at > p2_boot_live.generated_at_ms)
-            .map(|(&boss_id, _)| boss_id)
+            .map(|(&boss_id, &respawn_at)| (boss_id, respawn_at))
             .collect();
-        let missing_in_p2_db: Vec<i64> = still_dead_at_boot
-            .iter()
-            .copied()
-            .filter(|boss_id| !p2_db.raid_boss_respawns.contains_key(boss_id))
-            .collect();
-        if !missing_in_p2_db.is_empty() {
+        if still_dead_at_boot.is_empty() {
             failures.push(format!(
-                "P2-3 raid_boss_state (db): {} unexpired boss respawn(s) wiped across reboot: {:?}",
-                missing_in_p2_db.len(),
-                &missing_in_p2_db[..missing_in_p2_db.len().min(5)]
+                "P2-3 raid_boss_state: expected >= 1 boss still respawning at boot epoch {} \
+                 (phase1_rows={})",
+                p2_boot_live.generated_at_ms,
+                p1_db.raid_boss_respawns.len()
             ));
         }
-        let expected_min = still_dead_at_boot.len() as u64;
-        if expected_min > 0 && p2_boot_live.respawning_rbs < expected_min {
+        let mut db_mismatches = Vec::new();
+        let mut boot_live_mismatches = Vec::new();
+        let mut settled_live_mismatches = Vec::new();
+        for (&boss_id, &expected_ts) in &still_dead_at_boot {
+            if p2_db.raid_boss_respawns.get(&boss_id) != Some(&expected_ts) {
+                db_mismatches.push((boss_id, expected_ts, p2_db.raid_boss_respawns.get(&boss_id).copied()));
+            }
+            if p2_boot_live.raid_boss_respawns.get(&boss_id) != Some(&expected_ts) {
+                boot_live_mismatches.push((
+                    boss_id,
+                    expected_ts,
+                    p2_boot_live.raid_boss_respawns.get(&boss_id).copied(),
+                ));
+            }
+            if expected_ts > p2_settled_live.generated_at_ms
+                && p2_settled_live.raid_boss_respawns.get(&boss_id) != Some(&expected_ts)
+            {
+                settled_live_mismatches.push((
+                    boss_id,
+                    expected_ts,
+                    p2_settled_live.raid_boss_respawns.get(&boss_id).copied(),
+                ));
+            }
+        }
+        if !db_mismatches.is_empty() {
             failures.push(format!(
-                "P2-3 raid_boss_state (live boot): observer reported {} respawning RB(s), expected >= {expected_min}",
-                p2_boot_live.respawning_rbs
+                "P2-3 raid_boss_state (db): {} respawn timestamp mismatch(es) across reboot: {:?}",
+                db_mismatches.len(),
+                &db_mismatches[..db_mismatches.len().min(5)]
             ));
         }
-        let still_dead_after_settle = p1_db
-            .raid_boss_respawns
-            .values()
-            .filter(|&&respawn_at| respawn_at > p2_settled_live.generated_at_ms)
-            .count() as u64;
-        if still_dead_after_settle > 0 && p2_settled_live.respawning_rbs < still_dead_after_settle {
+        if !boot_live_mismatches.is_empty() {
             failures.push(format!(
-                "P2-3 raid_boss_state (live settled): observer dropped to {} respawning RB(s), expected >= {still_dead_after_settle}",
-                p2_settled_live.respawning_rbs
+                "P2-3 raid_boss_state (live boot): {} boss(es) missing or respawnAt mismatched: {:?}",
+                boot_live_mismatches.len(),
+                &boot_live_mismatches[..boot_live_mismatches.len().min(5)]
+            ));
+        }
+        if !settled_live_mismatches.is_empty() {
+            failures.push(format!(
+                "P2-3 raid_boss_state (live settled): {} boss(es) missing or respawnAt mismatched: {:?}",
+                settled_live_mismatches.len(),
+                &settled_live_mismatches[..settled_live_mismatches.len().min(5)]
             ));
         }
     }
 
-    if p1_db.cwh_bot_rows == 0 {
+    if p1_db.cwh_bot_by_key.is_empty() {
         println!("[phase2 skip] clan_warehouse_items reboot check blocked by Phase 1=0");
     } else {
-        if p2_db.cwh_bot_rows < p1_db.cwh_bot_rows {
+        if p2_db.cwh_bot_duplicate_adena_stacks != 0 {
             failures.push(format!(
-                "P2-4 clan_warehouse_items: bot row count dropped after reboot ({} -> {})",
-                p1_db.cwh_bot_rows, p2_db.cwh_bot_rows
+                "P2-4 clan_warehouse_items: expected 0 duplicate adena stacks after reboot, got {}",
+                p2_db.cwh_bot_duplicate_adena_stacks
             ));
         }
-        if p2_db.cwh_bot_adena < p1_db.cwh_bot_adena {
-            failures.push(format!(
-                "P2-4 clan_warehouse_items: bot adena dropped after reboot ({} -> {})",
-                p1_db.cwh_bot_adena, p2_db.cwh_bot_adena
-            ));
-        }
-        if p2_db.cwh_bot_duplicate_adena_stacks > p1_db.cwh_bot_duplicate_adena_stacks {
-            failures.push(format!(
-                "P2-4 clan_warehouse_items: duplicate adena stacks appeared after reboot ({} -> {})",
-                p1_db.cwh_bot_duplicate_adena_stacks, p2_db.cwh_bot_duplicate_adena_stacks
-            ));
+        for (key, &p1_amt) in &p1_db.cwh_bot_by_key {
+            match p2_db.cwh_bot_by_key.get(key).copied() {
+                None => failures.push(format!(
+                    "P2-4 clan_warehouse_items: key {key:?} (amount={p1_amt}) wiped after reboot"
+                )),
+                Some(p2_amt) if p2_amt < p1_amt => failures.push(format!(
+                    "P2-4 clan_warehouse_items: key {key:?} shrank after reboot ({p1_amt} -> {p2_amt})"
+                )),
+                Some(p2_amt) if p1_amt > 0 && p2_amt == p1_amt.saturating_mul(2) => {
+                    failures.push(format!(
+                        "P2-4 clan_warehouse_items: key {key:?} doubled exactly after reboot ({p1_amt} -> {p2_amt})"
+                    ))
+                }
+                Some(_) => {}
+            }
         }
     }
 
-    if p1_db.ch_bot_bid_rows == 0 {
+    if p1_db.ch_bot_bids.is_empty() {
         println!("[phase2 skip] clan_hall_bids reboot check blocked by Phase 1=0");
-    } else if p2_db.ch_bot_bid_rows < p1_db.ch_bot_bid_rows
-        && p2_db.clan_halls_owned_by_bot <= p1_db.clan_halls_owned_by_bot
-    {
-        failures.push(format!(
-            "P2-5 clan_hall_bids: bid count dropped after reboot without settlement ({} -> {})",
-            p1_db.ch_bot_bid_rows, p2_db.ch_bot_bid_rows
-        ));
+    } else {
+        for (&(hall_id, clan_id), &(p1_amt, p1_placed)) in &p1_db.ch_bot_bids {
+            if p2_db.clan_halls_open_ids.contains(&hall_id) {
+                match p2_db.ch_bot_bids.get(&(hall_id, clan_id)).copied() {
+                    Some((p2_amt, p2_placed)) if p2_amt == p1_amt && p2_placed == p1_placed => {}
+                    other => failures.push(format!(
+                        "P2-5 clan_hall_bids: open hall {hall_id} clan {clan_id} bid mismatch after reboot \
+                         (phase1=({p1_amt}, {p1_placed}), phase2={other:?})"
+                    )),
+                }
+            } else if p2_db.clan_halls_owned_by_bot <= p1_db.clan_halls_owned_by_bot {
+                failures.push(format!(
+                    "P2-5 clan_hall_bids: hall {hall_id} closed across reboot without bot clan ownership increase"
+                ));
+            }
+        }
     }
 
-    if p1_db.bot_enchanted_items == 0 {
+    if p1_db.bot_enchanted_items.is_empty() {
         println!("[phase2 skip] items.enchant reboot check blocked by Phase 1=0");
-    } else if p2_db.bot_enchanted_items < p1_db.bot_enchanted_items {
-        failures.push(format!(
-            "P2-6 items: bot enchanted item count dropped after reboot ({} -> {})",
-            p1_db.bot_enchanted_items, p2_db.bot_enchanted_items
-        ));
+    } else {
+        for (&item_id, &p1_enc) in &p1_db.bot_enchanted_items {
+            match p2_db.bot_enchanted_items.get(&item_id).copied() {
+                Some(p2_enc) if p2_enc >= p1_enc => {}
+                other => failures.push(format!(
+                    "P2-6 items: item {item_id} enchant regressed or wiped across reboot \
+                     (phase1={p1_enc}, phase2={other:?})"
+                )),
+            }
+        }
     }
 
-    if p1_db.bot_pvp_chars == 0 {
+    if p1_db.bot_pvp_chars.is_empty() {
         println!("[phase2 skip] characters.pvp reboot check blocked by Phase 1=0");
-    } else if p2_db.bot_pvp_chars < p1_db.bot_pvp_chars {
-        failures.push(format!(
-            "P2-7 characters: bot pvp>0 count dropped after reboot ({} -> {})",
-            p1_db.bot_pvp_chars, p2_db.bot_pvp_chars
-        ));
+    } else {
+        for (&char_id, &p1_pvp) in &p1_db.bot_pvp_chars {
+            match p2_db.bot_pvp_chars.get(&char_id).copied() {
+                Some(p2_pvp) if p2_pvp >= p1_pvp => {}
+                other => failures.push(format!(
+                    "P2-7 characters: bot char {char_id} pvp regressed or wiped across reboot \
+                     (phase1={p1_pvp}, phase2={other:?})"
+                )),
+            }
+        }
     }
 
     if !failures.is_empty() {
@@ -952,54 +1233,68 @@ struct EligibleBotHallBid {
     hall_id: i64,
     auction_end_at: i64,
     winner_clan_id: i64,
+    winner_is_eligible_bot: bool,
     bid_count: usize,
 }
 
-fn find_earliest_bot_hall_auction(db_path: &Path) -> Option<EligibleBotHallBid> {
-    let conn = open_db_ro(db_path);
-    let mut stmt = conn
-        .prepare(
-            "SELECT b.hallId, h.auctionEndAt, b.clanId, b.amount, b.placedAt \
-             FROM clan_hall_bids b \
-             JOIN clan_halls h ON h.hallId = b.hallId \
-             JOIN clans c ON c.id = b.clanId \
-             JOIN characters ch ON ch.id = c.leaderId \
-             WHERE h.state = 1 \
-               AND h.auctionEndAt > 0 \
-               AND ch.username LIKE 'bot\\_%' ESCAPE '\\' \
-               AND c.level >= 2 \
-               AND b.amount > 0 \
-             ORDER BY h.auctionEndAt ASC, b.hallId ASC, b.amount DESC, b.placedAt ASC, b.clanId ASC",
-        )
-        .expect("prepare bot hall bids");
-    let mut rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, i64>(4)?,
-            ))
-        })
-        .expect("query bot hall bids");
+fn find_earliest_bot_hall_auction(db_path: &Path) -> Result<Option<EligibleBotHallBid>, rusqlite::Error> {
+    let conn = open_db_ro_result(db_path)?;
+    let mut stmt = conn.prepare(
+        "SELECT b.hallId, h.auctionEndAt, b.clanId, b.amount, b.placedAt, \
+                COALESCE(c.level, 0), COALESCE(ch.username, '') \
+         FROM clan_hall_bids b \
+         JOIN clan_halls h ON h.hallId = b.hallId \
+         LEFT JOIN clans c ON c.id = b.clanId \
+         LEFT JOIN characters ch ON ch.id = c.leaderId \
+         WHERE h.state = 1 AND h.auctionEndAt > 0 \
+         ORDER BY h.auctionEndAt ASC, b.hallId ASC, b.amount DESC, b.placedAt ASC, b.clanId ASC",
+    )?;
+    let mut rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, i64>(5)?,
+            r.get::<_, String>(6)?,
+        ))
+    })?;
 
-    let (hall_id, auction_end_at, winner_clan_id, _, _) = rows.next()?.expect("first bid row");
-    let mut bid_count = 1usize;
-    for row in rows {
-        let (hid, _, _, _, _) = row.expect("bid row");
-        if hid == hall_id {
-            bid_count += 1;
-        } else {
-            break;
+    let mut current_hall: Option<(i64, i64, i64, bool, bool, usize)> = None;
+    for row in rows.by_ref() {
+        let (hall_id, auction_end_at, clan_id, amount, _placed_at, clan_level, leader_user) = row?;
+        let is_eligible_bot = leader_user.starts_with("bot_") && clan_level >= 2 && amount > 0;
+        match current_hall {
+            None => {
+                current_hall = Some((hall_id, auction_end_at, clan_id, is_eligible_bot, is_eligible_bot, 1));
+            }
+            Some((cur_id, cur_end, win_clan, win_ok, any_bot, cnt)) if cur_id == hall_id => {
+                current_hall = Some((cur_id, cur_end, win_clan, win_ok, any_bot || is_eligible_bot, cnt + 1));
+            }
+            Some((cur_id, cur_end, win_clan, win_ok, any_bot, cnt)) => {
+                if any_bot {
+                    return Ok(Some(EligibleBotHallBid {
+                        hall_id: cur_id,
+                        auction_end_at: cur_end,
+                        winner_clan_id: win_clan,
+                        winner_is_eligible_bot: win_ok,
+                        bid_count: cnt,
+                    }));
+                }
+                current_hall = Some((hall_id, auction_end_at, clan_id, is_eligible_bot, is_eligible_bot, 1));
+            }
         }
     }
-    Some(EligibleBotHallBid {
-        hall_id,
-        auction_end_at,
-        winner_clan_id,
-        bid_count,
-    })
+    Ok(current_hall.and_then(|(hall_id, auction_end_at, win_clan, win_ok, any_bot, cnt)| {
+        any_bot.then_some(EligibleBotHallBid {
+            hall_id,
+            auction_end_at,
+            winner_clan_id: win_clan,
+            winner_is_eligible_bot: win_ok,
+            bid_count: cnt,
+        })
+    }))
 }
 
 #[test]
@@ -1014,11 +1309,13 @@ fn layer2_bot_clan_hall_bid_settles_and_survives_reboot() {
     let mut srv1 = ServerGuard::spawn("ch_phase_a", &dir, &db_path, FAST_PROGRESS_INI, "100");
     let lv2_deadline = Instant::now() + READY_TIMEOUT + Duration::from_secs(60);
     let mut bid_deadline: Option<Instant> = None;
+    let mut has_live_snapshot = false;
     let mut saw_bid = false;
     let mut last_live = LiveSummary::default();
 
     loop {
         if let Some(live) = fetch_live_summary(srv1.observer_port) {
+            has_live_snapshot = true;
             if bid_deadline.is_none() && live.clans_lv2_plus >= 1 {
                 println!(
                     "[ch-phaseA {:>5.1}s] clans lv2+ reached ({}); waiting up to {CH_BID_WAIT_AFTER_LV2:?} for a real bot CH bid",
@@ -1029,7 +1326,10 @@ fn layer2_bot_clan_hall_bid_settles_and_survives_reboot() {
             }
             last_live = live;
         }
-        if db_path.exists() && find_earliest_bot_hall_auction(&db_path).is_some() {
+        if has_live_snapshot
+            && db_path.exists()
+            && matches!(find_earliest_bot_hall_auction(&db_path), Ok(Some(_)))
+        {
             saw_bid = true;
             break;
         }
@@ -1047,42 +1347,71 @@ fn layer2_bot_clan_hall_bid_settles_and_survives_reboot() {
     check_stderr_hygiene("CH Phase A", p1_code, p1_timeout, &p1_stderr, &mut failures);
 
     let db_after_a = read_db_snapshot(&db_path);
-    let Some(auction) = find_earliest_bot_hall_auction(&db_path) else {
+    let auction = match find_earliest_bot_hall_auction(&db_path)
+        .expect("query final Phase A clan_hall_bids")
+    {
+        Some(a) => a,
+        None => {
+            failures.push(format!(
+                "CH-1 clan_hall_bids: no bot clan placed a real bid on an open 7-day auction \
+                 (saw_bid={saw_bid}, live_clans_lv2+={}, db_clans_lv2+={}, cwh_rows={}, \
+                 open_auctions={}, auction_end_range={:?})",
+                last_live.clans_lv2_plus,
+                db_after_a.clan_lv2_plus_count,
+                db_after_a.cwh_bot_rows,
+                db_after_a.clan_halls_open_ids.len(),
+                db_after_a.clan_hall_auction_end_range
+            ));
+            panic_with_failures(total_start.elapsed(), &failures);
+        }
+    };
+    println!(
+        "[ch-phaseA] real bot bid found: hall={} winner_clan={} eligible_bot={} bids={} auctionEndAt={}",
+        auction.hall_id,
+        auction.winner_clan_id,
+        auction.winner_is_eligible_bot,
+        auction.bid_count,
+        auction.auction_end_at
+    );
+
+    if !auction.winner_is_eligible_bot {
         failures.push(format!(
-            "CH-1 clan_hall_bids: no bot clan placed a real bid on an open 7-day auction \
-             (saw_bid={saw_bid}, live_clans_lv2+={}, db_clans_lv2+={}, cwh_rows={}, \
-             open_auctions={}, auction_end_range={:?})",
-            last_live.clans_lv2_plus,
-            db_after_a.clan_lv2_plus_count,
-            db_after_a.cwh_bot_rows,
-            db_after_a.clan_halls_open,
-            db_after_a.clan_hall_auction_end_range
+            "CH-1 clan_hall_bids: winning bid on hall {} belongs to ineligible/non-bot clan {}",
+            auction.hall_id, auction.winner_clan_id
+        ));
+        panic_with_failures(total_start.elapsed(), &failures);
+    }
+
+    let now_sec = current_epoch_ms() / 1000;
+    let min_expected_end = now_sec.saturating_add(6 * DAY_SEC);
+    let max_expected_end = now_sec.saturating_add(8 * DAY_SEC);
+    if !(min_expected_end..=max_expected_end).contains(&auction.auction_end_at) {
+        failures.push(format!(
+            "CH-1 clan_halls: hall {} auctionEndAt={} outside authentic 7-day window [{min_expected_end}, {max_expected_end}]",
+            auction.hall_id, auction.auction_end_at
+        ));
+        panic_with_failures(total_start.elapsed(), &failures);
+    }
+
+    // Phase B: Settle the expired auction through the real GameServer tick_clan_halls path
+    // using an authentic future virtual timestamp (auctionEndAt + 60s), leaving the
+    // 7-day C4 default untouched in the DB.
+    let before_start_epoch_ms = current_epoch_ms();
+    let target_epoch_ms = auction.auction_end_at.saturating_add(60).saturating_mul(1000);
+    let Ok(virtual_now_ms) = u64::try_from(target_epoch_ms.saturating_sub(before_start_epoch_ms))
+    else {
+        failures.push(format!(
+            "CH-2 settlement: target_epoch_ms={target_epoch_ms} is not after current epoch {before_start_epoch_ms}"
         ));
         panic_with_failures(total_start.elapsed(), &failures);
     };
-    println!(
-        "[ch-phaseA] real bot bid found: hall={} winner_clan={} bids={} auctionEndAt={}",
-        auction.hall_id, auction.winner_clan_id, auction.bid_count, auction.auction_end_at
-    );
 
-    // Phase B: Settle the expired auction through the real GameServer tick_clan_halls path
-    // using an authentic future virtual timestamp (>= auctionEndAt + 60s), leaving the
-    // 7-day C4 default untouched in the DB.
-    let before_start_epoch_ms = current_epoch_ms();
     let root = repo_root();
     let data_dir = root.join("data");
     let world_data = Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load C4 world data"));
     let (store, _recovery) = WorldStore::open(&db_path).expect("reopen DB for settlement");
     let store = Arc::new(Mutex::new(store));
-    let mut cfg = ServerConfig::default();
-    cfg.runtime.data_dir = data_dir;
-    cfg.storage.db_path = db_path.clone();
-    cfg.storage.checkpoint_interval_ms = 0;
-    cfg.observer.enabled = false;
-    cfg.bot_population.enabled = false;
-    cfg.clan_simulation.enabled = false;
-    cfg.sieges.enabled = false;
-    cfg.seven_signs.enabled = false;
+    let cfg = build_manual_ch_settlement_config(data_dir, db_path.clone());
     let sim_cfg = SimulationConfig::from_server(&cfg);
     let opts = GameServerOptions {
         hostname: "127.0.0.1".to_string(),
@@ -1100,32 +1429,17 @@ fn layer2_bot_clan_hall_bid_settles_and_survives_reboot() {
         sim_cfg,
     )
     .expect("start manual GameServer for CH settlement");
-    let target_epoch_ms = auction.auction_end_at.saturating_add(60).saturating_mul(1000);
-    let virtual_now_ms = target_epoch_ms
-        .saturating_sub(before_start_epoch_ms)
-        .max(61_000) as u64;
     let _ = gs.step_tick_manual(0.1, virtual_now_ms);
     gs.close();
+    store
+        .lock()
+        .expect("lock store for shutdown")
+        .shutdown()
+        .expect("shutdown WorldStore after CH settlement");
     drop(store);
 
-    let (owner_after_settle, state_after_settle, end_after_settle, bids_after_settle) = {
-        let conn = open_db_ro(&db_path);
-        let row: (i64, i64, i64) = conn
-            .query_row(
-                "SELECT ownerClanId, state, auctionEndAt FROM clan_halls WHERE hallId = ?1",
-                [auction.hall_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .expect("query settled clan_hall");
-        let bids_left: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM clan_hall_bids WHERE hallId = ?1",
-                [auction.hall_id],
-                |r| r.get(0),
-            )
-            .expect("query remaining bids");
-        (row.0, row.1, row.2, bids_left)
-    };
+    let (owner_after_settle, state_after_settle, end_after_settle, bids_after_settle) =
+        query_hall_settlement_row(&db_path, auction.hall_id);
     if owner_after_settle != auction.winner_clan_id
         || state_after_settle != 0
         || end_after_settle != 0
@@ -1143,26 +1457,30 @@ fn layer2_bot_clan_hall_bid_settles_and_survives_reboot() {
         ));
     }
 
-    // Phase C: Reboot live l2-server against the exact same DB and verify ownership survives.
+    // Phase C: Reboot live l2-server against the exact same DB and verify ownership and
+    // settled auction state survive cleanly.
     let mut srv_reboot = ServerGuard::spawn("ch_phase_c_reboot", &dir, &db_path, FAST_PROGRESS_INI, "1");
     let _ = http_get_json(srv_reboot.observer_port, "/observer/api/world/status");
     std::thread::sleep(CH_REBOOT_SETTLE);
     let (p3_code, p3_timeout, p3_stderr) = srv_reboot.stop_clean();
     check_stderr_hygiene("CH Phase C reboot", p3_code, p3_timeout, &p3_stderr, &mut failures);
 
-    let owner_after_reboot: i64 = {
-        let conn = open_db_ro(&db_path);
-        conn.query_row(
-            "SELECT ownerClanId FROM clan_halls WHERE hallId = ?1",
-            [auction.hall_id],
-            |r| r.get(0),
-        )
-        .expect("query clan_hall after reboot")
-    };
-    if owner_after_reboot != auction.winner_clan_id {
+    let (owner_after_reboot, state_after_reboot, end_after_reboot, bids_after_reboot) =
+        query_hall_settlement_row(&db_path, auction.hall_id);
+    if owner_after_reboot != auction.winner_clan_id
+        || state_after_reboot != 0
+        || end_after_reboot != 0
+        || bids_after_reboot != 0
+    {
         failures.push(format!(
-            "CH-3 reboot persistence mismatch for hall {}: ownerClanId={owner_after_reboot}, expected {}",
-            auction.hall_id, auction.winner_clan_id
+            "CH-3 reboot persistence mismatch for hall {}: owner={} (expected {}), \
+             state={} (expected 0), auctionEndAt={} (expected 0), bidsLeft={} (expected 0)",
+            auction.hall_id,
+            owner_after_reboot,
+            auction.winner_clan_id,
+            state_after_reboot,
+            end_after_reboot,
+            bids_after_reboot
         ));
     }
 
@@ -1175,6 +1493,25 @@ fn layer2_bot_clan_hall_bid_settles_and_survives_reboot() {
         auction.hall_id,
         owner_after_reboot
     );
+}
+
+fn query_hall_settlement_row(db_path: &Path, hall_id: i64) -> (i64, i64, i64, i64) {
+    let conn = open_db_ro(db_path);
+    let row: (i64, i64, i64) = conn
+        .query_row(
+            "SELECT ownerClanId, state, auctionEndAt FROM clan_halls WHERE hallId = ?1",
+            [hall_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("query clan_hall settlement row");
+    let bids_left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM clan_hall_bids WHERE hallId = ?1",
+            [hall_id],
+            |r| r.get(0),
+        )
+        .expect("query remaining clan_hall_bids");
+    (row.0, row.1, row.2, bids_left)
 }
 
 fn panic_with_failures(elapsed: Duration, failures: &[String]) -> ! {
