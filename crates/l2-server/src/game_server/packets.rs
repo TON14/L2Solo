@@ -79,13 +79,12 @@ pub(super) fn build_paperdoll(items: &[crate::persistence::ItemRecord]) -> [Pape
     if paperdoll[15].id != 0 {
         paperdoll[10] = paperdoll[15];
     }
-    // Slot 17 is all-dress (Formal Wear); mirror onto chest slot 10 and suppress covered slots.
+    // Slot 17 is all-dress (Formal Wear); mirror onto chest slot 10 and clear slots 6..=15.
     if alldress.id != 0 {
-        paperdoll[9] = PaperdollSlot::default();
+        for slot in &mut paperdoll[6..=15] {
+            *slot = PaperdollSlot::default();
+        }
         paperdoll[10] = alldress;
-        paperdoll[11] = PaperdollSlot::default();
-        paperdoll[12] = PaperdollSlot::default();
-        paperdoll[15] = PaperdollSlot::default();
     }
 
     paperdoll
@@ -1615,17 +1614,32 @@ mod tests {
         assert_eq!(item_body_part(&dress), 131_072.0); // 1 << 17
 
         let pd = build_paperdoll(&[
+            make_item(1, 21, 0),
+            make_item(2, 112, 1),
+            make_item(3, 113, 2),
+            make_item(4, 906, 3),
+            make_item(5, 116, 4),
+            make_item(6, 875, 5),
+            make_item(7, 44, 6),
+            make_item(8, 2369, 7),
+            make_item(9, 20, 8),
             make_item(10, 63, 9),
             make_item(11, 1146, 10),
             make_item(12, 1147, 11),
             make_item(13, 64, 12),
-            make_item(14, 396, 15),
+            make_item(14, 50, 13),
+            make_item(15, 2368, 14),
+            make_item(16, 396, 15),
+            make_item(17, 5808, 16),
             dress,
         ]);
         assert_eq!(pd[10].self_id, 6408, "alldress must mirror onto chest slot 10");
-        assert_eq!(pd[9].id, 0);
-        assert_eq!(pd[11].id, 0);
-        assert_eq!(pd[12].id, 0);
-        assert_eq!(pd[15].id, 0);
+        for slot in 0..=5 {
+            assert_ne!(pd[slot].id, 0, "slot {slot} must remain equipped with alldress");
+        }
+        for slot in [6, 7, 8, 9, 11, 12, 13, 14, 15] {
+            assert_eq!(pd[slot].id, 0, "slot {slot} must be cleared by alldress");
+        }
+        assert_eq!(pd[16].self_id, 5808, "hair accessory slot 16 must remain equipped");
     }
 }

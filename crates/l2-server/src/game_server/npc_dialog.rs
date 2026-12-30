@@ -3388,6 +3388,19 @@ mod tests {
         assert!(only_action_failed(&call_adv(&mut state)), "player in trade must be rejected");
         state.sessions.get_mut(&conn_id).unwrap().active_trade = None;
 
+        // Negative 7: Olympiad-locked (spectator).
+        state.sim.olympiad.spectators.insert(
+            i64::from(player_id),
+            super::super::olympiad::OlympiadSpectator {
+                match_id: Some(1),
+                stadium_idx: 0,
+                return_pos: (147_472, -55_232, -2_728, 0),
+                observation_mode: true,
+            },
+        );
+        assert!(only_action_failed(&call_adv(&mut state)), "olympiad-locked player must be rejected");
+        state.sim.olympiad.spectators.remove(&i64::from(player_id));
+
         // Positive control: alive player adjacent to alive Adventurer Guildsman 8833.
         let ok_pkts = call_adv(&mut state);
         assert_eq!(ok_pkts.iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x0f, 0x25]);

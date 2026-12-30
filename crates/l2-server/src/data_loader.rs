@@ -10042,7 +10042,8 @@ mod tests {
             assert!((1..=6).contains(&lv), "weapon {id} 3022 level {lv} must be in 1..=6");
             assert_eq!(entry["stats"]["absorbDam"].as_f64(), Some(3.0), "weapon {id} absorbDam");
         }
-        assert!(wsa["skills"].get("3022-7").is_none(), "3022-7 must not remain in weapon_sa.json");
+        assert!(wsa["procs"].get("3022-7").is_none(), "3022-7 must not remain in weapon_sa.json");
+        assert!(wsa["procs"].get("3022-6").is_some(), "3022-6 must remain in weapon_sa.json");
 
         // Skill 4210 (Life Chant) MP in active.json and loaded definitions.
         let active_raw = fs::read_to_string(data_dir.join("Skills/Active/active.json"))
