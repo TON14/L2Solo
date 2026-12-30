@@ -3493,6 +3493,7 @@ mod command_channel_tests {
                 living,
                 sieges,
                 cleared_siege_registrations,
+                player_clan_wars,
                 ..
             } = &mut state.sim;
             living.tick_with_sieges(
@@ -3504,6 +3505,7 @@ mod command_channel_tests {
                 sieges,
                 cleared_siege_registrations,
                 &[],
+                player_clan_wars,
             );
         }
         assert_eq!(state.sim.living.bots[bidx].phase, "hot");

@@ -2508,15 +2508,17 @@ impl GameServer {
         npc_world.show_monster_level = normalized_opts.show_monster_level;
         npc_world.aoi_radius = normalized_opts.aoi_radius;
         npc_world.raid_minion_respawn_sec = sim_config.general.raid_minion_respawn_sec.max(1);
-        let epoch_origin_ms = std::time::SystemTime::now()
+        let boot_epoch_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .saturating_add(sim_config.general.epoch_offset_ms);
         if let Ok(st) = store.lock() {
             if let Ok(dead_bosses) = st.load_raid_boss_respawns() {
                 for (boss_id, respawn_at_ms) in dead_bosses {
-                    if respawn_at_ms > epoch_origin_ms {
-                        let delta_ms = (respawn_at_ms - epoch_origin_ms) as u64;
+                    if respawn_at_ms > boot_epoch_ms {
+                        let delta_ms = u64::try_from(respawn_at_ms.saturating_sub(boot_epoch_ms))
+                            .unwrap_or(0);
                         let bp = world_data
                             .npc_templates
                             .get(&boss_id)
