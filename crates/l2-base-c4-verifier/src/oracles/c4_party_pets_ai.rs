@@ -333,20 +333,35 @@ fn check_new_2_1_individual_level_gap(
     // Both explicitly confirm PartySmallWindowAll (0x4e) AND teleport right beside the mob before the kill.
     admin_set_level(c1, 13, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 28, timeout).map_err(fail_msg)?;
-    admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
-    let items = admin_shop_buy(c1, "weapon-none", 1, 1, timeout).map_err(fail_msg)?;
-    let wpn = items
-        .iter()
-        .find(|i| i.item_id == 1)
-        .ok_or_else(|| fail_msg("bought Short Sword (1) missing from inventory"))?;
-    let seq_eq = c1.next_seq();
-    c1.use_item(wpn.object_id).map_err(fail_msg)?;
-    c1.wait_packet(seq_eq, timeout, |p| {
-        p.opcode == Some(0x1b)
-            && decode_items_list(&p.body)
-                .is_ok_and(|il| il.items.iter().any(|x| x.object_id == wpn.object_id && x.equipped))
-    })
-    .map_err(|e| fail_ev("Short Sword (1) did not report equipped=true in 0x1b", e))?;
+    let seq_inv = c1.next_seq();
+    c1.send_raw(&[0x0f]).map_err(fail_msg)?;
+    let inv_pkt = c1
+        .wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| fail_ev("inventory ItemsList (0x1b) missing before Short Sword check", e))?;
+    let cur_items = decode_items_list(&inv_pkt.body)
+        .map_err(|e| fail_msg(format!("decode ItemsList: {e}")))?
+        .items;
+    if !cur_items.iter().any(|i| i.item_id == 1 && i.equipped) {
+        let items = if cur_items.iter().any(|i| i.item_id == 1 && !i.equipped) {
+            cur_items
+        } else {
+            admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
+            admin_shop_buy(c1, "weapon-none", 1, 1, timeout).map_err(fail_msg)?
+        };
+        let wpn = items
+            .iter()
+            .find(|i| i.item_id == 1 && !i.equipped)
+            .ok_or_else(|| fail_msg("unequipped Short Sword (1) missing from inventory"))?;
+        let wpn_oid = wpn.object_id;
+        let seq_eq = c1.next_seq();
+        c1.use_item(wpn_oid).map_err(fail_msg)?;
+        c1.wait_packet(seq_eq, timeout, |p| {
+            p.opcode == Some(0x1b)
+                && decode_items_list(&p.body)
+                    .is_ok_and(|il| il.items.iter().any(|x| x.object_id == wpn_oid && x.equipped))
+        })
+        .map_err(|e| fail_ev("Short Sword (1) did not report equipped=true in 0x1b", e))?;
+    }
     let _ = admin_full_buff(c1, timeout);
     admin_teleport_and_appear(
         c1,
@@ -1072,7 +1087,10 @@ fn check_new_2_5_spoil_loot_modes(
                 let c2_pre = item_sum_via_wire(c2, &[1], timeout).unwrap_or(0);
                 let seq_d = c3.next_seq();
                 let _ = c3.drop_item(doid, 1, pos.0, pos.1, pos.2);
-                c3.pump(Duration::from_millis(250));
+                let _ = c3.wait_packet(seq_d, timeout, |p| {
+                    p.opcode == Some(0x0c)
+                        && decode_drop_item(&p.body).is_ok_and(|di| di.item_id == 1)
+                });
                 if let Some((drop_oid, dx, dy, dz)) = find_dropped_item_oid(c3, seq_d, 1) {
                     let seq_p = c3.next_seq();
                     let _ = c3.action(drop_oid, dx, dy, dz, false);
@@ -1160,7 +1178,7 @@ fn check_new_2_5_spoil_loot_modes(
             let _ = select_target(c3, mob.object_id, mob.x, mob.y, mob.z, timeout);
             let _ = c3.skill_use(254, false, false); // Spoil
             let spoiled = c3
-                .wait_packet(seq_sp, Duration::from_secs(4), |p| {
+                .wait_packet(seq_sp, timeout, |p| {
                     p.opcode == Some(0x64)
                         && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 612)
                 })
@@ -1170,7 +1188,7 @@ fn check_new_2_5_spoil_loot_modes(
             // emitting MyTargetSelected(0xa6). Attack directly and wait for Die(0x06).
             let attack_until_die = |c: &mut C4WireClient| -> Result<bool, String> {
                 let seq_k = c.next_seq();
-                let deadline = Instant::now() + Duration::from_secs(20);
+                let deadline = Instant::now() + timeout.max(Duration::from_secs(30));
                 let mut last_send = Instant::now() - Duration::from_secs(2);
                 while Instant::now() < deadline {
                     if last_send.elapsed() >= Duration::from_millis(900) {
@@ -1203,7 +1221,7 @@ fn check_new_2_5_spoil_loot_modes(
             let seq_sw = c3.next_seq();
             // Target is already the dead spoiled corpse; cast Sweeper (42) directly.
             let _ = c3.skill_use(42, false, false);
-            let _ = c3.wait_packet(seq_sw, Duration::from_secs(4), |p| {
+            let _ = c3.wait_packet(seq_sw, timeout, |p| {
                 p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(mob.object_id)
             });
             c3.pump(Duration::from_millis(120));

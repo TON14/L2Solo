@@ -5,16 +5,16 @@
 //! - ZERO SQL `INSERT`/`UPDATE`/`DELETE` writes (read-only via `open_db_readonly`)
 //! - Bounds-checked decoders and explicit error propagation (zero panics)
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::oracles::{
     open_db_readonly, oracle_base_ini_content, oracle_env, oracle_env_with_geodata, OracleConfig,
     OracleCtx,
 };
 use crate::server_harness::{HarnessOptions, ServerHarness};
-use crate::smokes::{dist_2d, select_target, wait_for_mob};
+use crate::smokes::{dist_2d, select_target};
 use crate::wire_client::{
     decode_items_list, decode_npc_html_message, decode_npc_info_header, decode_purchase_list,
     decode_status_update, decode_teleport_to_location, decode_user_info, C4WireClient,
@@ -250,7 +250,18 @@ pub(crate) fn admin_teleport_and_appear(
             p.opcode == Some(0x28)
                 && decode_teleport_to_location(&p.body).is_ok_and(|tp| tp.target_id == actor_id)
         })
-        .map_err(|e| format!("admin-teleport ({x},{y},{z}) wait 0x28: {e}"))?;
+        .map_err(|e| {
+            let ops: Vec<String> = client
+                .packets_from(seq)
+                .filter_map(|p| p.opcode.map(|op| format!("0x{op:02x}")))
+                .collect();
+            let died = client.packet_log().iter().rev().any(|p| {
+                p.opcode == Some(0x06)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == actor_id
+            });
+            format!("admin-teleport ({x},{y},{z}) wait 0x28: {e} (actor_id={actor_id} died={died} observed_ops={ops:?})")
+        })?;
     let tp = decode_teleport_to_location(&tp_pkt.body)
         .map_err(|e| format!("decode TeleportToLocation: {e}"))?;
     if dist_2d(tp.x, tp.y, x, y) > 100.0 {
@@ -316,10 +327,44 @@ pub(crate) fn talk_to_npc_at(
     spot: (i32, i32, i32),
     timeout: Duration,
 ) -> Result<(i32, String), String> {
-    let _since_tp = admin_teleport_and_appear(client, spot.0, spot.1, spot.2, timeout)?;
-    let empty = HashSet::new();
-    let npc = wait_for_mob(client, template_id, false, &empty, 2500.0, timeout)
-        .map_err(|e| format!("wait for NPC {template_id} at {spot:?}: {e}"))?;
+    let since_tp = admin_teleport_and_appear(client, spot.0, spot.1, spot.2, timeout)?;
+    let deadline = Instant::now() + timeout;
+    let npc = loop {
+        let dead: HashSet<i32> = client
+            .packets_from(since_tp)
+            .filter_map(|p| {
+                (p.opcode == Some(0x06) && p.body.len() >= 5)
+                    .then(|| i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]))
+            })
+            .collect();
+        let (ax, ay, _) = client.actor_loc();
+        let mut seen: HashMap<i32, (NpcInfoHeader, f64)> = HashMap::new();
+        for pkt in client.packets_from(since_tp) {
+            if pkt.opcode == Some(0x16)
+                && let Ok(info) = decode_npc_info_header(&pkt.body)
+                && info.template_id == template_id
+                && !dead.contains(&info.object_id)
+            {
+                let d = dist_2d(info.x, info.y, ax, ay);
+                if d <= 2500.0 {
+                    seen.insert(info.object_id, (info, d));
+                }
+            }
+        }
+        if let Some((best, _)) = seen
+            .into_values()
+            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.object_id.cmp(&b.0.object_id)))
+        {
+            break best;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "wait for NPC {template_id} at {spot:?}: no fresh NpcInfo(0x16) within 2500 units of {:?}",
+                client.actor_loc()
+            ));
+        }
+        let _ = client.poll_packet(Duration::from_millis(120));
+    };
     select_target(client, npc.object_id, npc.x, npc.y, npc.z, timeout)
         .map_err(|e| format!("select NPC {template_id}: {e}"))?;
     let seq = client.next_seq();
