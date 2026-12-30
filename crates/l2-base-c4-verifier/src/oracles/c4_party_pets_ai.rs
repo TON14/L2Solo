@@ -6869,16 +6869,16 @@ fn check_new_4_1_mob_aggro_scaling(
                             break;
                         }
                         if ee.packets_from(sd).any(|p| {
+                            decode_die(&p.body).is_ok_and(|d| d.object_id == mob_d.object_id)
+                        }) {
+                            mob_dead = true;
+                            break;
+                        }
+                        if ee.packets_from(sd).any(|p| {
                             p.opcode == Some(0x49)
                                 && crate::wire_client::decode_magic_skill_canceld(&p.body) == Ok(ee_id)
                         }) {
                             saw_0x49 = true;
-                            break;
-                        }
-                        if ee.packets_from(sd).any(|p| {
-                            decode_die(&p.body).is_ok_and(|d| d.object_id == mob_d.object_id)
-                        }) {
-                            mob_dead = true;
                             break;
                         }
                     }
@@ -6952,16 +6952,16 @@ fn check_new_4_1_mob_aggro_scaling(
                                 return Ok(Some(!reaggro));
                             }
                             if eer.packets_from(sd).any(|p| {
+                                decode_die(&p.body).is_ok_and(|d| d.object_id == mob_d.object_id)
+                            }) {
+                                mob_dead = true;
+                                break;
+                            }
+                            if eer.packets_from(sd).any(|p| {
                                 p.opcode == Some(0x49)
                                     && crate::wire_client::decode_magic_skill_canceld(&p.body) == Ok(eer_id)
                             }) {
                                 saw_0x49 = true;
-                                break;
-                            }
-                            if eer.packets_from(sd).any(|p| {
-                                decode_die(&p.body).is_ok_and(|d| d.object_id == mob_d.object_id)
-                            }) {
-                                mob_dead = true;
                                 break;
                             }
                         }
@@ -12454,15 +12454,7 @@ fn check_d5_servitor_combat_and_transfer_pain(
             let mut hit_m_lost: Option<i32> = None;
             for p in client.packets_from(*scan_seq) {
                 *scan_seq = p.seq.saturating_add(1);
-                if let Some(ps) = decode_pet_status_update_pkt(&p.body)
-                    && ps.object_id == srv_oid
-                {
-                    if let Some(prev_s) = cur_s_hp.replace(ps.cur_hp)
-                        && ps.cur_hp < prev_s
-                    {
-                        hit_s_lost = hit_s_lost.saturating_add(prev_s - ps.cur_hp);
-                    }
-                } else if p.opcode == Some(0x0e)
+                if p.opcode == Some(0x0e)
                     && let Ok(su) = decode_status_update(&p.body)
                 {
                     if su.object_id == srv_oid

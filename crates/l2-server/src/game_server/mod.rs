@@ -1753,7 +1753,12 @@ impl GameRuntime {
                 );
                 let owner_pid = u32::try_from(owner_char_id).ok();
                 broadcast_to_npc_viewers(state, npc_id, owner_pid, &status, outbound);
-                summon::send_summon_status_to_owner(state, npc_id, vitals_now_ms, outbound);
+                if let Some(&owner_conn) = state.char_to_conn.get(&owner_char_id)
+                    && let Some(pet_status) =
+                        summon::build_pet_status_update_packet(state, npc_id, vitals_now_ms)
+                {
+                    queue_send(&mut state.sessions, owner_conn, &pet_status, outbound);
+                }
             }
         }
     }
@@ -7285,5 +7290,6 @@ mod tests {
             .collect();
         assert!(opcodes.contains(&0x0e), "expected StatusUpdate (0x0e), got {opcodes:?}");
         assert!(opcodes.contains(&0xb5), "expected PetStatusUpdate (0xb5), got {opcodes:?}");
+        assert!(!opcodes.contains(&0xb1), "vital-only regen must not emit PetInfo (0xb1), got {opcodes:?}");
     }
 }
