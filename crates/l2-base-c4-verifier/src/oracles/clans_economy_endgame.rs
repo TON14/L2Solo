@@ -90,9 +90,10 @@ use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
     admin_change_class, admin_full_buff, admin_give_adena as ph_admin_give_adena,
-    admin_set_level, admin_shop_buy as ph_admin_shop_buy, admin_teleport_and_appear, form_party,
-    latest_user_info_for, login_or_create_char, open_admin_panel, read_char_ro, stop_auto_attack,
-    talk_to_npc_at,
+    admin_set_level, admin_shop_buy as ph_admin_shop_buy, admin_teleport_and_appear,
+    clear_fishing_ambush_monster, find_non_rod_weapon_oid, form_party, latest_user_info_for,
+    login_or_create_char, open_admin_panel, read_char_ro, stop_auto_attack, talk_to_npc_at,
+    verify_fishing_ambush_since, FISHING_AMBUSH_MAX_ATTEMPTS,
 };
 use crate::oracles::{
     layer1_server_uses_crate_symbols, open_db_readonly, oracle_base_ini_content, oracle_env,
@@ -6865,7 +6866,7 @@ fn verify_fishing_live_catch_loop(
     c1: &mut C4WireClient,
     db_path: &Path,
     timeout: Duration,
-) -> Result<String, String> {
+) -> Result<(String, usize), String> {
     let c1_oid = c1
         .actor_id()
         .ok_or_else(|| "missing c1 actor_id for live fishing catch loop".to_string())?;
@@ -7017,190 +7018,276 @@ fn verify_fishing_live_catch_loop(
         return Err(format!("baseline fish mismatch: inv={fish_inv_before} db={fish_db_before}"));
     }
 
-    // Cast Fishing (1312) -> ExFishingStart (0xfe:0x13) + lure 2 -> 1.
-    let seq_cast = c1.next_seq();
-    c1.skill_use(SKILL_FISHING, false, false)?;
-    let start_pkt = c1
-        .wait_packet(seq_cast, timeout, |p| {
-            ex_sub_opcode(&p.body) == Some(0x13)
-                && decode_ex_fishing_start(&p.body).is_ok_and(|st| st.object_id == c1_oid)
-        })
-        .map_err(|e| format!("live Fishing(1312) missing ExFishingStart(0xfe:0x13): {e}"))?;
-    let _start_dec = decode_ex_fishing_start(&start_pkt.body)
-        .map_err(|e| format!("decode ExFishingStart: {e}"))?;
-    let cast_inv_pkt = c1.wait_packet(seq_cast, timeout, |p| p.opcode == Some(0x1b))?;
-    let cast_inv = decode_items_list(&cast_inv_pkt.body)
-        .map_err(|e| format!("decode ItemsList after cast: {e}"))?;
-    let lure_after_cast = cast_inv
-        .items
-        .iter()
-        .find(|i| i.item_id == LOW_GREEN_LURE_ID)
-        .map_or(0, |i| i.amount);
-    if lure_after_cast != 1 || query_item_amount_ro(db_path, CHAR_1, LOW_GREEN_LURE_ID)? != 1 {
-        return Err(format!("lure not decremented 2->1 on cast: inv={lure_after_cast}"));
-    }
-
-    // Wait up to 22s for real bite -> ExFishingStartCombat (0xfe:0x15).
-    let seq_bite = c1.next_seq();
-    let combat_pkt = c1
-        .wait_packet(seq_bite, Duration::from_secs(22), |p| {
-            ex_sub_opcode(&p.body) == Some(0x15)
-                && decode_ex_fishing_start_combat(&p.body).is_ok_and(|cb| cb.object_id == c1_oid)
-        })
-        .map_err(|e| format!("live Fishing missing ExFishingStartCombat(0xfe:0x15): {e}"))?;
-    let combat_dec = decode_ex_fishing_start_combat(&combat_pkt.body)
-        .map_err(|e| format!("decode ExFishingStartCombat: {e}"))?;
-    if combat_dec.hp <= 0
-        || combat_dec.time_sec <= 0
-        || combat_dec.mode > 1
-        || combat_dec.lure_type != 1
-    {
-        return Err(format!("invalid C4 ExFishingStartCombat: {combat_dec:?}"));
-    }
-
-    // Real Pump(1313) / Reel(1314) fight loop until ExFishingEnd(0xfe:0x14, is_win=true).
-    let mut cur_mode = combat_dec.mode;
-    let mut prev_fish_hp = combat_dec.hp;
-    let mut wrong_move_attempts: u8 = 0;
-    let mut fresh_tick = false;
-    let mut saw_regen_tick = false;
-    let mut saw_regen_good = false;
-    let mut saw_regen_bad = false;
-    let mut saw_caught_zero_hp = false;
-    let mut win_end: Option<bool> = None;
-    let seq_pre_fight = c1.next_seq();
-    let mut scan_seq = seq_pre_fight;
-    let tick_deadline = Instant::now() + Duration::from_millis(2200);
-    while Instant::now() < tick_deadline && !saw_regen_tick {
-        c1.pump(Duration::from_millis(200));
-        let pkts: Vec<Vec<u8>> = c1.packets_from(scan_seq).map(|p| p.body.clone()).collect();
-        scan_seq = c1.next_seq();
-        for body in pkts {
-            if ex_sub_opcode(&body) == Some(0x16) {
-                let rg = decode_ex_fishing_hp_regen(&body)
-                    .map_err(|e| format!("decode passive ExFishingHpRegen: {e}"))?;
-                if rg.object_id != c1_oid {
-                    continue;
-                }
-                if rg.hp_mode > 1 || rg.penalty != 0 {
-                    return Err(format!("invalid passive ExFishingHpRegen: {rg:?}"));
-                }
-                cur_mode = rg.hp_mode;
-                prev_fish_hp = rg.fish_hp;
-                if rg.good_use == 0 {
-                    saw_regen_tick = true;
-                    fresh_tick = true;
-                }
+    // Cast Fishing (1312) -> ExFishingStart (0xfe:0x13) + lure 2 -> 1, bite -> fight -> catch.
+    // Retry up to 5 attempts strictly when the intentional 5% C4 fishing monster ambush
+    // (13245..=13252 + exact ambush Speak message) triggers on catch (0.05^5 = 3.1e-7).
+    let mut ambush_retries = 0usize;
+    let mut landed_peaceful = false;
+    let mut last_combat_hp = 0i32;
+    let mut fish_db_after = fish_db_before;
+    for attempt in 1..=FISHING_AMBUSH_MAX_ATTEMPTS {
+        if attempt > 1 {
+            // Prior cast dropped lure 2 -> 1, so equipped_lure_item_id stayed set server-side;
+            // buying 1 replacement restores 1 -> 2 WITHOUT calling use_item (which toggles it off).
+            let lure_before_restock = query_item_amount_ro(db_path, CHAR_1, LOW_GREEN_LURE_ID)?;
+            if lure_before_restock != 1 {
+                return Err(format!(
+                    "expected 1 remaining lure before ambush retry restock, got {lure_before_restock} (attempt={attempt})"
+                ));
             }
-        }
-    }
-    let fight_deadline = Instant::now() + Duration::from_secs(35);
-    while Instant::now() < fight_deadline && win_end.is_none() {
-        let skill_to_use = if saw_regen_good && !saw_regen_bad && wrong_move_attempts < 2 {
-            if fresh_tick {
-                wrong_move_attempts += 1;
-                fresh_tick = false;
-                Some(if cur_mode == 0 { SKILL_REELING } else { SKILL_PUMPING })
-            } else {
-                None
+            let _ = talk_to_template_at(
+                c1,
+                GODDARD_FISHERMAN_KLAUS_ID,
+                GODDARD_FISHERMAN_KLAUS_SPOT.0,
+                GODDARD_FISHERMAN_KLAUS_SPOT.1,
+                GODDARD_FISHERMAN_KLAUS_SPOT.2,
+                timeout,
+            )?;
+            let seq_rb = c1.next_seq();
+            c1.bypass("buy-shop npc")?;
+            let rpl_pkt = c1.wait_packet(seq_rb, timeout, |p| p.opcode == Some(0x11))?;
+            let _ = c1.wait_packet(rpl_pkt.seq.saturating_add(1), timeout, |p| p.opcode == Some(0x25))?;
+            let (retry_list_id, retry_entries) = decode_purchase_list_entries(&rpl_pkt.body)?;
+            if !retry_entries.iter().any(|&(id, _)| id == LOW_GREEN_LURE_ID) {
+                return Err(format!(
+                    "Klaus ({GODDARD_FISHERMAN_KLAUS_ID}) retry shop missing lure {LOW_GREEN_LURE_ID}"
+                ));
             }
-        } else {
-            Some(if cur_mode == 0 { SKILL_PUMPING } else { SKILL_REELING })
-        };
-        if let Some(skill) = skill_to_use {
-            fresh_tick = false;
-            c1.skill_use(skill, false, false)?;
-            c1.pump(Duration::from_millis(320));
-        } else {
-            c1.pump(Duration::from_millis(120));
+            let seq_rl = c1.next_seq();
+            send_purchase(c1, retry_list_id, LOW_GREEN_LURE_ID, 1)?;
+            let _ = c1.wait_packet(seq_rl, timeout, |p| p.opcode == Some(0x1b))?;
+            let lure_after_restock = query_item_amount_ro(db_path, CHAR_1, LOW_GREEN_LURE_ID)?;
+            if lure_after_restock != 2 {
+                return Err(format!(
+                    "replacement lure buy did not restore 1->2: got {lure_after_restock} (attempt={attempt})"
+                ));
+            }
+            teleport_and_appear(
+                c1,
+                WATER_HARBOR_SPOT.0,
+                WATER_HARBOR_SPOT.1,
+                WATER_HARBOR_SPOT.2,
+                timeout,
+            )?;
         }
-        let pkts: Vec<Vec<u8>> = c1.packets_from(scan_seq).map(|p| p.body.clone()).collect();
-        scan_seq = c1.next_seq();
-        for body in pkts {
-            match ex_sub_opcode(&body) {
-                Some(0x16) => {
+
+        let seq_cast = c1.next_seq();
+        c1.skill_use(SKILL_FISHING, false, false)?;
+        let start_pkt = c1
+            .wait_packet(seq_cast, timeout, |p| {
+                ex_sub_opcode(&p.body) == Some(0x13)
+                    && decode_ex_fishing_start(&p.body).is_ok_and(|st| st.object_id == c1_oid)
+            })
+            .map_err(|e| format!("live Fishing(1312) missing ExFishingStart(0xfe:0x13): {e}"))?;
+        let _start_dec = decode_ex_fishing_start(&start_pkt.body)
+            .map_err(|e| format!("decode ExFishingStart: {e}"))?;
+        let cast_inv_pkt = c1.wait_packet(seq_cast, timeout, |p| p.opcode == Some(0x1b))?;
+        let cast_inv = decode_items_list(&cast_inv_pkt.body)
+            .map_err(|e| format!("decode ItemsList after cast: {e}"))?;
+        let lure_after_cast = cast_inv
+            .items
+            .iter()
+            .find(|i| i.item_id == LOW_GREEN_LURE_ID)
+            .map_or(0, |i| i.amount);
+        if lure_after_cast != 1 || query_item_amount_ro(db_path, CHAR_1, LOW_GREEN_LURE_ID)? != 1 {
+            return Err(format!(
+                "lure not decremented 2->1 on cast: inv={lure_after_cast} (attempt={attempt})"
+            ));
+        }
+
+        // Wait up to 22s for real bite -> ExFishingStartCombat (0xfe:0x15).
+        let seq_bite = c1.next_seq();
+        let combat_pkt = c1
+            .wait_packet(seq_bite, Duration::from_secs(22), |p| {
+                ex_sub_opcode(&p.body) == Some(0x15)
+                    && decode_ex_fishing_start_combat(&p.body).is_ok_and(|cb| cb.object_id == c1_oid)
+            })
+            .map_err(|e| format!("live Fishing missing ExFishingStartCombat(0xfe:0x15): {e}"))?;
+        let combat_dec = decode_ex_fishing_start_combat(&combat_pkt.body)
+            .map_err(|e| format!("decode ExFishingStartCombat: {e}"))?;
+        if combat_dec.hp <= 0
+            || combat_dec.time_sec <= 0
+            || combat_dec.mode > 1
+            || combat_dec.lure_type != 1
+        {
+            return Err(format!("invalid C4 ExFishingStartCombat: {combat_dec:?}"));
+        }
+        last_combat_hp = combat_dec.hp;
+
+        // Real Pump(1313) / Reel(1314) fight loop until ExFishingEnd(0xfe:0x14, is_win=true).
+        let mut cur_mode = combat_dec.mode;
+        let mut prev_fish_hp = combat_dec.hp;
+        let mut wrong_move_attempts: u8 = 0;
+        let mut fresh_tick = false;
+        let mut saw_regen_tick = false;
+        let mut saw_regen_good = false;
+        let mut saw_regen_bad = false;
+        let mut saw_caught_zero_hp = false;
+        let mut win_end: Option<bool> = None;
+        let seq_pre_fight = c1.next_seq();
+        let mut scan_seq = seq_pre_fight;
+        let tick_deadline = Instant::now() + Duration::from_millis(2200);
+        while Instant::now() < tick_deadline && !saw_regen_tick {
+            c1.pump(Duration::from_millis(200));
+            let pkts: Vec<Vec<u8>> = c1.packets_from(scan_seq).map(|p| p.body.clone()).collect();
+            scan_seq = c1.next_seq();
+            for body in pkts {
+                if ex_sub_opcode(&body) == Some(0x16) {
                     let rg = decode_ex_fishing_hp_regen(&body)
-                        .map_err(|e| format!("decode ExFishingHpRegen: {e}"))?;
+                        .map_err(|e| format!("decode passive ExFishingHpRegen: {e}"))?;
                     if rg.object_id != c1_oid {
                         continue;
                     }
                     if rg.hp_mode > 1 || rg.penalty != 0 {
-                        return Err(format!("invalid ExFishingHpRegen: {rg:?}"));
+                        return Err(format!("invalid passive ExFishingHpRegen: {rg:?}"));
                     }
                     cur_mode = rg.hp_mode;
-                    match rg.good_use {
-                        0 => {
-                            saw_regen_tick = true;
-                            fresh_tick = true;
-                        }
-                        1 => {
-                            if rg.fish_hp >= prev_fish_hp {
-                                return Err(format!(
-                                    "good_use=1 did not reduce fish_hp: prev={prev_fish_hp} rg={rg:?}"
-                                ));
-                            }
-                            saw_regen_good = true;
-                            if rg.fish_hp == 0 {
-                                saw_caught_zero_hp = true;
-                            }
-                        }
-                        2 => {
-                            let regen_ok = rg.fish_hp > prev_fish_hp
-                                || (prev_fish_hp == combat_dec.hp && rg.fish_hp == combat_dec.hp);
-                            if !regen_ok {
-                                return Err(format!(
-                                    "good_use=2 did not regen fish_hp: prev={prev_fish_hp} max={} rg={rg:?}",
-                                    combat_dec.hp
-                                ));
-                            }
-                            saw_regen_bad = true;
-                        }
-                        _ => {}
-                    }
                     prev_fish_hp = rg.fish_hp;
-                }
-                Some(0x14) => {
-                    let end = decode_ex_fishing_end(&body)
-                        .map_err(|e| format!("decode ExFishingEnd: {e}"))?;
-                    if end.object_id != c1_oid {
-                        continue;
+                    if rg.good_use == 0 {
+                        saw_regen_tick = true;
+                        fresh_tick = true;
                     }
-                    if end.is_win && !saw_caught_zero_hp {
-                        return Err(format!(
-                            "ExFishingEnd(is_win=true) without prior zero-HP ExFishingHpRegen (prev={prev_fish_hp})"
-                        ));
-                    }
-                    win_end = Some(end.is_win);
                 }
-                _ => {}
             }
         }
+        let fight_deadline = Instant::now() + Duration::from_secs(35);
+        while Instant::now() < fight_deadline && win_end.is_none() {
+            let skill_to_use = if saw_regen_good && !saw_regen_bad && wrong_move_attempts < 2 {
+                if fresh_tick {
+                    wrong_move_attempts += 1;
+                    fresh_tick = false;
+                    Some(if cur_mode == 0 { SKILL_REELING } else { SKILL_PUMPING })
+                } else {
+                    None
+                }
+            } else {
+                Some(if cur_mode == 0 { SKILL_PUMPING } else { SKILL_REELING })
+            };
+            if let Some(skill) = skill_to_use {
+                fresh_tick = false;
+                c1.skill_use(skill, false, false)?;
+                c1.pump(Duration::from_millis(320));
+            } else {
+                c1.pump(Duration::from_millis(120));
+            }
+            let pkts: Vec<Vec<u8>> = c1.packets_from(scan_seq).map(|p| p.body.clone()).collect();
+            scan_seq = c1.next_seq();
+            for body in pkts {
+                match ex_sub_opcode(&body) {
+                    Some(0x16) => {
+                        let rg = decode_ex_fishing_hp_regen(&body)
+                            .map_err(|e| format!("decode ExFishingHpRegen: {e}"))?;
+                        if rg.object_id != c1_oid {
+                            continue;
+                        }
+                        if rg.hp_mode > 1 || rg.penalty != 0 {
+                            return Err(format!("invalid ExFishingHpRegen: {rg:?}"));
+                        }
+                        cur_mode = rg.hp_mode;
+                        match rg.good_use {
+                            0 => {
+                                saw_regen_tick = true;
+                                fresh_tick = true;
+                            }
+                            1 => {
+                                if rg.fish_hp >= prev_fish_hp {
+                                    return Err(format!(
+                                        "good_use=1 did not reduce fish_hp: prev={prev_fish_hp} rg={rg:?}"
+                                    ));
+                                }
+                                saw_regen_good = true;
+                                if rg.fish_hp == 0 {
+                                    saw_caught_zero_hp = true;
+                                }
+                            }
+                            2 => {
+                                let regen_ok = rg.fish_hp > prev_fish_hp
+                                    || (prev_fish_hp == combat_dec.hp && rg.fish_hp == combat_dec.hp);
+                                if !regen_ok {
+                                    return Err(format!(
+                                        "good_use=2 did not regen fish_hp: prev={prev_fish_hp} max={} rg={rg:?}",
+                                        combat_dec.hp
+                                    ));
+                                }
+                                saw_regen_bad = true;
+                            }
+                            _ => {}
+                        }
+                        prev_fish_hp = rg.fish_hp;
+                    }
+                    Some(0x14) => {
+                        let end = decode_ex_fishing_end(&body)
+                            .map_err(|e| format!("decode ExFishingEnd: {e}"))?;
+                        if end.object_id != c1_oid {
+                            continue;
+                        }
+                        if end.is_win && !saw_caught_zero_hp {
+                            return Err(format!(
+                                "ExFishingEnd(is_win=true) without prior zero-HP ExFishingHpRegen (prev={prev_fish_hp})"
+                            ));
+                        }
+                        win_end = Some(end.is_win);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if win_end == Some(false) && saw_caught_zero_hp {
+            let fish_now = count_extractable_fish_ro(db_path, CHAR_1)?;
+            let mob = verify_fishing_ambush_since(c1, seq_cast, fish_db_before, fish_now)?;
+            if attempt == FISHING_AMBUSH_MAX_ATTEMPTS {
+                return Err(format!(
+                    "live fishing catch loop exhausted {FISHING_AMBUSH_MAX_ATTEMPTS} ambush retries (mob={mob:?}, fish={fish_db_before}->{fish_now})"
+                ));
+            }
+            let combat_wpn_oid = match prev_weapon_oid {
+                Some(oid) => oid,
+                None => {
+                    let seq_wpn_inv = c1.next_seq();
+                    send_opcode_only(c1, 0x0f)?;
+                    let wpn_inv_pkt = c1.wait_packet(seq_wpn_inv, timeout, |p| p.opcode == Some(0x1b))?;
+                    let wpn_inv = decode_items_list(&wpn_inv_pkt.body)
+                        .map_err(|e| format!("decode ItemsList for ambush weapon lookup: {e}"))?;
+                    find_non_rod_weapon_oid(&wpn_inv.items).ok_or_else(|| {
+                        "non-rod weapon missing for fishing ambush monster cleanup".to_string()
+                    })?
+                }
+            };
+            clear_fishing_ambush_monster(c1, &mob, combat_wpn_oid, rod_oid, timeout)?;
+            ambush_retries += 1;
+            continue;
+        }
+        if win_end != Some(true)
+            || !saw_regen_tick
+            || !saw_regen_good
+            || !saw_regen_bad
+            || !saw_caught_zero_hp
+        {
+            return Err(format!(
+                "live fishing catch loop incomplete: attempt={attempt} win={win_end:?} tick={saw_regen_tick} good={saw_regen_good} bad={saw_regen_bad} zero_hp={saw_caught_zero_hp} wrong_attempts={wrong_move_attempts}"
+            ));
+        }
+        let catch_inv_pkt = c1
+            .wait_packet(seq_pre_fight, timeout, |p| {
+                p.opcode == Some(0x1b)
+                    && decode_items_list(&p.body)
+                        .is_ok_and(|inv| count_extractable_fish_in_inv(&inv.items) > fish_inv_before)
+            })
+            .map_err(|e| format!("catch did not emit ItemsList(0x1b) with fish delta: {e}"))?;
+        let catch_inv = decode_items_list(&catch_inv_pkt.body)
+            .map_err(|e| format!("decode catch ItemsList: {e}"))?;
+        let fish_inv_after = count_extractable_fish_in_inv(&catch_inv.items);
+        fish_db_after = count_extractable_fish_ro(db_path, CHAR_1)?;
+        if fish_db_after <= fish_db_before || fish_db_after != fish_inv_after {
+            return Err(format!(
+                "catch fish delta mismatch: before={fish_db_before} inv_after={fish_inv_after} db_after={fish_db_after}"
+            ));
+        }
+        landed_peaceful = true;
+        break;
     }
-    if win_end != Some(true)
-        || !saw_regen_tick
-        || !saw_regen_good
-        || !saw_regen_bad
-        || !saw_caught_zero_hp
-    {
-        return Err(format!(
-            "live fishing catch loop incomplete: win={win_end:?} tick={saw_regen_tick} good={saw_regen_good} bad={saw_regen_bad} zero_hp={saw_caught_zero_hp} wrong_attempts={wrong_move_attempts}"
-        ));
-    }
-    let catch_inv_pkt = c1
-        .wait_packet(seq_pre_fight, timeout, |p| {
-            p.opcode == Some(0x1b)
-                && decode_items_list(&p.body)
-                    .is_ok_and(|inv| count_extractable_fish_in_inv(&inv.items) > fish_inv_before)
-        })
-        .map_err(|e| format!("catch did not emit ItemsList(0x1b) with fish delta: {e}"))?;
-    let catch_inv = decode_items_list(&catch_inv_pkt.body)
-        .map_err(|e| format!("decode catch ItemsList: {e}"))?;
-    let fish_inv_after = count_extractable_fish_in_inv(&catch_inv.items);
-    let fish_db_after = count_extractable_fish_ro(db_path, CHAR_1)?;
-    if fish_db_after <= fish_db_before || fish_db_after != fish_inv_after {
-        return Err(format!(
-            "catch fish delta mismatch: before={fish_db_before} inv_after={fish_inv_after} db_after={fish_db_after}"
-        ));
+    if !landed_peaceful {
+        return Err("live fishing catch loop did not land a peaceful catch".to_string());
     }
 
     // Recast (lure 1 -> 0) and cancel -> ExFishingEnd(is_win=false), fish unchanged.
@@ -7256,9 +7343,11 @@ fn verify_fishing_live_catch_loop(
         let _ = c1.wait_packet(seq_re_eq, timeout, |p| p.opcode == Some(0x1b))?;
     }
 
-    Ok(format!(
-        "live Klaus shop/equip/shot(C rej, D ok)/cast(0x13)/bite(0x15,hp={})/tick/good/bad/zero_hp(0x16)/catch(0x14,fish {fish_db_before}->{fish_db_after})/cancel(win=false)/0-lure rej",
-        combat_dec.hp
+    Ok((
+        format!(
+            "live Klaus shop/equip/shot(C rej, D ok)/cast(0x13)/bite(0x15,hp={last_combat_hp})/tick/good/bad/zero_hp(0x16)/catch(0x14,fish {fish_db_before}->{fish_db_after},ambush_retries={ambush_retries})/cancel(win=false)/0-lure rej"
+        ),
+        ambush_retries,
     ))
 }
 
@@ -13661,10 +13750,15 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 if sp_final != sp_after {
                     return Err(format!("fishing negative controls mutated SP: {sp_after}->{sp_final}"));
                 }
-                let live_fish_msg = verify_fishing_live_catch_loop(&mut c1, &db_path, timeout)?;
+                let (live_fish_msg, ambush_retries) = verify_fishing_live_catch_loop(&mut c1, &db_path, timeout)?;
                 let (_, sp_post_catch) = read_char_exp_sp_ro(&db_path, CHAR_1)?;
-                if sp_post_catch != sp_after {
+                if ambush_retries == 0 && sp_post_catch != sp_after {
                     return Err(format!("live fishing loop mutated SP: {sp_after}->{sp_post_catch}"));
+                }
+                if ambush_retries > 0 && sp_post_catch < sp_after {
+                    return Err(format!(
+                        "live fishing ambush cleanup decreased SP: {sp_after}->{sp_post_catch} (retries={ambush_retries})"
+                    ));
                 }
                 Ok(format!(
                     "fishing_vecs={fish_n}; wired={}/{} kernels; Klaus ({GODDARD_FISHERMAN_KLAUS_ID}) info/unknown/learn 1312..=1315 (-400 SP)/re-learn(0 SP); pre-learn/dry-land/idle-pump-reel/out-of-range(dist={walk_dist:.0})/water-no-rod/no-active-dialog controls passed; {live_fish_msg}",
