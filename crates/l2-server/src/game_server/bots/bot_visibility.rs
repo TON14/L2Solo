@@ -75,6 +75,12 @@ pub(in crate::game_server) struct BotVisibility {
     pub(super) pve: HashMap<i64, super::hot_bot_combat::BotPveState>,
     /// Next epoch-ms timestamp when a party companion may run geodata A* fallback.
     pub(super) companion_next_path_ms: HashMap<i64, i64>,
+    /// Party companions that joined while on a town/shopping errand and owe a one-time
+    /// `CHAT_PARTY` prompt asking the human player to handle town runs.
+    pub(super) companion_pending_errand: std::collections::HashSet<i64>,
+    /// Active buff/song/dance entries tracked on hot bot companions (monotonic ms)
+    /// so party buffers/bards refresh missing/expiring buffs instead of spamming.
+    pub(super) companion_buffs: HashMap<i64, Vec<l2_bot_party_core::support_revival::SupportEffectEntry>>,
     /// Scratch set reused by `refresh_all_aoi` to avoid per-refresh allocs.
     pub(super) scratch_desired_bots: std::collections::HashSet<i64>,
     pub(super) scratch_arrived_bots: Vec<i64>,
@@ -132,6 +138,7 @@ impl BotVisibility {
     pub(super) fn view_pve_snapshot(&self, bot_id: i64) -> Option<BotPveActorSnap> {
         let v = self.views.get(&bot_id)?;
         Some(BotPveActorSnap {
+            class_id: u32::try_from(v.view.class_id).unwrap_or(0),
             level: v.view.level,
             radius: v.view.radius,
             run_speed: v.view.run_speed,
@@ -161,6 +168,10 @@ impl BotVisibility {
         bot_id: i64,
     ) -> Option<&l2_hot_combat_core::DamageModifierStats> {
         self.views.get(&bot_id).map(|v| &v.view.combat.damage_modifiers)
+    }
+
+    pub(super) fn view_support_skills(&self, bot_id: i64) -> Option<&BotSupportSkills> {
+        self.views.get(&bot_id).map(|v| &v.support_skills)
     }
 
     pub(super) fn set_tracked_pos_and_target(
@@ -228,6 +239,8 @@ impl BotVisibility {
         self.retaliation.clear();
         self.pve.clear();
         self.companion_next_path_ms.clear();
+        self.companion_pending_errand.clear();
+        self.companion_buffs.clear();
         self.scratch_desired_bots.clear();
         self.scratch_arrived_bots.clear();
         self.scratch_departed_bots.clear();
@@ -273,10 +286,42 @@ pub(super) struct BotActorView {
     pub view: PlayerActorView,
     pub weapon_grade_flag: u8,
     pub skill: Option<BotCombatSkill>,
+    pub support_skills: BotSupportSkills,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct BotSupportSkills {
+    pub heals: Vec<BotSupportSkill>,
+    pub buffs: Vec<BotSupportSkill>,
+}
+
+#[derive(Clone)]
+pub(super) struct BotSupportSkill {
+    pub skill_id: u32,
+    pub level: i32,
+    pub skill_type: String,
+    pub is_party: bool,
+    pub effect: Option<String>,
+    pub effect_type: String,
+    pub stack_family: Option<String>,
+    pub stack_order: f64,
+    pub is_dance: bool,
+    pub stat_keys: Vec<String>,
+    pub duration_ms: f64,
+    pub power: f64,
+    pub mana_heal_percent: f64,
+    pub base_hit_time: f64,
+    pub static_hit_time: bool,
+    pub base_reuse: f64,
+    pub static_reuse: bool,
+    pub mp_cost: f64,
+    pub range: f64,
+    pub aura_radius: f64,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct BotPveActorSnap {
+    pub class_id: u32,
     pub level: i32,
     pub radius: f64,
     pub run_speed: i32,
@@ -971,6 +1016,189 @@ fn pick_bot_combat_skill(
     best.map(|cand| cand.skill)
 }
 
+fn support_skill_from(
+    world: &LoadedWorldData,
+    self_id: i32,
+    level: i32,
+) -> Option<(bool, BotSupportSkill)> {
+    let skill_id = u32::try_from(self_id).ok()?;
+    let def = world.skill_def(skill_id)?;
+    if def.passive {
+        return None;
+    }
+    let level_def = def.resolve_level_def(level)?;
+    let semantic = resolve_rule(
+        self_id,
+        level_def.level,
+        &def.name,
+        level_def.power,
+        f64::from(def.buff),
+        def.spell,
+        f64::from(def.distance),
+    );
+    if semantic.not_used_in_c4
+        || semantic.operate_type.as_deref() == Some("toggle")
+        || level_def.item_id > 0
+        || semantic.item_consume_id.is_some_and(|id| id > 0.0)
+        || semantic.hp_consume.is_some_and(|hp| hp > 0.0)
+    {
+        return None;
+    }
+    let is_heal = matches!(
+        semantic.skill_type.as_str(),
+        "heal" | "healPercent" | "healStatic" | "healHot"
+    ) && matches!(
+        semantic.target.as_str(),
+        "friendly" | "ally" | "party" | "self"
+    );
+    let is_buff = l2_bot_party_core::support_revival::support_plan_is_support_skill(
+        def.passive,
+        Some(semantic.skill_type.as_str()),
+        semantic.hp_consume.unwrap_or(0.0),
+        semantic.effect_type.as_deref(),
+        semantic.effect.as_deref(),
+        Some(semantic.target.as_str()),
+        &[],
+    );
+    if !is_heal && !is_buff {
+        return None;
+    }
+    let mp_cost = semantic
+        .mp_consume
+        .unwrap_or_else(|| level_def.mp.max(0.0))
+        + semantic.mp_initial_consume.unwrap_or(0.0);
+    let range = semantic
+        .cast_range
+        .unwrap_or(f64::from(def.distance))
+        .max(0.0);
+    let aura_radius = semantic.radius.max(0.0);
+    let is_party = semantic.target == "party"
+        || l2_bot_party_core::support_revival::support_plan_is_party_music(
+            semantic.is_dance,
+            semantic.effect.as_deref(),
+        );
+    let raw_dur = semantic
+        .duration_ms
+        .or(semantic.seed_duration_ms)
+        .unwrap_or(f64::from(def.buff));
+    let duration_ms = if raw_dur > 0.0 {
+        raw_dur
+    } else if l2_bot_party_core::support_revival::support_plan_is_party_music(
+        semantic.is_dance,
+        semantic.effect.as_deref(),
+    ) {
+        120_000.0
+    } else {
+        1_200_000.0
+    };
+    let mut stat_keys: Vec<String> = Vec::new();
+    let mut stat_refs: Vec<(&str, f64)> = Vec::new();
+    for (k, v) in &semantic.stats {
+        if let l2_skills_core::skill_rules::StatValue::Num(n) = v {
+            if n.is_finite() {
+                stat_keys.push(k.clone());
+                stat_refs.push((k.as_str(), *n));
+            }
+        }
+    }
+    let stack_family = semantic.stack_family.clone();
+    let stack_order = l2_hot_combat_core::resolve_effect_stack_order(
+        semantic.stack_order,
+        stack_family.as_deref(),
+        &stat_refs,
+        level_def.level.max(1),
+    );
+    let base_hit_time = semantic.hit_time.unwrap_or(f64::from(def.hit_time.max(0)));
+    let base_reuse = semantic
+        .reuse_time
+        .unwrap_or(f64::from(def.reuse.max(0)));
+    let power = semantic
+        .heal_power
+        .or(semantic.power)
+        .unwrap_or(level_def.power)
+        .max(0.0);
+    let skill = BotSupportSkill {
+        skill_id,
+        level: level_def.level,
+        skill_type: semantic.skill_type,
+        is_party,
+        effect: semantic.effect,
+        effect_type: semantic.effect_type.unwrap_or_else(|| "buff".to_string()),
+        stack_family,
+        stack_order,
+        is_dance: semantic.is_dance,
+        stat_keys,
+        duration_ms,
+        power,
+        mana_heal_percent: semantic.mana_heal_percent.unwrap_or(0.0),
+        base_hit_time,
+        static_hit_time: semantic.static_hit_time,
+        base_reuse,
+        static_reuse: semantic.static_reuse,
+        mp_cost: mp_cost.max(0.0),
+        range,
+        aura_radius,
+    };
+    Some((is_heal, skill))
+}
+
+fn build_bot_support_skills(
+    world: &LoadedWorldData,
+    skills: &[(i32, i32, bool)],
+    bot: &BotState,
+) -> BotSupportSkills {
+    let cap_level = bot.level.max(1);
+    let mut best_heal: HashMap<u32, BotSupportSkill> = HashMap::new();
+    let mut best_buff: HashMap<u32, BotSupportSkill> = HashMap::new();
+    let mut consider = |self_id: i32, level: i32| {
+        let Some((is_heal, sk)) = support_skill_from(world, self_id, level) else {
+            return;
+        };
+        let target_map = if is_heal {
+            &mut best_heal
+        } else {
+            &mut best_buff
+        };
+        target_map
+            .entry(sk.skill_id)
+            .and_modify(|cur| {
+                if sk.level > cur.level {
+                    *cur = sk.clone();
+                }
+            })
+            .or_insert(sk);
+    };
+    for cid in super::living_world::class_lineage(bot.class_id) {
+        for base in world.base_skills_for_class(cid) {
+            if !base.passive {
+                consider(base.self_id as i32, base.level);
+            }
+        }
+        if let Some(entries) = world.skill_trees.get(&cid) {
+            for entry in entries {
+                if let Some(tree_level) = entry
+                    .levels
+                    .iter()
+                    .filter(|lv| lv.p_level <= cap_level)
+                    .max_by_key(|lv| lv.level)
+                {
+                    consider(entry.self_id as i32, tree_level.level);
+                }
+            }
+        }
+    }
+    for &(self_id, level, passive) in skills {
+        if !passive {
+            consider(self_id, level);
+        }
+    }
+    let mut heals: Vec<BotSupportSkill> = best_heal.into_values().collect();
+    heals.sort_by_key(|s| s.skill_id);
+    let mut buffs: Vec<BotSupportSkill> = best_buff.into_values().collect();
+    buffs.sort_by_key(|s| s.skill_id);
+    BotSupportSkills { heals, buffs }
+}
+
 fn build_bot_view_from(
     bot: &BotState,
     world: &LoadedWorldData,
@@ -1015,10 +1243,12 @@ fn build_bot_view_from(
     let weapon_grade_flag = super::super::shots::actor_weapon_grade_flag(world, &view);
     let gear = super::super::skill_requirements::GearRequirementContext::from_actor(world, &view);
     let skill = pick_bot_combat_skill(world, skills, bot, Some(&gear));
+    let support_skills = build_bot_support_skills(world, skills, bot);
     BotActorView {
         view,
         weapon_grade_flag,
         skill,
+        support_skills,
     }
 }
 
@@ -1808,6 +2038,7 @@ pub(super) fn apply_damage_to_bot(
         }
         state.sim.living.bot_visibility.retaliation.remove(&bot_i64);
         state.sim.living.bot_visibility.pve.remove(&bot_i64);
+        state.sim.living.bot_visibility.companion_buffs.remove(&bot_i64);
         for session in state.sessions.values_mut() {
             clear_bot_target_refs(session, bot_i64);
         }
@@ -2562,6 +2793,8 @@ pub(super) fn sync_visible_bots(
                 bot_visibility.retaliation.remove(&bot_id);
                 bot_visibility.pve.remove(&bot_id);
                 bot_visibility.companion_next_path_ms.remove(&bot_id);
+                bot_visibility.companion_pending_errand.remove(&bot_id);
+                bot_visibility.companion_buffs.remove(&bot_id);
                 // A live player (bot account logged in) owns the hot entity and
                 // AoI entry; only remove entities that this layer created.
                 if !char_to_conn.contains_key(&bot_id) {
