@@ -16,10 +16,15 @@ use crate::oracles::{
 use crate::server_harness::{HarnessOptions, ServerHarness};
 use crate::smokes::{dist_2d, select_target};
 use crate::wire_client::{
-    decode_items_list, decode_npc_html_message, decode_npc_info_header, decode_purchase_list,
-    decode_status_update, decode_teleport_to_location, decode_user_info, C4WireClient,
-    ItemListEntry, NpcInfoHeader, UserInfoPacket,
+    decode_die, decode_items_list, decode_npc_html_message, decode_npc_info,
+    decode_npc_info_header, decode_purchase_list, decode_speak, decode_status_update,
+    decode_teleport_to_location, decode_user_info, C4WireClient, ItemListEntry, NpcInfoHeader,
+    NpcInfoPacket, UserInfoPacket,
 };
+
+pub(crate) const FISHING_AMBUSH_MSG: &str =
+    "You have reeled in a monster instead of a peaceful catch!";
+pub(crate) const FISHING_AMBUSH_MAX_ATTEMPTS: usize = 5;
 
 pub(crate) const TRACKING_ISSUE: &str = "TON14/L2Solo#492";
 pub(crate) const ATTR_CUR_HP: i32 = 9;
@@ -701,5 +706,170 @@ pub(crate) fn finalize_harness(ctx: &mut OracleCtx, mut harness: ServerHarness) 
     let status = harness.stop_keep_db();
     if !status.clean {
         ctx.server_log_tail = Some(status.log_full);
+    }
+}
+
+/// Returns `true` when `(npc_id, dead)` identifies a live C4 fishing ambush monster (`13245..=13252`).
+pub(crate) fn is_live_fishing_ambush_npc(npc_id: i32, dead: bool) -> bool {
+    let base_id = if npc_id >= 1_000_000 {
+        npc_id - 1_000_000
+    } else {
+        npc_id
+    };
+    !dead && (13_245..=13_252).contains(&base_id)
+}
+
+/// Verifies that a fishing `win=false` after `fish_hp == 0` was caused by the intentional 5% C4
+/// fishing monster ambush since `since_seq`: exact Speak message, live `13245..=13252` NpcInfo,
+/// and unchanged extractable fish count.
+pub(crate) fn verify_fishing_ambush_since(
+    client: &mut C4WireClient,
+    since_seq: u64,
+    fish_before: i64,
+    fish_after: i64,
+) -> Result<NpcInfoPacket, String> {
+    client.pump(Duration::from_millis(300));
+    let saw_ambush_msg = client.packets_from(since_seq).any(|p| {
+        p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|s| s.text == FISHING_AMBUSH_MSG)
+    });
+    let ambush_mob = client
+        .packets_from(since_seq)
+        .filter(|p| p.opcode == Some(0x16))
+        .filter_map(|p| decode_npc_info(&p.body).ok())
+        .find(|n| is_live_fishing_ambush_npc(n.npc_id, n.dead));
+    if !saw_ambush_msg || fish_after != fish_before {
+        return Err(format!(
+            "fishing catch returned win=false without verified monster ambush: ambush_msg={saw_ambush_msg} ambush_mob={ambush_mob:?} fish={fish_before}->{fish_after}"
+        ));
+    }
+    ambush_mob.ok_or_else(|| {
+        format!(
+            "fishing catch returned win=false without live ambush monster (13245..=13252) in NpcInfo(0x16): ambush_msg={saw_ambush_msg} fish={fish_before}->{fish_after}"
+        )
+    })
+}
+
+/// Picks a non-rod weapon object ID from `items` to clear a fishing ambush monster, preferring
+/// starter weapon `1` before falling back to any right-hand or two-hand non-rod weapon.
+pub(crate) fn find_non_rod_weapon_oid(items: &[ItemListEntry]) -> Option<i32> {
+    items
+        .iter()
+        .find(|i| i.item_id == 1)
+        .or_else(|| {
+            items.iter().find(|i| {
+                (i.body_part == (1u32 << 7) || i.body_part == (1u32 << 14))
+                    && !(6529..=6534).contains(&i.item_id)
+            })
+        })
+        .map(|i| i.object_id)
+}
+
+/// Kills a fishing ambush monster WITHOUT picking up drops, then re-equips `rod_oid` and verifies
+/// it in `ItemsList (0x1b)`.
+pub(crate) fn clear_fishing_ambush_monster(
+    client: &mut C4WireClient,
+    mob: &NpcInfoPacket,
+    combat_weapon_oid: i32,
+    rod_oid: i32,
+    timeout: Duration,
+) -> Result<(), String> {
+    if combat_weapon_oid == rod_oid {
+        return Err(format!(
+            "refusing to clear fishing ambush monster with rod object_id={rod_oid} as combat weapon"
+        ));
+    }
+    let seq_eq_wpn = client.next_seq();
+    client.use_item(combat_weapon_oid)?;
+    let wpn_pkt = client
+        .wait_packet(seq_eq_wpn, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("equip combat weapon ({combat_weapon_oid}) for ambush cleanup missing 0x1b: {e}"))?;
+    let wpn_inv = decode_items_list(&wpn_pkt.body)
+        .map_err(|e| format!("decode ItemsList after ambush weapon equip: {e}"))?;
+    if !wpn_inv
+        .items
+        .iter()
+        .any(|i| i.object_id == combat_weapon_oid && i.equipped)
+    {
+        return Err(format!(
+            "combat weapon ({combat_weapon_oid}) did not equip for ambush cleanup"
+        ));
+    }
+
+    let seq = client.next_seq();
+    let my_id = client.actor_id().unwrap_or(0);
+    select_target(client, mob.object_id, mob.x, mob.y, mob.z, Duration::from_secs(5))?;
+    let mut died = false;
+    let mut actor_died = false;
+    let mut last_send = Instant::now() - Duration::from_secs(2);
+    let mut sends = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if last_send.elapsed() >= Duration::from_millis(1100) {
+            client.attack(mob.object_id, mob.x, mob.y, mob.z, false)?;
+            last_send = Instant::now();
+            sends += 1;
+        }
+        let _ = client.poll_packet(Duration::from_millis(150));
+        if client
+            .packets_from(seq)
+            .any(|p| p.opcode == Some(0x06) && decode_die(&p.body).is_ok_and(|d| d.object_id == mob.object_id))
+        {
+            died = true;
+            break;
+        }
+        if my_id != 0
+            && client
+                .packets_from(seq)
+                .any(|p| p.opcode == Some(0x06) && decode_die(&p.body).is_ok_and(|d| d.object_id == my_id))
+        {
+            actor_died = true;
+            break;
+        }
+    }
+    if !died {
+        let reason = if actor_died {
+            "actor died before fishing ambush monster"
+        } else {
+            "fishing ambush monster did not die before timeout"
+        };
+        return Err(format!(
+            "{reason}: mob={} npc_id={} @({},{},{}) my_id={my_id} sends={sends}",
+            mob.object_id, mob.npc_id, mob.x, mob.y, mob.z
+        ));
+    }
+    // Intentionally leave all ambush drops on the ground so looted shots/lures never skew assertions.
+    client.pump(Duration::from_millis(350));
+
+    let seq_rerod = client.next_seq();
+    client.use_item(rod_oid)?;
+    let rerod_pkt = client
+        .wait_packet(seq_rerod, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("re-equip fishing rod ({rod_oid}) after ambush missing 0x1b: {e}"))?;
+    let rerod_inv = decode_items_list(&rerod_pkt.body)
+        .map_err(|e| format!("decode ItemsList after ambush rod re-equip: {e}"))?;
+    if !rerod_inv.items.iter().any(|i| i.object_id == rod_oid && i.equipped) {
+        return Err(format!(
+            "fishing rod ({rod_oid}) was not re-equipped after ambush cleanup"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_live_fishing_ambush_npc;
+
+    #[test]
+    fn fishing_ambush_npc_filter_matches_live_c4_range_only() {
+        assert!(is_live_fishing_ambush_npc(13_245, false));
+        assert!(is_live_fishing_ambush_npc(13_252, false));
+        assert!(is_live_fishing_ambush_npc(1_013_245, false));
+        assert!(is_live_fishing_ambush_npc(1_013_252, false));
+        assert!(!is_live_fishing_ambush_npc(13_244, false));
+        assert!(!is_live_fishing_ambush_npc(13_253, false));
+        assert!(!is_live_fishing_ambush_npc(1_013_244, false));
+        assert!(!is_live_fishing_ambush_npc(1_013_253, false));
+        assert!(!is_live_fishing_ambush_npc(13_245, true));
+        assert!(!is_live_fishing_ambush_npc(1_013_246, true));
     }
 }
