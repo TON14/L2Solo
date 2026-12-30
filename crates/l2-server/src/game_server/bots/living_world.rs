@@ -11652,6 +11652,19 @@ mod tests {
             // Reset DB back to start_adena for the deterministic fee-conservation check below.
             st.upsert_bot_life_states(&[bot_life_row(&living.bots[living.by_id[&lid]], now_ms)])
                 .unwrap();
+            // Stale-phase guard: DB phase="hot" with snapshot must defer (Ok(None))
+            // without debiting stale DB adena or overwriting memory (both higher and lower).
+            let hot_db_before = bot_life_adena_in_db_conn(&st, hot_lid);
+            for live_snap in [hot_db_before + 500_000, hot_db_before.saturating_sub(500_000)] {
+                assert_eq!(
+                    st.transfer_bot_adena_to_items_atomic(hot_lid, 50_000, Some(live_snap), now_ms)
+                        .unwrap(),
+                    None,
+                    "snapshot transfer while DB phase=='hot' must defer cleanly"
+                );
+                assert_eq!(bot_life_adena_in_db_conn(&st, hot_lid), hot_db_before);
+                assert_eq!(st.bot_items_adena_total(hot_lid), 0);
+            }
             // Hot bot items(57) are never drained by reconcile.
             let _ = st
                 .transfer_bot_adena_to_items_atomic(hot_lid, 50_000, None, now_ms)

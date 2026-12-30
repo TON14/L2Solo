@@ -5952,30 +5952,35 @@ impl WorldStore {
             return Ok(None);
         };
         if let Some(live_adena) = leader_adena_snapshot {
-            if phase != "hot" {
-                let has_active_shop: bool = tx
-                    .query_row(
-                        "SELECT 1 FROM afk_trade_shops \
-                         WHERE ownerId = ?1 AND status = 'active' AND kind = 'shop' \
-                         LIMIT 1",
-                        params![character_id],
-                        |_| Ok(true),
-                    )
-                    .optional()
-                    .map_err(sql_err)?
-                    .unwrap_or(false);
-                if !has_active_shop {
-                    cur_adena = live_adena.max(0);
-                    tx.execute(
-                        "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 WHERE characterId = ?3",
-                        params![cur_adena, now_ms, character_id],
-                    )
-                    .map_err(sql_err)?;
-                }
+            if phase == "hot" {
+                return Ok(None);
             }
+            let has_active_shop: bool = tx
+                .query_row(
+                    "SELECT 1 FROM afk_trade_shops \
+                     WHERE ownerId = ?1 AND status = 'active' AND kind = 'shop' \
+                     LIMIT 1",
+                    params![character_id],
+                    |_| Ok(true),
+                )
+                .optional()
+                .map_err(sql_err)?
+                .unwrap_or(false);
+            if has_active_shop {
+                return Ok(None);
+            }
+            cur_adena = live_adena.max(0);
+            tx.execute(
+                "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 WHERE characterId = ?3",
+                params![cur_adena, now_ms, character_id],
+            )
+            .map_err(sql_err)?;
         }
         if amount == 0 {
-            tx.commit().map_err(sql_err)?;
+            if leader_adena_snapshot.is_some() {
+                tx.commit().map_err(sql_err)?;
+                self.pending.remove(&character_id);
+            }
             return Ok(Some(cur_adena));
         }
         if cur_adena < amount {
