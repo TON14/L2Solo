@@ -8060,33 +8060,89 @@ fn run_raid_minion_lifecycle_on_port(
         // 5. Lower boss 10375 to <= 5% HP, kill respawned minion 10376 so a 5s entry is LIVE
         //    in pending_respawns, then finish boss 10375 within <4.4s so Stage 6 genuinely tests
         //    the leader-alive guard in npc_world.rs while surviving minions immediately despawn.
-        let refresh_wiz = |wiz: &mut C4WireClient, tx: i32, ty: i32, tz: i32, since: u64| -> Result<(), String> {
-            let wid = wiz.actor_id().unwrap_or(0);
-            let died = wiz.packets_from(since).any(|p| {
-                p.opcode == Some(0x06)
-                    && p.body.len() >= 5
-                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == wid
-            });
-            if died {
-                wiz.restart_point(0)?;
-                wiz.pump(Duration::from_millis(250));
+        let is_actor_currently_dead = |client: &C4WireClient, actor_id: i32| -> bool {
+            let mut dead = false;
+            for p in client.packets_from(0) {
+                if p.opcode == Some(0x06)
+                    && decode_die(&p.body).is_ok_and(|d| d.object_id == actor_id)
+                {
+                    dead = true;
+                } else if p.opcode == Some(0x07)
+                    && crate::wire_client::decode_revive(&p.body)
+                        .is_ok_and(|r| r.object_id == actor_id)
+                {
+                    dead = false;
+                }
             }
-            admin_teleport_and_appear(wiz, tx, ty, tz, timeout)?;
-            // Restores 100% HP/MP/CP in DB, hot_world, and client packets so wizards never stall on 0 MP.
-            admin_set_level(wiz, 28, timeout)?;
+            dead
+        };
+        let revive_after_hate_prune = |client: &mut C4WireClient| -> Result<(), String> {
+            // Wait ~1s while FLAG_ALIVE == 0 so step_npc_combat lazily prunes the dead actor from
+            // npc_hate before restart_point(0) revives them inside a town peace zone (otherwise
+            // combat.rs:7142 triggers raid_boss_leash_reset_home).
+            client.pump(Duration::from_millis(1_000));
+            client.restart_point(0)?;
+            client.pump(Duration::from_millis(250));
             Ok(())
         };
-        let w1_seq0 = w1.next_seq();
-        let w2_seq0 = w2.next_seq();
+        let refresh_wiz = |wiz: &mut C4WireClient, tx: i32, ty: i32, tz: i32| -> Result<(u32, u32), String> {
+            let wid = wiz.actor_id().unwrap_or(0);
+            wiz.pump(Duration::from_millis(80));
+            let died = is_actor_currently_dead(wiz, wid);
+            if died {
+                revive_after_hate_prune(wiz)?;
+            }
+            admin_teleport_and_appear(wiz, tx, ty, tz, timeout)?;
+            if died {
+                // Re-apply reflect-free MAGE_BUFFS after revive so Acumen/Berserker stay active.
+                admin_full_buff(wiz, timeout)?;
+            }
+            // Restores 100% HP/MP/CP in place (DB, hot_world, client) so wizards never stall on 0 MP.
+            let ui = admin_set_level(wiz, 28, timeout)?;
+            let max_hp = u32::try_from(ui.max_hp).unwrap_or(0);
+            Ok((max_hp, max_hp))
+        };
         admin_teleport_and_appear(&mut c1, bx, by, bz, timeout).map_err(fail_msg)?;
-        refresh_wiz(&mut w1, bx + 50, by, bz, w1_seq0).map_err(fail_msg)?;
-        refresh_wiz(&mut w2, bx - 50, by, bz, w2_seq0).map_err(fail_msg)?;
-        // Step 5 HP lowering ramp (beats healer minion 10377's +647/8s = 81 HP/s heal without
-        // risking overkill to 0 HP):
-        //   > 30% (5214+): 2 casters (w1+w2), BSS D on (~18s; double crit leaves >2000 HP)
-        //   15..=30%:      1 caster (w2, 0x0e-gated), BSS D on (~12s; single crit leaves >1000 HP)
-        //   8..=15%:       2 casters (w1+w2), BSS D off (~15s; double non-BSS crit leaves >490 HP)
-        //   <= 8% -> <=5%: 1 caster (w2, 0x0e-gated), BSS D off, Energy Bolt only
+        // Return kiter (Lv28 Knight with reflect-free Fighter MELEE_BUFFS) to spawn between w1
+        // and w2 (within Aura Burn 150u range of both) to hold boss 10375 with zero-damage
+        // Aggression (28) so wizards do not die, restart_point(0) into a peace zone, and trigger
+        // raid_boss_leash_reset_home (which teleports 10375 home and full-heals it).
+        let kiter_pos_step5 = (bx + 20, by, bz);
+        kiter.pump(Duration::from_millis(80));
+        if is_actor_currently_dead(&kiter, kiter_id) {
+            revive_after_hate_prune(&mut kiter).map_err(fail_msg)?;
+        }
+        admin_teleport_and_appear(
+            &mut kiter,
+            kiter_pos_step5.0,
+            kiter_pos_step5.1,
+            kiter_pos_step5.2,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        let kiter_ui = admin_set_level(&mut kiter, 28, timeout).map_err(fail_msg)?;
+        let mut kiter_max_hp = u32::try_from(kiter_ui.max_hp).unwrap_or(0);
+        let mut kiter_hp = kiter_max_hp;
+        let mut kiter_dead = false;
+        select_target(&mut kiter, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
+        let _ = kiter.skill_use(SKILL_AGGRESSION, false, false);
+        kiter.pump(Duration::from_millis(200));
+        let mut last_kiter_aggro = Instant::now();
+        let mut kiter_revives = 0u32;
+        let mut kiter_heals = 0u32;
+        let (mut w1_hp, mut w1_max_hp) =
+            refresh_wiz(&mut w1, bx + 50, by, bz).map_err(fail_msg)?;
+        let (mut w2_hp, mut w2_max_hp) =
+            refresh_wiz(&mut w2, bx - 50, by, bz).map_err(fail_msg)?;
+        let mut w1_dead = false;
+        let mut w2_dead = false;
+        // Step 5 HP lowering ramp (beats healer minion 10377's +647/8s = +81 HP/s heal plus
+        // boss 10375's rev_hp/3 = +29.5 HP/s regen without risking overkill to 0 HP):
+        //   > 30% (5214+): 2 casters (w1+w2), BSS D on (double crit leaves >2000 HP)
+        //   15..=30%:      1 caster (w2, 0x0e-drop gated), BSS D on (single crit leaves >1000 HP)
+        //   8..=15%:       2 casters (w1+w2), BSS D off (double non-BSS crit leaves >490 HP)
+        //   <= 8% -> <=5%: 1 caster (w2, 0x0e-drop gated), BSS D off, alternating Aura Burn/Energy
+        //                  Bolt (beats heal+regen without waiting on single-spell reuse)
         w1.auto_soulshot(BLESSED_SPIRITSHOT_D_ID, true).map_err(fail_msg)?;
         w2.auto_soulshot(BLESSED_SPIRITSHOT_D_ID, true).map_err(fail_msg)?;
         w1.pump(Duration::from_millis(80));
@@ -8096,6 +8152,7 @@ fn run_raid_minion_lifecycle_on_port(
         let seq_prep_kill = c1.next_seq();
         let w1_pk_seq = w1.next_seq();
         let w2_pk_seq = w2.next_seq();
+        let mut kiter_pk_cur = kiter.next_seq();
         let w1_actor_id = w1.actor_id().unwrap_or(0);
         let w2_actor_id = w2.actor_id().unwrap_or(0);
         let mut w1_pk_cur = w1_pk_seq;
@@ -8110,6 +8167,7 @@ fn run_raid_minion_lifecycle_on_port(
         let mut w2_0x25 = 0u32;
         let mut boss_tps = 0u32;
         let mut min_boss_hp = unreach_hp;
+        let mut max_single_drop = 0u32;
         let mut last_w2_sys = String::new();
         let mut mp_refills = 0u32;
         let mut last_mp_refill = Instant::now();
@@ -8120,9 +8178,48 @@ fn run_raid_minion_lifecycle_on_port(
         let mut prev_single_caster = false;
         let mut low_waiting_hp = false;
         let mut low_wait_since = Instant::now();
+        let mut drain_until: Option<Instant> = None;
         let mut pk_cur = seq_prep_kill;
         let lowering_spells = [SKILL_AURA_BURN, SKILL_ENERGY_BOLT];
         let pk_deadline = Instant::now() + Duration::from_secs(120);
+        let update_actor_vitals = |p: &crate::wire_client::LoggedPacket,
+                                   actor_id: i32,
+                                   hp: &mut u32,
+                                   max_hp: &mut u32,
+                                   dead: &mut bool| {
+            if p.opcode == Some(0x06)
+                && decode_die(&p.body).is_ok_and(|d| d.object_id == actor_id)
+            {
+                *dead = true;
+                *hp = 0;
+            } else if p.opcode == Some(0x07)
+                && crate::wire_client::decode_revive(&p.body)
+                    .is_ok_and(|r| r.object_id == actor_id)
+            {
+                *dead = false;
+            } else if p.opcode == Some(0x04)
+                && let Ok(ui) = decode_user_info(&p.body)
+                && ui.actor_id == actor_id
+            {
+                if let Ok(v) = u32::try_from(ui.hp) {
+                    *hp = v;
+                }
+                if let Ok(v) = u32::try_from(ui.max_hp) {
+                    *max_hp = v;
+                }
+            } else if p.opcode == Some(0x0e)
+                && let Ok(su) = decode_status_update(&p.body)
+                && su.object_id == actor_id
+            {
+                for &(attr, val) in &su.attrs {
+                    if attr == ATTR_CUR_HP {
+                        *hp = val;
+                    } else if attr == 10 {
+                        *max_hp = val;
+                    }
+                }
+            }
+        };
         while Instant::now() < pk_deadline {
             let hp_pct_at_most = |pct: u64| {
                 boss_hp
@@ -8132,6 +8229,10 @@ fn run_raid_minion_lifecycle_on_port(
             if boss_died_early || boss_hp == Some(0) || hp_pct_at_most(5) {
                 break;
             }
+            if !kiter_dead && last_kiter_aggro.elapsed() >= Duration::from_millis(3500) {
+                let _ = kiter.skill_use(SKILL_AGGRESSION, false, false);
+                last_kiter_aggro = Instant::now();
+            }
             let want_bss = !hp_pct_at_most(15);
             if want_bss != bss_enabled {
                 w1.auto_soulshot(BLESSED_SPIRITSHOT_D_ID, want_bss).map_err(fail_msg)?;
@@ -8140,70 +8241,86 @@ fn run_raid_minion_lifecycle_on_port(
                 w2.pump(Duration::from_millis(80));
                 bss_enabled = want_bss;
                 // Let any in-flight shot settle before continuing under the new band.
-                low_waiting_hp = true;
-                low_wait_since = Instant::now();
+                drain_until = Some(Instant::now() + Duration::from_millis(1200));
+                low_waiting_hp = false;
             }
             let single_caster = (hp_pct_at_most(30) && !hp_pct_at_most(15)) || hp_pct_at_most(8);
             if last_mp_refill.elapsed() >= Duration::from_secs(12) {
                 if !single_caster
+                    && !w1_dead
                     && crate::oracles::parity_helpers::admin_restore_mp(&mut w1, w1_actor_id, timeout)
                         .is_ok()
                 {
                     mp_refills = mp_refills.saturating_add(1);
                 }
-                if crate::oracles::parity_helpers::admin_restore_mp(&mut w2, w2_actor_id, timeout)
-                    .is_ok()
+                if !w2_dead
+                    && crate::oracles::parity_helpers::admin_restore_mp(&mut w2, w2_actor_id, timeout)
+                        .is_ok()
+                {
+                    mp_refills = mp_refills.saturating_add(1);
+                }
+                if !kiter_dead
+                    && crate::oracles::parity_helpers::admin_restore_mp(&mut kiter, kiter_id, timeout)
+                        .is_ok()
                 {
                     mp_refills = mp_refills.saturating_add(1);
                 }
                 last_mp_refill = Instant::now();
             }
+            if single_caster && !prev_single_caster {
+                // Drain any in-flight cast from w1 before switching to single-caster (w2) stepping.
+                drain_until = Some(Instant::now() + Duration::from_millis(1800));
+                low_waiting_hp = false;
+            }
+            if drain_until.is_some_and(|until| Instant::now() >= until) {
+                drain_until = None;
+            }
             if single_caster {
-                if !prev_single_caster {
-                    // Drain any in-flight cast from w1 before switching to single-caster (w2) stepping.
-                    low_waiting_hp = true;
-                    low_wait_since = Instant::now();
-                }
-                if low_waiting_hp && low_wait_since.elapsed() >= Duration::from_millis(1800) {
+                if low_waiting_hp && low_wait_since.elapsed() >= Duration::from_millis(2_300) {
                     low_waiting_hp = false;
                 }
-                if !low_waiting_hp && last_cast.elapsed() >= Duration::from_millis(700) {
-                    let spell = if hp_pct_at_most(8) {
-                        SKILL_ENERGY_BOLT
-                    } else {
-                        lowering_spells[spell_idx % lowering_spells.len()]
-                    };
-                    spell_idx = spell_idx.saturating_add(1);
-                    if w2.skill_use(spell, false, false).is_ok() {
-                        w2_casts = w2_casts.saturating_add(1);
-                    }
-                    low_waiting_hp = true;
-                    low_wait_since = Instant::now();
-                    last_cast = Instant::now();
-                }
-            } else {
-                if low_waiting_hp && low_wait_since.elapsed() >= Duration::from_millis(1200) {
-                    low_waiting_hp = false;
-                }
-                if !low_waiting_hp && last_cast.elapsed() >= Duration::from_millis(850) {
+                if drain_until.is_none()
+                    && !w2_dead
+                    && !low_waiting_hp
+                    && last_cast.elapsed() >= Duration::from_millis(700)
+                {
                     let spell = lowering_spells[spell_idx % lowering_spells.len()];
                     spell_idx = spell_idx.saturating_add(1);
-                    if w1.skill_use(spell, false, false).is_ok() {
-                        w1_casts = w1_casts.saturating_add(1);
-                    }
                     if w2.skill_use(spell, false, false).is_ok() {
                         w2_casts = w2_casts.saturating_add(1);
+                        low_waiting_hp = true;
+                        low_wait_since = Instant::now();
+                        last_cast = Instant::now();
                     }
+                }
+            } else if drain_until.is_none() && last_cast.elapsed() >= Duration::from_millis(850) {
+                let spell = lowering_spells[spell_idx % lowering_spells.len()];
+                spell_idx = spell_idx.saturating_add(1);
+                let mut sent_any = false;
+                if !w1_dead && w1.skill_use(spell, false, false).is_ok() {
+                    w1_casts = w1_casts.saturating_add(1);
+                    sent_any = true;
+                }
+                if !w2_dead && w2.skill_use(spell, false, false).is_ok() {
+                    w2_casts = w2_casts.saturating_add(1);
+                    sent_any = true;
+                }
+                if sent_any {
                     last_cast = Instant::now();
                 }
             }
             prev_single_caster = single_caster;
+            let _ = kiter.poll_packet(Duration::from_millis(10));
             let _ = w1.poll_packet(Duration::from_millis(10));
             let _ = w2.poll_packet(Duration::from_millis(10));
-            let _ = c1.poll_packet(Duration::from_millis(80));
-            let mut w1_just_died = false;
+            let _ = c1.poll_packet(Duration::from_millis(70));
+            for p in kiter.packets_from(kiter_pk_cur) {
+                kiter_pk_cur = p.seq.saturating_add(1);
+                update_actor_vitals(p, kiter_id, &mut kiter_hp, &mut kiter_max_hp, &mut kiter_dead);
+            }
             for p in w1.packets_from(w1_pk_cur) {
                 w1_pk_cur = p.seq.saturating_add(1);
+                update_actor_vitals(p, w1_actor_id, &mut w1_hp, &mut w1_max_hp, &mut w1_dead);
                 if p.opcode == Some(0x48)
                     && decode_magic_skill_use(&p.body).is_ok_and(|m| m.actor_id == w1_actor_id)
                 {
@@ -8212,15 +8329,10 @@ fn run_raid_minion_lifecycle_on_port(
                 if p.opcode == Some(0x25) {
                     w1_0x25 = w1_0x25.saturating_add(1);
                 }
-                if p.opcode == Some(0x06)
-                    && decode_die(&p.body).is_ok_and(|d| d.object_id == w1_actor_id)
-                {
-                    w1_just_died = true;
-                }
             }
-            let mut w2_just_died = false;
             for p in w2.packets_from(w2_pk_cur) {
                 w2_pk_cur = p.seq.saturating_add(1);
+                update_actor_vitals(p, w2_actor_id, &mut w2_hp, &mut w2_max_hp, &mut w2_dead);
                 if p.opcode == Some(0x48)
                     && decode_magic_skill_use(&p.body).is_ok_and(|m| m.actor_id == w2_actor_id)
                 {
@@ -8239,28 +8351,81 @@ fn run_raid_minion_lifecycle_on_port(
                 {
                     low_waiting_hp = false;
                 }
-                if p.opcode == Some(0x06)
-                    && decode_die(&p.body).is_ok_and(|d| d.object_id == w2_actor_id)
-                {
-                    w2_just_died = true;
-                }
             }
-            if w1_just_died && w1_revives < 4 {
+            // Proactive in-place restores avoid restart_point(0) town peace-zone resets and keep
+            // kiter's reflect-free Fighter MELEE_BUFFS intact (never call admin_full_buff on Knight).
+            if !kiter_dead
+                && kiter_hp > 0
+                && kiter_max_hp > 0
+                && u64::from(kiter_hp) * 100 < u64::from(kiter_max_hp) * 75
+            {
+                let ui = admin_set_level(&mut kiter, 28, timeout).map_err(fail_msg)?;
+                kiter_max_hp = u32::try_from(ui.max_hp).unwrap_or(kiter_max_hp);
+                kiter_hp = kiter_max_hp;
+                kiter_heals = kiter_heals.saturating_add(1);
+            }
+            if !w1_dead
+                && w1_hp > 0
+                && w1_max_hp > 0
+                && u64::from(w1_hp) * 100 < u64::from(w1_max_hp) * 50
+            {
+                let ui = admin_set_level(&mut w1, 28, timeout).map_err(fail_msg)?;
+                w1_max_hp = u32::try_from(ui.max_hp).unwrap_or(w1_max_hp);
+                w1_hp = w1_max_hp;
+            }
+            if !w2_dead
+                && w2_hp > 0
+                && w2_max_hp > 0
+                && u64::from(w2_hp) * 100 < u64::from(w2_max_hp) * 50
+            {
+                let ui = admin_set_level(&mut w2, 28, timeout).map_err(fail_msg)?;
+                w2_max_hp = u32::try_from(ui.max_hp).unwrap_or(w2_max_hp);
+                w2_hp = w2_max_hp;
+            }
+            if kiter_dead && kiter_revives < 4 {
+                kiter_revives = kiter_revives.saturating_add(1);
+                revive_after_hate_prune(&mut kiter).map_err(fail_msg)?;
+                admin_teleport_and_appear(
+                    &mut kiter,
+                    kiter_pos_step5.0,
+                    kiter_pos_step5.1,
+                    kiter_pos_step5.2,
+                    timeout,
+                )
+                .map_err(fail_msg)?;
+                let ui = admin_set_level(&mut kiter, 28, timeout).map_err(fail_msg)?;
+                kiter_max_hp = u32::try_from(ui.max_hp).unwrap_or(kiter_max_hp);
+                kiter_hp = kiter_max_hp;
+                kiter_dead = false;
+                select_target(&mut kiter, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
+                let _ = kiter.skill_use(SKILL_AGGRESSION, false, false);
+                last_kiter_aggro = Instant::now();
+                kiter_pk_cur = kiter.next_seq();
+            }
+            if w1_dead && w1_revives < 4 {
                 w1_revives = w1_revives.saturating_add(1);
-                w1.restart_point(0).map_err(fail_msg)?;
-                w1.pump(Duration::from_millis(250));
+                revive_after_hate_prune(&mut w1).map_err(fail_msg)?;
                 admin_teleport_and_appear(&mut w1, bx + 50, by, bz, timeout).map_err(fail_msg)?;
-                admin_set_level(&mut w1, 28, timeout).map_err(fail_msg)?;
+                // Reflect-free MAGE_BUFFS keeps Acumen/Berserker active after revive.
+                admin_full_buff(&mut w1, timeout).map_err(fail_msg)?;
+                let ui = admin_set_level(&mut w1, 28, timeout).map_err(fail_msg)?;
+                w1_max_hp = u32::try_from(ui.max_hp).unwrap_or(w1_max_hp);
+                w1_hp = w1_max_hp;
+                w1_dead = false;
                 w1.auto_soulshot(BLESSED_SPIRITSHOT_D_ID, bss_enabled).map_err(fail_msg)?;
                 select_target(&mut w1, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
                 w1_pk_cur = w1.next_seq();
             }
-            if w2_just_died && w2_revives < 4 {
+            if w2_dead && w2_revives < 4 {
                 w2_revives = w2_revives.saturating_add(1);
-                w2.restart_point(0).map_err(fail_msg)?;
-                w2.pump(Duration::from_millis(250));
+                revive_after_hate_prune(&mut w2).map_err(fail_msg)?;
                 admin_teleport_and_appear(&mut w2, bx - 50, by, bz, timeout).map_err(fail_msg)?;
-                admin_set_level(&mut w2, 28, timeout).map_err(fail_msg)?;
+                // Reflect-free MAGE_BUFFS keeps Acumen/Berserker active after revive.
+                admin_full_buff(&mut w2, timeout).map_err(fail_msg)?;
+                let ui = admin_set_level(&mut w2, 28, timeout).map_err(fail_msg)?;
+                w2_max_hp = u32::try_from(ui.max_hp).unwrap_or(w2_max_hp);
+                w2_hp = w2_max_hp;
+                w2_dead = false;
                 w2.auto_soulshot(BLESSED_SPIRITSHOT_D_ID, bss_enabled).map_err(fail_msg)?;
                 select_target(&mut w2, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
                 w2_pk_cur = w2.next_seq();
@@ -8282,9 +8447,14 @@ fn run_raid_minion_lifecycle_on_port(
                 {
                     for &(attr, val) in &su.attrs {
                         if attr == ATTR_CUR_HP {
+                            if let Some(prev) = boss_hp
+                                && val < prev
+                            {
+                                max_single_drop = max_single_drop.max(prev - val);
+                                low_waiting_hp = false;
+                            }
                             boss_hp = Some(val);
                             min_boss_hp = Some(min_boss_hp.map_or(val, |prev| prev.min(val)));
-                            low_waiting_hp = false;
                         } else if attr == 10 {
                             boss_max_hp = Some(val);
                         }
@@ -8301,16 +8471,16 @@ fn run_raid_minion_lifecycle_on_port(
             let w2_died = w2.packets_from(w2_pk_seq).any(|p| p.opcode == Some(0x06) && decode_die(&p.body).is_ok_and(|d| d.object_id == w2_actor_id));
             return Err(fail_ev(
                 "boss 10375 did not settle in safe alive band (0 < hp <= 5%) before killing respawned minion 10376",
-                format!("boss_hp={boss_hp:?}/{boss_max_hp:?}, min_hp={min_boss_hp:?}, boss_tps={boss_tps}, boss_died_early={boss_died_early}, single_caster={prev_single_caster}, bss_enabled={bss_enabled}, w1_died={w1_died}, w2_died={w2_died}, revives=({w1_revives},{w2_revives}), casts=({w1_casts},{w2_casts}), msu=({w1_0x48},{w2_0x48}), af=({w1_0x25},{w2_0x25}), mp_refills={mp_refills}, w2_sys={last_w2_sys}"),
+                format!("boss_hp={boss_hp:?}/{boss_max_hp:?}, min_hp={min_boss_hp:?}, max_drop={max_single_drop}, boss_tps={boss_tps}, boss_died_early={boss_died_early}, single_caster={prev_single_caster}, bss_enabled={bss_enabled}, w1_died={w1_died}, w2_died={w2_died}, revives=({w1_revives},{w2_revives}), kiter_revives={kiter_revives}, kiter_heals={kiter_heals}, kiter_dead={kiter_dead}, casts=({w1_casts},{w2_casts}), msu=({w1_0x48},{w2_0x48}), af=({w1_0x25},{w2_0x25}), mp_refills={mp_refills}, w2_sys={last_w2_sys}"),
             ));
         }
         let boss_hp_after_lower = boss_hp;
-        // Restore both wizards to full HP/MP/CP (keeping c1 at spawn) and re-enable BSS D on w2
+        // Restore both wizards to full HP/MP/CP (keeping c1 and kiter at spawn) and re-enable BSS D on w2
         // before killing new_minion_oid; keep w1 BSS-off and 0x0e-gated so if healer minion 10377
         // heals boss 10375 > 6% HP during minion kill, w1 taps it safely back down without
         // overkilling, then re-enable BSS D on w1 immediately to finish boss inside <4.4s.
-        refresh_wiz(&mut w1, bx + 50, by, bz, w1_pk_seq).map_err(fail_msg)?;
-        refresh_wiz(&mut w2, bx - 50, by, bz, w2_pk_seq).map_err(fail_msg)?;
+        refresh_wiz(&mut w1, bx + 50, by, bz).map_err(fail_msg)?;
+        refresh_wiz(&mut w2, bx - 50, by, bz).map_err(fail_msg)?;
         w1.auto_soulshot(BLESSED_SPIRITSHOT_D_ID, false).map_err(fail_msg)?;
         w2.auto_soulshot(BLESSED_SPIRITSHOT_D_ID, true).map_err(fail_msg)?;
         w1.pump(Duration::from_millis(80));
@@ -8335,6 +8505,10 @@ fn run_raid_minion_lifecycle_on_port(
         let pm_started = Instant::now();
         let pm_deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < pm_deadline && pending_m_died_at.is_none() && !boss_died_before_m {
+            if !kiter_dead && last_kiter_aggro.elapsed() >= Duration::from_millis(3500) {
+                let _ = kiter.skill_use(SKILL_AGGRESSION, false, false);
+                last_kiter_aggro = Instant::now();
+            }
             if last_cast.elapsed() >= Duration::from_millis(700) {
                 let spell = fast_spells[fast_idx % fast_spells.len()];
                 fast_idx = fast_idx.saturating_add(1);
@@ -8358,9 +8532,44 @@ fn run_raid_minion_lifecycle_on_port(
                 w1_pm_wait_since = Instant::now();
                 last_w1_tap = Instant::now();
             }
+            let _ = kiter.poll_packet(Duration::from_millis(10));
             let _ = w1.poll_packet(Duration::from_millis(10));
             let _ = w2.poll_packet(Duration::from_millis(10));
-            let _ = c1.poll_packet(Duration::from_millis(60));
+            let _ = c1.poll_packet(Duration::from_millis(50));
+            for p in kiter.packets_from(kiter_pk_cur) {
+                kiter_pk_cur = p.seq.saturating_add(1);
+                update_actor_vitals(p, kiter_id, &mut kiter_hp, &mut kiter_max_hp, &mut kiter_dead);
+            }
+            if !kiter_dead
+                && kiter_hp > 0
+                && kiter_max_hp > 0
+                && u64::from(kiter_hp) * 100 < u64::from(kiter_max_hp) * 75
+            {
+                let ui = admin_set_level(&mut kiter, 28, timeout).map_err(fail_msg)?;
+                kiter_max_hp = u32::try_from(ui.max_hp).unwrap_or(kiter_max_hp);
+                kiter_hp = kiter_max_hp;
+                kiter_heals = kiter_heals.saturating_add(1);
+            }
+            if kiter_dead && kiter_revives < 4 {
+                kiter_revives = kiter_revives.saturating_add(1);
+                revive_after_hate_prune(&mut kiter).map_err(fail_msg)?;
+                admin_teleport_and_appear(
+                    &mut kiter,
+                    kiter_pos_step5.0,
+                    kiter_pos_step5.1,
+                    kiter_pos_step5.2,
+                    timeout,
+                )
+                .map_err(fail_msg)?;
+                let ui = admin_set_level(&mut kiter, 28, timeout).map_err(fail_msg)?;
+                kiter_max_hp = u32::try_from(ui.max_hp).unwrap_or(kiter_max_hp);
+                kiter_hp = kiter_max_hp;
+                kiter_dead = false;
+                select_target(&mut kiter, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
+                let _ = kiter.skill_use(SKILL_AGGRESSION, false, false);
+                last_kiter_aggro = Instant::now();
+                kiter_pk_cur = kiter.next_seq();
+            }
             for p in w1.packets_from(w1_pm_cur) {
                 w1_pm_cur = p.seq.saturating_add(1);
                 if p.opcode == Some(0x49)
@@ -8385,8 +8594,10 @@ fn run_raid_minion_lifecycle_on_port(
                     if su.object_id == new_minion_oid {
                         new_minion_hp = Some(v);
                     } else if su.object_id == b_oid {
+                        if boss_hp.is_some_and(|prev| v < prev) {
+                            w1_pm_waiting_hp = false;
+                        }
                         boss_hp = Some(v);
-                        w1_pm_waiting_hp = false;
                     }
                 }
                 if p.opcode == Some(0x06) && decode_die(&p.body).is_ok_and(|d| d.object_id == b_oid) {
@@ -8403,7 +8614,7 @@ fn run_raid_minion_lifecycle_on_port(
         if boss_died_before_m {
             return Err(fail_ev(
                 "boss 10375 died before respawned minion 10376 while countering healer minion 10377",
-                format!("boss_hp_after_lower={boss_hp_after_lower:?}, boss_hp={boss_hp:?}/{boss_max_hp:?}, boss_heals={boss_heals}"),
+                format!("boss_hp_after_lower={boss_hp_after_lower:?}, boss_hp={boss_hp:?}/{boss_max_hp:?}, boss_heals={boss_heals}, kiter_revives={kiter_revives}, kiter_heals={kiter_heals}, kiter_dead={kiter_dead}"),
             ));
         }
         let pm_elapsed_ms = pm_started.elapsed().as_millis();
@@ -8415,7 +8626,7 @@ fn run_raid_minion_lifecycle_on_port(
             let w2_died = w2.packets_from(w2_pm_seq).any(|p| p.opcode == Some(0x06) && p.body.len() >= 5 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == w2_id);
             return Err(fail_ev(
                 "failed to slay respawned minion 10376 immediately before boss death to arm pending_respawns",
-                format!("new_minion_oid={new_minion_oid}, minion_hp={new_minion_hp:?}, boss_hp={boss_hp:?}/{boss_max_hp:?}, w1_died={w1_died}, w2_died={w2_died}"),
+                format!("new_minion_oid={new_minion_oid}, minion_hp={new_minion_hp:?}, boss_hp={boss_hp:?}/{boss_max_hp:?}, w1_died={w1_died}, w2_died={w2_died}, kiter_revives={kiter_revives}, kiter_heals={kiter_heals}, kiter_dead={kiter_dead}"),
             ));
         };
         let surviving_minions: Vec<(i32, i32)> = live_minions
