@@ -3706,7 +3706,8 @@ fn check_new_1_3_dispel_cancel_bane_mass(
                 pp.skill_use(1085, false, false)?;
                 let _ = wait_for_effect(&mut staker, seq_st_ac, 1085, Duration::from_secs(6));
             }
-            admin_set_level(&mut pp, 52, timeout)?;
+            let pp_id = pp.actor_id().ok_or("missing pp actor_id")?;
+            admin_restore_mp(&mut pp, pp_id, timeout)?;
             select_target(&mut pp, tgt_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
             for sid in [1040, 1068, 1086, 1085] {
                 let seq_pp = pp.next_seq();

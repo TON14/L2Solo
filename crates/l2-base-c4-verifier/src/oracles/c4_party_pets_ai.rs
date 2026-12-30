@@ -5418,7 +5418,8 @@ fn check_new_2_10_pet_exp_3d_radius(
             admin_set_level(&mut pw_tank, 20, timeout)?;
             admin_change_class(&mut pw_tank, KNIGHT_CLASS_ID, timeout)?;
             admin_set_level(&mut pw_tank, 24, timeout)?;
-            admin_full_buff(&mut pw_tank, timeout)?;
+            // Intentionally unbuffed so admin_full_buff's Song of Vengeance (305, reflectDam=20) cannot
+            // deal unlogged reflected damage or steal the Stone Giant (378) kill from the party.
             admin_give_adena(&mut pw1, "HeadlessPw1", 500_000, timeout)?;
             // Use mob-free OPEN_FIELD_PET_WAR_SPOT so hostile Silent Horror (404) at STONE_GIANT_SPOT cannot kill pw1.
             admin_teleport_and_appear(&mut pw1, OPEN_FIELD_PET_WAR_SPOT.0, OPEN_FIELD_PET_WAR_SPOT.1, OPEN_FIELD_PET_WAR_SPOT.2, timeout)?;
@@ -9221,17 +9222,24 @@ fn check_new_4_5_aggro_delay_and_chase(
         let _ = c_test.wait_packet(seq_uneq, timeout, |p| p.opcode == Some(0x1b));
 
         // Stage 3: Live 3D chase range (4000) & |dZ| <= 500 gate with watcher parked near each fresh mob.
-        // Use a distinct stationary FELIM_SCOUT_ID per stage (excl_chase) so prior drift/damage cannot
-        // contaminate later stages; stand West (mob.x - 30) for East drop teleports (3D-drop/4150) so
-        // pre-teleport chase never shrinks the East gap below 4000u.
+        // Use a fresh non-drifted FELIM_SCOUT_ID for the tight 3D-drop boundary (20u 2D / 5.36u 3D margin),
+        // track live MoveToLocation (0x01) coordinates, and avoid stop_auto_attack's -60u West walk so
+        // 3D-drop cannot degenerate into a 2D >= 4000 check. Non-boundary stages use natural spawns first.
         let engage_wait = timeout.max(Duration::from_secs(14));
         let drop_wait = Duration::from_millis(4_500);
         let mut excl_chase: HashSet<i32> = HashSet::new();
-        let mut pick_chase_mob = |stage: &str, c_t: &mut C4WireClient, c_w: &mut C4WireClient, stand_dx: i32| -> Result<crate::wire_client::NpcInfoHeader, (String, Option<String>)> {
+        let mut picked_natural = false;
+        let mut pick_chase_mob = |stage: &str, c_t: &mut C4WireClient, c_w: &mut C4WireClient, excl: &mut HashSet<i32>, stand_dx: i32| -> Result<crate::wire_client::NpcInfoHeader, (String, Option<String>)> {
             admin_teleport_and_appear(c_t, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
             admin_teleport_and_appear(c_w, FELIM_SCOUT_SPOT.0 + 60, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
-            let m = match wait_for_mob(c_w, FELIM_SCOUT_ID, false, &excl_chase, 3500.0, timeout) {
-                Ok(found) => found,
+            let m = match wait_for_mob(c_w, FELIM_SCOUT_ID, false, excl, 3500.0, timeout) {
+                Ok(found) => {
+                    picked_natural = true;
+                    found
+                }
+                Err(e) if !picked_natural => {
+                    return Err(fail_ev(&format!("wait natural mob for {stage} chase probe failed"), e));
+                }
                 Err(_) => admin_spawn_npc(
                     c_w,
                     FELIM_SCOUT_ID,
@@ -9242,19 +9250,65 @@ fn check_new_4_5_aggro_delay_and_chase(
                 )
                 .map_err(|e| fail_ev(&format!("spawn fallback mob for {stage} chase probe failed"), e))?,
             };
-            excl_chase.insert(m.object_id);
+            excl.insert(m.object_id);
             admin_teleport_and_appear(c_t, m.x + stand_dx, m.y, m.z, timeout).map_err(fail_msg)?;
             admin_teleport_and_appear(c_w, m.x + 60, m.y, m.z, timeout).map_err(fail_msg)?;
             Ok(m)
         };
 
-        // Stage 3D-drop (diagonal positive control): 2D=3980 < 4000, |dZ|=450 <= 500, 3D=4005.36 >= 4000 -> MUST drop!
-        let mob_dd = pick_chase_mob("3D-drop", &mut c_test, &mut c_watch, -30)?;
-        if !engage_mob_until_attacked(&mut c_test, test_id, mob_dd.object_id, mob_dd.x, mob_dd.y, mob_dd.z, timeout, engage_wait) {
+        // Stage 3D-drop (diagonal positive control): fresh stationary mob at FELIM_SCOUT_SPOT, 0u stand offset,
+        // live 0x01 coordinate tracking, target_cancel() only (no walk -60).
+        // 2D=3980 < 4000, |dZ|=450 <= 500, 3D=4005.36 >= 4000 -> MUST drop!
+        admin_teleport_and_appear(&mut c_watch, FELIM_SCOUT_SPOT.0 + 60, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
+        let mob_dd = admin_spawn_npc(
+            &mut c_watch,
+            FELIM_SCOUT_ID,
+            FELIM_SCOUT_SPOT.0,
+            FELIM_SCOUT_SPOT.1,
+            FELIM_SCOUT_SPOT.2,
+            timeout,
+        )
+        .map_err(|e| fail_ev("spawn fresh mob for 3D-drop chase probe failed", e))?;
+        excl_chase.insert(mob_dd.object_id);
+        admin_teleport_and_appear(&mut c_test, mob_dd.x, mob_dd.y, mob_dd.z, timeout).map_err(fail_msg)?;
+        let _ = select_target(&mut c_test, mob_dd.object_id, mob_dd.x, mob_dd.y, mob_dd.z, timeout);
+        let seq_dd_t = c_test.next_seq();
+        let mut cursor_dd_w = c_watch.next_seq();
+        let mut mob_dd_live = (mob_dd.x, mob_dd.y, mob_dd.z);
+        let deadline_dd_eng = Instant::now() + engage_wait;
+        let mut last_dd_send = Instant::now() - Duration::from_secs(2);
+        let mut dd_attacked = false;
+        while Instant::now() < deadline_dd_eng {
+            if last_dd_send.elapsed() >= Duration::from_millis(1100) {
+                let _ = c_test.attack(mob_dd.object_id, mob_dd_live.0, mob_dd_live.1, mob_dd_live.2, false);
+                last_dd_send = Instant::now();
+            }
+            let _ = c_test.poll_packet(Duration::from_millis(120));
+            let _ = c_watch.poll_packet(Duration::from_millis(40));
+            for p in c_watch.packets_from(cursor_dd_w) {
+                cursor_dd_w = p.seq.saturating_add(1);
+                if p.opcode == Some(0x01)
+                    && let Some((oid, to, _from)) = decode_move_to_location(&p.body)
+                    && oid == mob_dd.object_id
+                {
+                    mob_dd_live = to;
+                }
+            }
+            if c_test
+                .packets_from(seq_dd_t)
+                .any(|p| attack_src_dest(&p.body) == Some((mob_dd.object_id, test_id)))
+            {
+                let _ = c_test.target_cancel();
+                dd_attacked = true;
+                break;
+            }
+        }
+        if !dd_attacked {
+            let _ = c_test.target_cancel();
             gaps.push("chase_setup_mob_diag_drop_did_not_attack_c_test".to_string());
         } else {
             let sw_dd = c_watch.next_seq();
-            admin_teleport_and_appear(&mut c_test, mob_dd.x + 3_980, mob_dd.y, mob_dd.z + 450, timeout).map_err(fail_msg)?;
+            admin_teleport_and_appear(&mut c_test, mob_dd_live.0 + 3_980, mob_dd_live.1, mob_dd_live.2 + 450, timeout).map_err(fail_msg)?;
             let d_dd = Instant::now() + drop_wait;
             let mut dropped_diag = false;
             while Instant::now() < d_dd {
@@ -9266,14 +9320,13 @@ fn check_new_4_5_aggro_delay_and_chase(
             }
             if !dropped_diag {
                 gaps.push(format!(
-                    "chase_3d_diag_4005_did_not_drop_target(mob=({},{},{}))",
-                    mob_dd.x, mob_dd.y, mob_dd.z
+                    "chase_3d_diag_4005_did_not_drop_target(mob_live={mob_dd_live:?})"
                 ));
             }
         }
 
         // Stage 3B (vertical positive control): |dZ| = 650 > 500 with horizontal=40 -> must drop (0x2c).
-        let mob_dz = pick_chase_mob("3B-dz", &mut c_test, &mut c_watch, 30)?;
+        let mob_dz = pick_chase_mob("3B-dz", &mut c_test, &mut c_watch, &mut excl_chase, 30)?;
         if !engage_mob_until_attacked(&mut c_test, test_id, mob_dz.object_id, mob_dz.x, mob_dz.y, mob_dz.z, timeout, engage_wait) {
             gaps.push("chase_setup_mob_dz_did_not_attack_c_test".to_string());
         } else {
@@ -9294,7 +9347,7 @@ fn check_new_4_5_aggro_delay_and_chase(
         }
 
         // Stage 3C (horizontal positive control): 2D=4150 >= 4000, dZ=0 -> must drop (0x2c).
-        let mob_4150 = pick_chase_mob("3C-4150", &mut c_test, &mut c_watch, -30)?;
+        let mob_4150 = pick_chase_mob("3C-4150", &mut c_test, &mut c_watch, &mut excl_chase, -30)?;
         if !engage_mob_until_attacked(&mut c_test, test_id, mob_4150.object_id, mob_4150.x, mob_4150.y, mob_4150.z, timeout, engage_wait) {
             gaps.push("chase_setup_mob_4150_did_not_attack_c_test".to_string());
         } else {
@@ -9315,7 +9368,7 @@ fn check_new_4_5_aggro_delay_and_chase(
         }
 
         // Stage 3A (negative control): 1800u horizontal (dZ=0) — must keep chasing (NOT drop at old 1500u!).
-        let mob_1800 = pick_chase_mob("3A-1800", &mut c_test, &mut c_watch, 30)?;
+        let mob_1800 = pick_chase_mob("3A-1800", &mut c_test, &mut c_watch, &mut excl_chase, 30)?;
         if !engage_mob_until_attacked(&mut c_test, test_id, mob_1800.object_id, mob_1800.x, mob_1800.y, mob_1800.z, timeout, engage_wait) {
             gaps.push("chase_setup_mob_1800_did_not_attack_c_test".to_string());
         } else {
@@ -9351,7 +9404,7 @@ fn check_new_4_5_aggro_delay_and_chase(
         }
 
         // Stage 3D-keep (diagonal negative control): fresh mob, 2D=3850 < 4000, |dZ|=400 <= 500, 3D=3870.7 < 4000 -> MUST keep chasing!
-        let mob2 = pick_chase_mob("3D-keep", &mut c_test, &mut c_watch, 30)?;
+        let mob2 = pick_chase_mob("3D-keep", &mut c_test, &mut c_watch, &mut excl_chase, 30)?;
         if !engage_mob_until_attacked(&mut c_test, test_id, mob2.object_id, mob2.x, mob2.y, mob2.z, timeout, engage_wait) {
             gaps.push("chase_setup_mob2_diag_keep_did_not_attack_c_test".to_string());
         } else {
