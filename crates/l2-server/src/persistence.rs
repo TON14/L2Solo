@@ -6578,11 +6578,18 @@ impl WorldStore {
                     "bot enchant replacement insert returned no row",
                 )
             })?;
-            tx.execute(
-                "UPDATE items SET equipped = 1, slot = ?1 WHERE id = ?2 AND characterId = ?3",
-                params![replace_slot, replacement.id, req.character_id],
-            )
-            .map_err(sql_err)?;
+            let reequipped = tx
+                .execute(
+                    "UPDATE items SET equipped = 1, slot = ?1 WHERE id = ?2 AND characterId = ?3",
+                    params![replace_slot, replacement.id, req.character_id],
+                )
+                .map_err(sql_err)?;
+            if reequipped != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "bot enchant replacement disappeared before re-equip",
+                ));
+            }
             let life_updated = tx
                 .execute(
                     "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 WHERE characterId = ?3",

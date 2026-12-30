@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use l2_bot_ai_core::combat_policy::rest_limits;
 use l2_bot_economy_core::craft_shop_enchant::{
     can_attempt_safe_enchant, category_of_kind, craft_station_at, is_safe_level, resolve_scroll,
-    safe_cap, scroll_enchants, valid_enchant_target, EnchantGrade, EquippedInstance,
+    scroll_enchants, valid_enchant_target, EnchantGrade, EquippedInstance,
     InventorySummaryItem, ItemCategory, SafeEnchantConfig, SafeEnchantState, ScrollTarget,
     ScrollType, CRAFT_STATION_COUNT, ENCHANT_SCROLLS, MAX_PUBLIC_RECIPES,
 };
@@ -215,6 +215,7 @@ fn plan_bot_enchant_request(
     enchant_cfg: &l2_items_core::enchant_rules::EnchantConfig,
     bot: &BotState,
     items: &[ItemRecord],
+    extra_reserve: i64,
     now_ms: i64,
     rng_seq: &mut u64,
 ) -> Option<BotEnchantRequest> {
@@ -278,8 +279,13 @@ fn plan_bot_enchant_request(
             continue;
         }
         let canonical_slot = crate::game_server::items::item_canonical_slot(world, item);
-        let safe_limit = safe_cap(cat, canonical_slot, &safe_cfg);
         let hard_max = max_enchant_for(ecat, enchant_cfg);
+        let raw_safe = if cat == ItemCategory::Armor && canonical_slot == 15 {
+            enchant_cfg.safe_max_full
+        } else {
+            enchant_cfg.safe_max
+        };
+        let safe_limit = raw_safe.max(0).min(hard_max);
         let target_cap = safe_limit
             .saturating_add(BOT_ENCHANT_OVER_STEPS)
             .min(hard_max);
@@ -350,7 +356,7 @@ fn plan_bot_enchant_request(
             }
             scroll_cost.saturating_add(replacement_cost)
         };
-        let personal_reserve = bot_enchant_personal_reserve(grade);
+        let personal_reserve = bot_enchant_personal_reserve(grade).max(extra_reserve);
         if bot.adena < personal_reserve.saturating_add(required_cost) {
             continue;
         }
@@ -4606,6 +4612,19 @@ impl LivingWorld {
             return;
         }
 
+        let leader_reserves: HashMap<i64, i64> = self
+            .clans
+            .iter()
+            .map(|clan| {
+                let level_up_reserve = clan_level_requirement(clan.level)
+                    .map(|req| req.adena)
+                    .unwrap_or(0);
+                (
+                    clan.leader_id,
+                    BOT_LEADER_PERSONAL_RESERVE.max(level_up_reserve),
+                )
+            })
+            .collect();
         let enchant_cfg = &config.enchant;
         let planned: Vec<(usize, String, BotEnchantRequest)> = {
             let Ok(st) = store.lock() else {
@@ -4618,11 +4637,13 @@ impl LivingWorld {
                 if items.is_empty() {
                     continue;
                 }
+                let extra_reserve = leader_reserves.get(&bot.id).copied().unwrap_or(0);
                 if let Some(req) = plan_bot_enchant_request(
                     world,
                     enchant_cfg,
                     bot,
                     &items,
+                    extra_reserve,
                     now_ms,
                     &mut self.enchant_rng_seq,
                 ) {
@@ -12759,7 +12780,7 @@ mod tests {
         let d_wpn_slot = world.item_wire[&d_wpn_id].slot as i32;
         let cold_wpn_item = equip_one(cold_id, d_wpn_id, &d_wpn_name, d_wpn_slot);
         let cold_full_item = equip_one(cold_id, d_full_id, &d_full_name, 15);
-        let _cold_ng_item = equip_one(cold_id, ng_wpn_id, &ng_wpn_name, 7);
+        let cold_ng_item = equip_one(cold_id, ng_wpn_id, &ng_wpn_name, 7);
         let hot_wpn_item = equip_one(hot_id, d_wpn_id, &d_wpn_name, d_wpn_slot);
         let shop_wpn_item = equip_one(shop_id, d_wpn_id, &d_wpn_name, d_wpn_slot);
         let poor_wpn_item = equip_one(poor_id, d_wpn_id, &d_wpn_name, d_wpn_slot);
@@ -13129,6 +13150,348 @@ mod tests {
             )
             .unwrap();
         assert!(full_enc_post_review >= 4, "reload/review must never downgrade +4 item");
+
+        // In-memory bot.adena matches persisted bot_life_state.adena after review, and NG stays +0.
+        let mage_idx = reloaded.by_id[&c_mage_bot_id];
+        assert_eq!(
+            reloaded.bots[mage_idx].adena,
+            bot_life_adena_in_db(&reopened, c_mage_bot_id)
+        );
+        let ng_enc_post_review: i64 = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT enchant FROM items WHERE id = ?1",
+                rusqlite::params![cold_ng_item],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ng_enc_post_review, 0, "NG item must remain unenchanted");
+
+        // 7. safe_max == 0 and safe_max_full == 0 must NOT silently fall back to 3 / 4.
+        let mut rng_seq = 0u64;
+        let zero_safe_cfg = l2_items_core::enchant_rules::EnchantConfig {
+            safe_max: 0,
+            safe_max_full: 0,
+            ..cfg.enchant
+        };
+        let d_wpn_rec = ItemRecord {
+            id: 9001,
+            self_id: d_wpn_id,
+            name: d_wpn_name.clone(),
+            amount: 1,
+            enchant: 0,
+            equipped: true,
+            slot: d_wpn_slot,
+            class1: 0,
+            class2: 0,
+        };
+        let mut test_bot = reloaded.bots[mage_idx].clone();
+        test_bot.adena = 10_000_000;
+        let req_zero_wpn = plan_bot_enchant_request(
+            &world,
+            &zero_safe_cfg,
+            &test_bot,
+            &[d_wpn_rec.clone()],
+            0,
+            now_ms,
+            &mut rng_seq,
+        )
+        .expect("plan with safe_max=0");
+        assert!(!req_zero_wpn.is_safe);
+        assert_eq!(req_zero_wpn.max_enchant, 3, "safe_max=0 caps over-enchant at 3, not 6");
+        let d_full_rec = ItemRecord {
+            id: 9002,
+            self_id: d_full_id,
+            name: d_full_name,
+            amount: 1,
+            enchant: 0,
+            equipped: true,
+            slot: 15,
+            class1: 0,
+            class2: 0,
+        };
+        let req_zero_full = plan_bot_enchant_request(
+            &world,
+            &zero_safe_cfg,
+            &test_bot,
+            &[d_full_rec],
+            0,
+            now_ms,
+            &mut rng_seq,
+        )
+        .expect("plan with safe_max_full=0");
+        assert!(!req_zero_full.is_safe);
+        assert_eq!(
+            req_zero_full.max_enchant, 3,
+            "safe_max_full=0 caps over-enchant at 3, not 7"
+        );
+
+        // 8. C+ magic weapon at +3 uses 40% chance; D-grade magic weapon at +3 uses 70% chance.
+        let c_mage_rec = ItemRecord {
+            id: 9003,
+            self_id: c_mage_id,
+            name: c_mage_name,
+            amount: 1,
+            enchant: 3,
+            equipped: true,
+            slot: mage_slot,
+            class1: 0,
+            class2: 0,
+        };
+        let req_c_mage = plan_bot_enchant_request(
+            &world,
+            &cfg.enchant,
+            &test_bot,
+            &[c_mage_rec],
+            0,
+            now_ms,
+            &mut rng_seq,
+        )
+        .expect("plan C+ magic weapon at +3");
+        assert!(!req_c_mage.is_safe);
+        assert_eq!(req_c_mage.chance_pct, 40.0);
+
+        if let Some((d_mage_id, d_mage_name, d_mage_slot)) = world
+            .item_wire
+            .iter()
+            .filter_map(|(&id, wire)| {
+                let meta = world.static_world.get_item_meta(id)?;
+                let tmpl = world.static_world.get_item(id)?;
+                if !meta.rank.eq_ignore_ascii_case("D") || !meta.kind.starts_with("Weapon.") {
+                    return None;
+                }
+                if !is_magic_weapon(
+                    id,
+                    crate::game_server::packets::rules_weapon_kind_id(&meta.kind),
+                    tmpl.p_atk,
+                    tmpl.m_atk,
+                ) {
+                    return None;
+                }
+                Some((id, wire.name.clone(), wire.slot as i32))
+            })
+            .min_by_key(|row| row.0)
+        {
+            let d_mage_rec = ItemRecord {
+                id: 9004,
+                self_id: d_mage_id,
+                name: d_mage_name,
+                amount: 1,
+                enchant: 3,
+                equipped: true,
+                slot: d_mage_slot,
+                class1: 0,
+                class2: 0,
+            };
+            let req_d_mage = plan_bot_enchant_request(
+                &world,
+                &cfg.enchant,
+                &test_bot,
+                &[d_mage_rec],
+                0,
+                now_ms,
+                &mut rng_seq,
+            )
+            .expect("plan D-grade magic weapon at +3");
+            assert!(!req_d_mage.is_safe);
+            assert_eq!(req_d_mage.chance_pct, 70.0);
+        }
+
+        // 9. Clan leader reserve refuses spending below BOT_LEADER_PERSONAL_RESERVE (1,000,000).
+        let mut leader_bot = test_bot.clone();
+        leader_bot.adena = 1_200_000;
+        let d_wpn_plus3 = ItemRecord {
+            enchant: 3,
+            ..d_wpn_rec.clone()
+        };
+        let leader_over_cost = 50_000 + d_wpn_price;
+        if leader_bot.adena < BOT_LEADER_PERSONAL_RESERVE + leader_over_cost {
+            assert!(
+                plan_bot_enchant_request(
+                    &world,
+                    &cfg.enchant,
+                    &leader_bot,
+                    &[d_wpn_plus3],
+                    BOT_LEADER_PERSONAL_RESERVE,
+                    now_ms,
+                    &mut rng_seq,
+                )
+                .is_none(),
+                "clan leader with 1.2M must refuse over-enchant that dips under 1M reserve"
+            );
+        }
+        let mut tight_leader = test_bot.clone();
+        tight_leader.adena = 1_040_000;
+        assert!(
+            plan_bot_enchant_request(
+                &world,
+                &cfg.enchant,
+                &tight_leader,
+                &[d_wpn_rec],
+                BOT_LEADER_PERSONAL_RESERVE,
+                now_ms,
+                &mut rng_seq,
+            )
+            .is_none(),
+            "clan leader with 1.04M must refuse 50k safe scroll that dips under 1M reserve"
+        );
+        // Verify review_bot_enchanting enforces leader reserve via self.clans too.
+        let leader_id = {
+            let mut b = make_bot(&world, &[], &reopened, 15, "human", 15, Some(35), now_ms, 78)
+                .expect("create leader bot");
+            b.phase = "cold".to_string();
+            b.adena = 1_040_000;
+            b.activity = "hunting".to_string();
+            let id = b.id;
+            {
+                let mut st = reopened.lock().unwrap();
+                st.upsert_bot_life_states(&[bot_life_row(&b, now_ms)]).unwrap();
+            }
+            rusqlite::Connection::open(&db_path)
+                .unwrap()
+                .execute("DELETE FROM items WHERE characterId = ?1", rusqlite::params![id])
+                .unwrap();
+            reloaded.add_bot(b);
+            id
+        };
+        let leader_wpn = {
+            let mut st = reopened.lock().unwrap();
+            let item = st
+                .add_item(
+                    leader_id,
+                    AddItemSpec {
+                        self_id: d_wpn_id,
+                        name: d_wpn_name.clone(),
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: false,
+                    },
+                )
+                .unwrap()
+                .into_iter()
+                .next()
+                .unwrap();
+            st.apply_equip_changes(
+                leader_id,
+                &[EquipStateChange {
+                    item_id: item.id,
+                    equipped: true,
+                    slot: d_wpn_slot,
+                }],
+            )
+            .unwrap();
+            item.id
+        };
+        reloaded.clans.push(SimClan {
+            id: 99_999,
+            name: "ReserveGuard".to_string(),
+            level: 2,
+            leader_id,
+            members: vec![leader_id],
+            founded_at: now_ms,
+            at_war_with: Vec::new(),
+        });
+        reloaded.review_bot_enchanting(&world, &cfg, &reopened, now_ms + 300_000);
+        let leader_enc: i64 = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT enchant FROM items WHERE id = ?1",
+                rusqlite::params![leader_wpn],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(leader_enc, 0, "review_bot_enchanting must honor clan leader 1M reserve");
+        assert_eq!(bot_life_adena_in_db(&reopened, leader_id), 1_040_000);
+
+        // 10. Immune items (hero weapon 6611 / hero circlet 6842) are rejected.
+        for immune_id in [6611u32, 6842u32] {
+            let immune_rec = ItemRecord {
+                id: 9010,
+                self_id: immune_id,
+                name: "Immune".to_string(),
+                amount: 1,
+                enchant: 0,
+                equipped: true,
+                slot: 7,
+                class1: 0,
+                class2: 0,
+            };
+            assert!(
+                plan_bot_enchant_request(
+                    &world,
+                    &cfg.enchant,
+                    &test_bot,
+                    &[immune_rec],
+                    0,
+                    now_ms,
+                    &mut rng_seq,
+                )
+                .is_none(),
+                "immune item {immune_id} must never be selected for bot enchanting"
+            );
+        }
+
+        // 11. Unequipped item and expected_enchant mismatch reject cleanly in atomic helper.
+        {
+            let mut st = reopened.lock().unwrap();
+            let unequipped_item = st
+                .add_item(
+                    cold_id,
+                    AddItemSpec {
+                        self_id: d_wpn_id,
+                        name: d_wpn_name,
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: false,
+                    },
+                )
+                .unwrap()
+                .into_iter()
+                .next()
+                .unwrap();
+            let cold_before = bot_life_adena_in_db_conn(&st, cold_id);
+            assert!(st
+                .bot_enchant_equipped_item_atomic(&BotEnchantRequest {
+                    character_id: cold_id,
+                    target_item_id: unequipped_item.id,
+                    target_self_id: d_wpn_id,
+                    expected_enchant: 0,
+                    scroll_cost: 50_000,
+                    replacement_cost: d_wpn_price,
+                    is_safe: true,
+                    roll_pct: 0.0,
+                    chance_pct: 100.0,
+                    max_enchant: 6,
+                    crystal_self_id: 1458,
+                    crystal_name: "Crystal: D-Grade".to_string(),
+                    crystal_amount: 0,
+                    live_adena_snapshot: Some(cold_before),
+                    now_ms,
+                })
+                .is_err());
+            assert!(st
+                .bot_enchant_equipped_item_atomic(&BotEnchantRequest {
+                    character_id: cold_id,
+                    target_item_id: cold_full_item,
+                    target_self_id: d_full_id,
+                    expected_enchant: 0, // stale vs actual >= 4
+                    scroll_cost: 6_000,
+                    replacement_cost: 50_000,
+                    is_safe: true,
+                    roll_pct: 0.0,
+                    chance_pct: 100.0,
+                    max_enchant: 7,
+                    crystal_self_id: 1458,
+                    crystal_name: "Crystal: D-Grade".to_string(),
+                    crystal_amount: 0,
+                    live_adena_snapshot: Some(cold_before),
+                    now_ms,
+                })
+                .is_err());
+            assert_eq!(bot_life_adena_in_db_conn(&st, cold_id), cold_before);
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
