@@ -265,7 +265,7 @@ const Q372_NPCS: &[i32] = &[
     Q372_PATRIN,
 ];
 const Q372_START_NPCS: &[i32] = &[Q372_WALDERAL];
-const Q372_KILL_NPCS: &[i32] = &[817, 821, 825, 829, 1062, 1069];
+const Q372_KILL_NPCS: &[i32] = &[817, 821, 825, 829, 1062, 1063, 1069];
 const Q372_REVELATION_NPCS: &[i32] = &[Q372_CLAUDIA, Q372_DESMOND];
 
 const Q372_BLUEPRINTS: &[i32] = &[
@@ -564,7 +564,7 @@ fn q372_on_kill(
         825 => (Q372_RED_PAPYRUS, 460),
         829 => (Q372_BLUE_PAPYRUS, 400),
         1069 => (Q372_BLACK_PAPYRUS, 250),
-        1062 => (Q372_WHITE_PAPYRUS, 250),
+        1062 | 1063 => (Q372_WHITE_PAPYRUS, 250),
         _ => return MidQuestOutcome::none(),
     };
     if rng_int(1000, rng()) >= chance {
@@ -1322,6 +1322,47 @@ pub fn on_abort(id: i32, _ctx: &MidQuestContext) -> MidQuestOutcome {
     out
 }
 
+/// Returns the deduplicated catalog of non-quest reward item IDs granted by `id`.
+pub fn reward_items(id: i32) -> Vec<i32> {
+    let mut items = Vec::new();
+    match id {
+        358 => items.extend_from_slice(Q358_REWARDS),
+        372 => {
+            items.push(ADENA_ITEM_ID);
+            for &(_, _, bp, gp, hp, br, gr, hr) in Q372_BLUEPRINT_SETS {
+                items.extend_from_slice(&[bp, gp, hp, br, gr, hr]);
+            }
+        }
+        375 => items.extend_from_slice(Q375_REWARDS),
+        376 => {
+            for &(_, _, _, rewards) in Q376_BOOKS {
+                items.extend_from_slice(rewards);
+            }
+        }
+        377 => {
+            for &(_, _, _, rewards) in Q377_BOOKS {
+                items.extend_from_slice(rewards);
+            }
+        }
+        _ => {}
+    }
+    items.sort_unstable();
+    items.dedup();
+    items
+}
+
+/// Minimum player level required to start `id`.
+pub fn min_level(id: i32) -> Option<i32> {
+    match id {
+        358 => Some(Q358_MIN_LEVEL),
+        372 => Some(Q372_MIN_LEVEL),
+        375 => Some(Q375_MIN_LEVEL),
+        376 => Some(Q376_MIN_LEVEL),
+        377 => Some(Q377_MIN_LEVEL),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1455,6 +1496,7 @@ mod tests {
             (829, 5967),
             (1069, 5968),
             (1062, 5969),
+            (1063, 5969),
         ] {
             let k = on_kill(372, &c, mob, &mut fixed_rng(0.0));
             assert_cond_in_set(&k, &[1, 2]);

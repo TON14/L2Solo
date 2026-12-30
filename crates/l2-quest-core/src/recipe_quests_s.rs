@@ -557,6 +557,48 @@ pub fn on_abort(id: i32, ctx: &ActorContext) -> QuestStepSpec {
     step(QuestStatus::Created, BTreeMap::new(), takes, Vec::new())
 }
 
+/// Returns the deduplicated catalog of non-quest reward item IDs granted by `id`.
+pub fn reward_items(id: i32) -> Vec<i32> {
+    let mut items = Vec::new();
+    match id {
+        619 => {
+            items.extend(S_WEAPON_RECIPES_60.iter().map(|&(rid, _)| rid));
+        }
+        620 => {
+            items.push(ADENA_ITEM_ID);
+            items.extend(S_WEAPON_RECIPES_60.iter().map(|&(rid, _)| rid));
+            items.extend(SEALED_BOX_BASIC_MATS.iter().map(|&(iid, _, _)| iid));
+            items.extend(SEALED_BOX_ADVANCED_MATS.iter().map(|&(iid, _, _)| iid));
+            items.extend(SEALED_BOX_S_PARTS.iter().map(|&(iid, _)| iid));
+            items.extend_from_slice(&[959, 960]);
+        }
+        621 | 622 => {
+            items.extend_from_slice(&[
+                ADENA_ITEM_ID,
+                ITEM_HASTE_POTION,
+                ITEM_REC_TATEOSSIAN_EARRING_70,
+                ITEM_REC_TATEOSSIAN_RING_70,
+                ITEM_REC_TATEOSSIAN_NECKLACE_70,
+            ]);
+        }
+        _ => {}
+    }
+    items.sort_unstable();
+    items.dedup();
+    items
+}
+
+/// Minimum player level required to start `id`.
+pub fn min_level(id: i32) -> Option<i32> {
+    match id {
+        619 => Some(Q619_MIN_LEVEL),
+        620 => Some(Q620_MIN_LEVEL),
+        621 => Some(Q621_MIN_LEVEL),
+        622 => Some(Q622_MIN_LEVEL),
+        _ => None,
+    }
+}
+
 // =========================================================================
 // Q619: Relics of the Old Empire (Ghost of Adventurer, 8538)
 // =========================================================================
