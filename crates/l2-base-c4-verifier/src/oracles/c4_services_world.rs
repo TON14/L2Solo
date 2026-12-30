@@ -11418,8 +11418,9 @@ fn latest_abn_entries(c: &C4WireClient) -> Vec<(i32, i16, i32)> {
         .unwrap_or_default()
 }
 
-/// Cleanses Paralysis (4117) via Bishop Purify (1018) when a healer is available and waits
-/// out short Shock (4072/4073) so `Action (0x04)` is not rejected with `ActionFailed (0x25)`.
+/// Cleanses Paralysis (4117) via Bishop Purify (1018) with bounded cooldown retries when a
+/// healer is available, and waits out short Shock (4072/4073) so `Action (0x04)` is not
+/// rejected with `ActionFailed (0x25)`.
 fn clear_cc_debuffs(
     c: &mut C4WireClient,
     actor_id: i32,
@@ -11430,21 +11431,67 @@ fn clear_cc_debuffs(
     if latest_abn_entries(c).iter().any(|&(sid, _, _)| sid == 4117)
         && let Some(h) = healer.as_deref_mut()
     {
-        let seq_pur = c.next_seq();
-        h.skill_use(1018, false, false)?;
-        let _ = c
-            .wait_packet(seq_pur, timeout.max(Duration::from_secs(10)), |p| {
-                p.opcode == Some(0x7f)
-                    && decode_abnormal_status_entries(&p.body)
-                        .is_ok_and(|es| !es.iter().any(|&(sid, _, _)| sid == 4117))
-            })
-            .map_err(|e| {
-                format!(
-                    "Bishop Purify (1018) did not cleanse Paralysis (4117): {e} abns={:?}",
+        let purify_budget = timeout.max(Duration::from_secs(20));
+        let deadline = Instant::now() + purify_budget;
+        let mut next_purify_at = Instant::now();
+        let mut last_attempt_note = String::new();
+        while latest_abn_entries(c).iter().any(|&(sid, _, _)| sid == 4117) {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "Bishop Purify (1018) did not cleanse Paralysis (4117) within {purify_budget:?}: last={last_attempt_note} abns={:?}",
                     latest_abn_entries(c)
-                )
-            })?;
-        h.pump(Duration::from_millis(200));
+                ));
+            }
+            if Instant::now() < next_purify_at {
+                let _ = c.poll_packet(Duration::from_millis(120));
+                let _ = h.poll_packet(Duration::from_millis(40));
+                continue;
+            }
+            let seq_h = h.next_seq();
+            let seq_c = c.next_seq();
+            h.skill_use(1018, false, false)?;
+            let h_ack = h.wait_packet(seq_h, timeout.min(Duration::from_secs(3)), |p| {
+                p.opcode == Some(0x25)
+                    || (p.opcode == Some(0x48)
+                        && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1018))
+            });
+            match h_ack {
+                Ok(pkt) if pkt.opcode == Some(0x48) => {
+                    let (hit_ms, reuse_ms) = decode_magic_skill_use(&pkt.body)
+                        .map(|m| {
+                            let h_ms = u64::try_from(m.hit_time_ms.max(0)).unwrap_or(4000).clamp(200, 8000);
+                            let r_ms = u64::try_from(m.reuse_ms.max(0)).unwrap_or(15_000).clamp(h_ms, 20_000);
+                            (h_ms, r_ms)
+                        })
+                        .unwrap_or((4000, 15_000));
+                    next_purify_at = Instant::now() + Duration::from_millis(reuse_ms + 300);
+                    let wait_res = c.wait_packet(
+                        seq_c,
+                        Duration::from_millis(hit_ms + 1500).min(deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(200))),
+                        |p| {
+                            p.opcode == Some(0x7f)
+                                && decode_abnormal_status_entries(&p.body)
+                                    .is_ok_and(|es| !es.iter().any(|&(sid, _, _)| sid == 4117))
+                        },
+                    );
+                    last_attempt_note = match wait_res {
+                        Ok(_) => "cleansed".to_string(),
+                        Err(e) => format!("cast_0x48_no_clear({e})"),
+                    };
+                    h.pump(Duration::from_millis(200));
+                }
+                Ok(_) => {
+                    last_attempt_note = "purify_0x25_cooldown_or_rejected".to_string();
+                    next_purify_at = Instant::now() + Duration::from_millis(1000);
+                    let _ = c.poll_packet(Duration::from_millis(120));
+                }
+                Err(e) => {
+                    last_attempt_note = format!("purify_no_ack({e})");
+                    next_purify_at = Instant::now() + Duration::from_millis(500);
+                    let _ = c.poll_packet(Duration::from_millis(120));
+                }
+            }
+        }
     }
     if let Some((_, _, stun_dur)) = latest_abn_entries(c)
         .iter()
@@ -11499,15 +11546,18 @@ fn kill_spawned_quest_mob(
         .map(|u| i64::from(u.max_hp))
         .unwrap_or(0);
     if let Some(h) = healer.as_deref_mut() {
-        let _ = admin_teleport_and_appear(h, mx + 45, my, mz, timeout);
+        admin_teleport_and_appear(h, mx + 45, my, mz, timeout)
+            .map_err(|e| format!("healer teleport for quest mob {template_id}: {e}"))?;
         h.pump(Duration::from_millis(200));
         let (tx, ty, tz) = c.actor_loc();
-        let _ = select_target(h, actor_id, tx, ty, tz, timeout);
+        select_target(h, actor_id, tx, ty, tz, timeout)
+            .map_err(|e| format!("healer select actor {actor_id} for quest mob {template_id}: {e}"))?;
     }
     let seq_kill = c.next_seq();
     let mut last_sel_err = None;
     for attempt in 0..3 {
-        let _ = clear_cc_debuffs(c, actor_id, healer.as_deref_mut(), tank_max_hp, timeout);
+        clear_cc_debuffs(c, actor_id, healer.as_deref_mut(), tank_max_hp, timeout)
+            .map_err(|e| format!("clear CC before selecting quest mob {template_id} oid={oid}: {e}"))?;
         match select_target(c, oid, mx, my, mz, timeout) {
             Ok(()) => {
                 last_sel_err = None;
@@ -13241,10 +13291,16 @@ fn complete_q235_via_live_rpcs(
             1090,
             mob,
             &mut excluded_1090,
-            60,
+            90,
             timeout,
             Some(healer),
         );
+        if kill_res.is_ok() {
+            // Evacuate `cli` out of Antharas Lair immediately before evacuating `healer` so
+            // lingering aggro mobs cannot kill `cli` unhealed between the two teleports.
+            admin_teleport_and_appear(cli, jar_spot.0, jar_spot.1, jar_spot.2, timeout)
+                .map_err(fail_msg)?;
+        }
         let _ = admin_teleport_and_appear(
             healer,
             DEVIL_POISON_OUTSIDE_SPOT.0,
@@ -13281,11 +13337,9 @@ fn complete_q235_via_live_rpcs(
             bg_errs.join(" | "),
         ));
     }
-    // Leave Antharas Lair before toggling off defensive stances or unequipping S-grade gear.
-    admin_teleport_and_appear(cli, jar_spot.0, jar_spot.1, jar_spot.2, timeout).map_err(fail_msg)?;
-    // If Bloody Guardian (1090) landed Paralysis (4117, 120s) or nearby mobs landed Shock
-    // (4072/4073, 9s), cleanse Paralysis authentically with Bishop Purify (1018) and wait
-    // out any short Shock before toggling stances, unequipping gear, or talking to 8149.
+    // `cli` is already at `jar_spot`; cleanse Paralysis (4117, 120s) authentically with Bishop
+    // Purify (1018) and wait out short Shock (4072/4073, 9s) before toggling stances,
+    // unequipping gear, or talking to 8149.
     if latest_abn_entries(cli).iter().any(|&(sid, _, _)| sid == 4117) {
         admin_teleport_and_appear(healer, jar_spot.0 + 35, jar_spot.1, jar_spot.2, timeout)
             .map_err(fail_msg)?;

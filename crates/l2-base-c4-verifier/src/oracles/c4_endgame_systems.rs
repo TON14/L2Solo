@@ -11489,7 +11489,10 @@ fn sow_and_harvest_dark_coda_live(
         if harvested_qty > 0 {
             break;
         }
-        mob_diag.push(format!("oid={} tpl={} d={:.0} sow=ok kill=ok hv=0 ops={:?} msgs={:?}", ni.object_id, ni.template_id, dist, hv_ops, hv_msgs));
+        mob_diag.push(format!(
+            "oid={} tpl={} d={dist:.0}->{dist_after:.0} tp={tp_used} sow=ok kill=ok hv=0 ops={hv_ops:?} msgs={hv_msgs:?}",
+            ni.object_id, ni.template_id
+        ));
     }
     if harvested_qty <= 0 {
         return Err(fail_ev(
@@ -13048,7 +13051,9 @@ fn measure_regen_in_hall(
                 }
             }
             if attacker.packets_from(seq_atk_start).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid))
-                || victim.packets_from(seq_dmg).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid))
+                || victim.packets_from(seq_dmg).any(|p| {
+                    decode_die(&p.body).is_ok_and(|d| d.object_id == attacker_oid || d.object_id == victim_oid)
+                })
             {
                 break;
             }
@@ -13056,13 +13061,22 @@ fn measure_regen_in_hall(
         if !atk_stopped {
             let _ = crate::oracles::parity_helpers::stop_auto_attack(attacker, OPEN_FIELD_COMBAT_SPOT);
         }
+        if victim.packets_from(seq_dmg).any(|p| decode_die(&p.body).is_ok_and(|d| d.object_id == victim_oid)) {
+            return Err(fail_msg("victim died while lowering HP/MP before Moonstone Hall regen probe"));
+        }
         attacker.pump(Duration::from_millis(250));
         // Burn extra MP right before entering Moonstone Hall respecting Wind Strike (1177)
         // reuse cooldown / 0x48 until cur_mp + MIN_MP_DEFICIT <= max_mp is confirmed.
         let mut cur_mp_now = cur_mp_seen;
         let refresh_mp = |victim: &C4WireClient, cur_mp_now: &mut u32, max_mp_seen: &mut u32| {
             for p in victim.packets_from(seq_dmg) {
-                if p.opcode == Some(0x0e)
+                if p.opcode == Some(0x04)
+                    && let Ok(ui) = decode_user_info(&p.body)
+                    && ui.actor_id == victim_oid
+                {
+                    *max_mp_seen = (*max_mp_seen).max(u32::try_from(ui.max_mp).unwrap_or(0));
+                    *cur_mp_now = u32::try_from(ui.mp).unwrap_or(0);
+                } else if p.opcode == Some(0x0e)
                     && let Ok(su) = decode_status_update(&p.body)
                     && su.object_id == victim_oid
                 {

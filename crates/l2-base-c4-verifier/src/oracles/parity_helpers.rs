@@ -250,7 +250,18 @@ pub(crate) fn admin_teleport_and_appear(
             p.opcode == Some(0x28)
                 && decode_teleport_to_location(&p.body).is_ok_and(|tp| tp.target_id == actor_id)
         })
-        .map_err(|e| format!("admin-teleport ({x},{y},{z}) wait 0x28: {e}"))?;
+        .map_err(|e| {
+            let ops: Vec<String> = client
+                .packets_from(seq)
+                .filter_map(|p| p.opcode.map(|op| format!("0x{op:02x}")))
+                .collect();
+            let died = client.packet_log().iter().rev().any(|p| {
+                p.opcode == Some(0x06)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == actor_id
+            });
+            format!("admin-teleport ({x},{y},{z}) wait 0x28: {e} (actor_id={actor_id} died={died} observed_ops={ops:?})")
+        })?;
     let tp = decode_teleport_to_location(&tp_pkt.body)
         .map_err(|e| format!("decode TeleportToLocation: {e}"))?;
     if dist_2d(tp.x, tp.y, x, y) > 100.0 {
