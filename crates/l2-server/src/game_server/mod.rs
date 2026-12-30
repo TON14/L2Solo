@@ -2937,6 +2937,7 @@ impl GameServer {
             state.ground_items.clear();
             state.hot_world.clear();
             state.aoi_grid.clear();
+            bots::flush_on_shutdown(&mut state.sim.living, &self.runtime.store);
             bots::clear_visibility(&mut state.sim.living);
             state.last_committed_pos.clear();
         }
