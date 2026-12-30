@@ -1631,9 +1631,9 @@ impl QuestHandler for MidQuestHandler {
         self.meta.kill_npcs
     }
     fn client_journal(&self) -> bool {
-        // Keep internal tutorial quest state in runtime/DB while omitting
-        // client-absent tutorial IDs from QuestList (0x80).
-        !matches!(self.id, 201..=208 | 255)
+        // Keep internal tutorial and Seven Signs oracle-return quest state in
+        // runtime/DB while omitting NA/EN C4 656 client-absent IDs from QuestList (0x80).
+        !matches!(self.id, 201..=208 | 255 | 507)
     }
     fn attack_npcs(&self) -> &[i32] {
         mid_quest::attack_npcs(self.id)

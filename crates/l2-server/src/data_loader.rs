@@ -9163,7 +9163,7 @@ mod tests {
             assert!(world.npc_templates.contains_key(&id), "service NPC {id} must exist");
         }
         assert_eq!(world.npc_templates.get(&90001).unwrap().display_id, Some(8126));
-        assert_eq!(world.npc_templates.get(&90002).unwrap().display_id, Some(8833));
+        assert_eq!(world.npc_templates.get(&90002).unwrap().display_id, Some(8735));
         assert!(
             world.npc_spawns.iter().any(|a| a.spawns.iter().any(|s| s.self_id == 90002)),
             "Surveyor Mara (90002) spawn must be present for Q1012/Q1013"
@@ -9794,5 +9794,167 @@ mod tests {
         assert_eq!(world.npc_aggro_ranges.get(&12899).copied(), Some(2048.0));
         assert_eq!(world.npc_aggro_ranges.get(&12372).copied(), Some(500.0));
         assert_eq!(world.npc_aggro_ranges.get(&12012).copied(), Some(500.0));
+    }
+
+    #[test]
+    fn na_en_c4_656_npc_display_ids_and_pc_cafe_item_isolation() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world = LoadedWorldData::load_from_dir(&dir).expect("load world data");
+
+        // Every loaded NPC template (spawned or unspawned) must resolve to an effective
+        // NA/EN C4 656 client template ID (non-zero, present in npc_templates, never
+        // CN/KR-only 8775..=8842 or custom >= 90000), preventing fallback giant white
+        // rabbits in clean NA/EN C4 656 clients.
+        let mut bad_display: Vec<(u32, u32)> = Vec::new();
+        for (&self_id, tmpl) in &world.npc_templates {
+            let eff = tmpl.display_id.unwrap_or(self_id);
+            if eff == 0
+                || !world.npc_templates.contains_key(&eff)
+                || (8775..=8842).contains(&eff)
+                || eff >= 90_000
+            {
+                bad_display.push((self_id, eff));
+            }
+        }
+        assert!(
+            bad_display.is_empty(),
+            "NPC templates must resolve to NA/EN C4 656 client IDs (no fallback rabbits): {bad_display:?}"
+        );
+
+        // All 67 town Adventurer Guildsmen (8775..=8841) must use NA/EN models 8729..=8738
+        // and kind="Adventurer" so talking opens Raid Boss & Quest info (not PC-Cafe teleports).
+        for id in 8775u32..=8841 {
+            let tmpl = world
+                .npc_templates
+                .get(&id)
+                .unwrap_or_else(|| panic!("missing Adventurer Guildsman template {id}"));
+            let disp = tmpl
+                .display_id
+                .unwrap_or_else(|| panic!("Adventurer Guildsman {id} missing displayId"));
+            assert!(
+                (8729..=8738).contains(&disp),
+                "Adventurer Guildsman {id} displayId {disp} must be in NA/EN C4 8729..=8738"
+            );
+            assert_eq!(
+                tmpl.kind, "Adventurer",
+                "Adventurer Guildsman {id} must have kind=Adventurer"
+            );
+        }
+
+        // CN/KR PC-Cafe accessories (7839..=7849) absent from NA/EN C4 itemname-e.dat must
+        // never be obtainable via mob drops, spoils, starter gear, NPC shops, multisell,
+        // extractables, or recipes.
+        let is_pc_cafe_item = |id: i64| (7839..=7849).contains(&id);
+        for ord in 0..world.static_world.reward_rows_len() {
+            let rew = world.static_world.get_reward_by_ordinal(ord).unwrap();
+            for g in &rew.rewards {
+                for it in &g.items {
+                    assert!(
+                        !is_pc_cafe_item(i64::from(it.item_id)),
+                        "NPC {} drops CN/KR item {}",
+                        rew.npc_id,
+                        it.item_id
+                    );
+                }
+            }
+            for g in &rew.spoils {
+                for it in &g.items {
+                    assert!(
+                        !is_pc_cafe_item(i64::from(it.item_id)),
+                        "NPC {} spoils CN/KR item {}",
+                        rew.npc_id,
+                        it.item_id
+                    );
+                }
+            }
+        }
+        for (&class_id, items) in &world.starter_items {
+            for it in items {
+                assert!(
+                    !is_pc_cafe_item(i64::from(it.self_id)),
+                    "Class {class_id} starter gear includes CN/KR item {}",
+                    it.self_id
+                );
+            }
+        }
+        for entry in l2_items_core::npc_shop_buy_lists::all_entries() {
+            assert!(
+                !is_pc_cafe_item(i64::from(entry.self_id)),
+                "NPC shop sells CN/KR item {}",
+                entry.self_id
+            );
+        }
+        for fb in l2_items_core::npc_shop_buy_lists_data::FALLBACK_SHOPS {
+            for entry in l2_items_core::npc_shop_buy_lists::fetch_fallback(fb.key) {
+                assert!(
+                    !is_pc_cafe_item(i64::from(entry.self_id)),
+                    "Fallback shop {} sells CN/KR item {}",
+                    fb.key,
+                    entry.self_id
+                );
+            }
+        }
+        for &list_id in l2_items_core::multisell::CATALOG_LIST_IDS {
+            if let Some(list) = l2_items_core::multisell::fetch_list(list_id) {
+                for entry in &list.entries {
+                    assert!(
+                        !is_pc_cafe_item(i64::from(entry.result.self_id)),
+                        "Multisell {list_id} produces CN/KR item {}",
+                        entry.result.self_id
+                    );
+                    for it in entry.extra_results.iter().chain(entry.required.iter()) {
+                        assert!(
+                            !is_pc_cafe_item(i64::from(it.self_id)),
+                            "Multisell {list_id} references CN/KR item {}",
+                            it.self_id
+                        );
+                    }
+                }
+            }
+        }
+        for entry in l2_items_core::multisell::town_blacksmith_dual_swords() {
+            assert!(!is_pc_cafe_item(i64::from(entry.result.self_id)));
+            for it in entry.extra_results.iter().chain(entry.required.iter()) {
+                assert!(!is_pc_cafe_item(i64::from(it.self_id)));
+            }
+        }
+        for (&rid, rec) in &world.recipes_by_id {
+            assert!(
+                !is_pc_cafe_item(i64::from(rec.recipe_item_id)),
+                "Recipe {rid} uses CN/KR item {}",
+                rec.recipe_item_id
+            );
+            assert!(
+                !is_pc_cafe_item(i64::from(rec.product_id)),
+                "Recipe {rid} crafts CN/KR item {}",
+                rec.product_id
+            );
+            for mat in rec.materials.iter().chain(rec.npc_fee.iter()) {
+                assert!(
+                    !is_pc_cafe_item(i64::from(mat.self_id)),
+                    "Recipe {rid} material/fee uses CN/KR item {}",
+                    mat.self_id
+                );
+            }
+        }
+        for (&ext_id, ext) in &world.extractable_items {
+            assert!(!is_pc_cafe_item(i64::from(ext_id)), "Extractable item {ext_id} is CN/KR");
+            for grp in &ext.products {
+                if let Some(s) = &grp.single {
+                    assert!(
+                        !is_pc_cafe_item(i64::from(s.self_id)),
+                        "Extractable {ext_id} yields CN/KR item {}",
+                        s.self_id
+                    );
+                }
+                for it in &grp.items {
+                    assert!(
+                        !is_pc_cafe_item(i64::from(it.self_id)),
+                        "Extractable {ext_id} yields CN/KR item {}",
+                        it.self_id
+                    );
+                }
+            }
+        }
     }
 }
