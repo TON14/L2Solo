@@ -693,6 +693,8 @@ fn class_passive_skills(world: &LoadedWorldData, class_id: u32, level: i32) -> V
 
 fn fallback_character(bot: &BotState, world: &LoadedWorldData) -> CharacterRecord {
     let passive_skills = class_passive_skills(world, bot.class_id, bot.level);
+    let (face, hair, hair_color) =
+        super::bot_visuals::deterministic_bot_appearance(bot.id, bot.sex);
     CharacterRecord {
         id: bot.id,
         username: bot.account.clone(),
@@ -701,9 +703,9 @@ fn fallback_character(bot: &BotState, world: &LoadedWorldData) -> CharacterRecor
         class_id: bot.class_id as i32,
         race: bot.race,
         sex: bot.sex,
-        face: 0,
-        hair: 0,
-        hair_color: 0,
+        face,
+        hair,
+        hair_color,
         level: bot.level.max(1),
         exp: bot.exp,
         sp: bot.sp,
@@ -1414,6 +1416,12 @@ pub(super) fn refresh_bot_clan_view(
     }
     if let Some(view) = state.sim.living.bot_visibility.views.get_mut(&bot_id) {
         view.view.clan_id = clan_id;
+        if clan_id == 0 {
+            view.view.clan_crest_id = 0;
+            view.view.clan_large_crest_id = 0;
+            view.view.clan_ally_id = 0;
+            view.view.clan_ally_crest_id = 0;
+        }
     }
     broadcast_bot_refresh(state, bot_id, outbound);
 }
@@ -2475,6 +2483,7 @@ pub(super) fn sync_visible_bots(
         bots,
         by_id,
         clans,
+        clan_crest_cache,
         bot_visibility,
         ..
     } = &mut sim.living;
@@ -2500,6 +2509,13 @@ pub(super) fn sync_visible_bots(
                     || cached.view.clan_id != bot.clan_id
                     || cached.view.class_id
                         != i32::try_from(bot.class_id).unwrap_or(cached.view.class_id)
+                    || clan_crest_cache
+                        .get(&bot.clan_id)
+                        .is_some_and(|&(crest_id, ally_id, ally_crest_id)| {
+                            cached.view.clan_crest_id != crest_id
+                                || cached.view.clan_ally_id != ally_id
+                                || cached.view.clan_ally_crest_id != ally_crest_id
+                        })
             }
             None => true,
         };
