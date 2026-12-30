@@ -3563,12 +3563,32 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     let cast = decode_magic_skill_use(&cast_pkt.body).map_err(|e| format!("decode mob 0x48: {e:?}"))?;
 
                     // (d) Spawn-home territory leash: pull regular Raid Boss Pan Dryad (10019, Lv25) > 1500u from home
-                    // in two <1500u hops so it exceeds RAID_BOSS_LEASH_RANGE (1500u) and teleports home (0x28).
+                    // in two <1500u hops along the unobstructed north corridor (20_23.l2j: x=7288..7480 open,
+                    // y=169433..167433; x=7224 has blocked nswe=0xd/0x9 at y=167545, 167513, and straight west
+                    // crosses a blocked ridge at x=5912..5848) so it exceeds RAID_BOSS_LEASH_RANGE (1500u)
+                    // and teleports home (0x28). Gear Lv25 bait with D-grade armor + Fighter MELEE_BUFFS (no reflect 305).
                     admin_set_level_wait(&mut ai_cli, 25, timeout)?;
+                    crate::oracles::parity_helpers::admin_give_adena(&mut ai_cli, CHAR_AI, 2_000_000, timeout)?;
+                    for armor_id in [352, 2378, 2411, 2425, 2449, 2493] {
+                        if let Some(it) = crate::oracles::parity_helpers::admin_shop_buy(
+                            &mut ai_cli,
+                            "armor-d",
+                            armor_id,
+                            1,
+                            timeout,
+                        )?
+                        .into_iter()
+                        .find(|i| i.item_id == armor_id)
+                        {
+                            ai_cli.use_item(it.object_id)?;
+                        }
+                    }
+                    crate::oracles::parity_helpers::admin_full_buff(&mut ai_cli, timeout)?;
+                    ai_cli.pump(Duration::from_millis(200));
                     teleport_and_appear(&mut ai_cli, PAN_DRYAD_SPOT.0, PAN_DRYAD_SPOT.1, PAN_DRYAD_SPOT.2, timeout)?;
                     let boss = wait_for_mob(&mut ai_cli, PAN_DRYAD_RB_ID, false, &killed_ids, 2500.0, timeout)?;
                     let home = (boss.x, boss.y, boss.z);
-                    teleport_and_appear(&mut ai_cli, home.0.saturating_sub(80), home.1, home.2, timeout)?;
+                    teleport_and_appear(&mut ai_cli, home.0, home.1.saturating_sub(80), home.2, timeout)?;
                     let seq_rb = ai_cli.next_seq();
                     ai_cli.attack(boss.object_id, home.0, home.1, home.2, false)?;
                     ai_cli
@@ -3577,11 +3597,24 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                 || decode_attack_header(&p.body).is_some_and(|(s, d, _, _)| s == boss.object_id && d == ai_id)
                         })
                         .map_err(|e| format!("Pan Dryad ({PAN_DRYAD_RB_ID}, obj={}) did not engage: {e}", boss.object_id))?;
-                    let hop1_x = home.0.saturating_sub(900);
-                    teleport_and_appear(&mut ai_cli, hop1_x, home.1, home.2, timeout)?;
+                    let hop1_y = home.1.saturating_sub(900);
+                    teleport_and_appear(&mut ai_cli, home.0, hop1_y, home.2, timeout)?;
                     // Within-leash negative control: boss must NOT prematurely reset home at 900u (< 1500u leash).
                     ai_cli.pump(Duration::from_millis(3_500));
                     let seq_before_hop2 = ai_cli.next_seq();
+                    let ai_died_before_hop2 = ai_cli.packets_from(seq_rb).any(|p| {
+                        p.opcode == Some(0x06)
+                            && crate::wire_client::decode_die(&p.body)
+                                .is_ok_and(|d| d.object_id == ai_id)
+                    });
+                    if ai_died_before_hop2 {
+                        let ai_hp = crate::oracles::parity_helpers::latest_actor_hp(&ai_cli, ai_id, seq_rb);
+                        return Err(format!(
+                            "Pan Dryad ({PAN_DRYAD_RB_ID}, obj={}) killed ai_cli ({ai_id}) before hop2 (hp={ai_hp:?}, loc={:?})",
+                            boss.object_id,
+                            ai_cli.actor_loc()
+                        ));
+                    }
                     let premature_reset = ai_cli.packets_from(seq_rb).any(|p| {
                         p.seq < seq_before_hop2
                             && p.opcode == Some(0x28)
@@ -3592,10 +3625,11 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     if premature_reset {
                         return Err(format!("Pan Dryad ({PAN_DRYAD_RB_ID}, obj={}) prematurely reset home while within 900u (<1500u leash)", boss.object_id));
                     }
-                    let hop2_x = home.0.saturating_sub(1_900);
-                    teleport_and_appear(&mut ai_cli, hop2_x, home.1, home.2, timeout)?;
+                    let hop2_y = home.1.saturating_sub(1_900);
+                    teleport_and_appear(&mut ai_cli, home.0, hop2_y, home.2, timeout)?;
+                    let reset_wait = timeout.max(Duration::from_secs(12));
                     let rb_reset = ai_cli
-                        .wait_packet(seq_before_hop2, Duration::from_secs(8), |p| {
+                        .wait_packet(seq_before_hop2, reset_wait, |p| {
                             p.opcode == Some(0x28)
                                 && decode_teleport_to_location(&p.body).is_ok_and(|tp| {
                                     tp.target_id == boss.object_id && dist_2d(tp.x, tp.y, home.0, home.1) <= 100.0
@@ -3603,7 +3637,41 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                         })
                         .is_ok();
                     if !rb_reset {
-                        return Err(format!("Pan Dryad ({PAN_DRYAD_RB_ID}, obj={}) did not emit TeleportToLocation(0x28) home reset strictly after crossing 1500u leash", boss.object_id));
+                        let ai_died = ai_cli.packets_from(seq_rb).any(|p| {
+                            p.opcode == Some(0x06)
+                                && crate::wire_client::decode_die(&p.body)
+                                    .is_ok_and(|d| d.object_id == ai_id)
+                        });
+                        let ai_hp = crate::oracles::parity_helpers::latest_actor_hp(&ai_cli, ai_id, seq_rb);
+                        let boss_pkts: Vec<String> = ai_cli
+                            .packets_from(seq_rb)
+                            .filter_map(|p| match p.opcode {
+                                Some(0x60) => decode_move_to_pawn_ids(&p.body)
+                                    .filter(|(s, _)| *s == boss.object_id)
+                                    .map(|(_, d)| format!("0x60(to={d})")),
+                                Some(0x01) => decode_move_to_location_dest(&p.body)
+                                    .filter(|(s, _, _, _)| *s == boss.object_id)
+                                    .map(|(_, x, y, z)| format!("0x01({x},{y},{z})")),
+                                Some(0x05) => decode_attack_header(&p.body)
+                                    .filter(|(s, _, _, _)| *s == boss.object_id)
+                                    .map(|(_, d, dmg, _)| format!("0x05(to={d},dmg={dmg})")),
+                                Some(0x48) => decode_magic_skill_use(&p.body)
+                                    .ok()
+                                    .filter(|m| m.actor_id == boss.object_id)
+                                    .map(|m| format!("0x48(skill={},to={})", m.skill_id, m.target_id)),
+                                Some(0x28) => decode_teleport_to_location(&p.body)
+                                    .ok()
+                                    .filter(|tp| tp.target_id == boss.object_id)
+                                    .map(|tp| format!("0x28({},{},{})", tp.x, tp.y, tp.z)),
+                                _ => None,
+                            })
+                            .collect();
+                        return Err(format!(
+                            "Pan Dryad ({PAN_DRYAD_RB_ID}, obj={}) did not emit TeleportToLocation(0x28) home reset strictly after crossing 1500u leash within {}ms (ai_died={ai_died}, ai_hp={ai_hp:?}, home={home:?}, loc={:?}, boss_pkts={boss_pkts:?})",
+                            boss.object_id,
+                            reset_wait.as_millis(),
+                            ai_cli.actor_loc()
+                        ));
                     }
                     Ok(format!(
                         "social_assist={}/{}@{ant_dist:.0}u(neg_diffclan={RUIN_IMP_ID}@{imp_dist:.0}u,neg_far={SHIELD_SKELETON_ID}@{far_dist:.0}u), mob_cast=426->skill_{}, rb_leash={PAN_DRYAD_RB_ID}(900u=stay,1900u=reset)",

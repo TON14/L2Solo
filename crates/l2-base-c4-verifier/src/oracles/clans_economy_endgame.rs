@@ -15871,6 +15871,20 @@ fn run_live_siege_artifacts_capture_e2e(
             }
 
             // Positive control: Seal of Ruler (246) transfers Gludio ownership and clears attacker reg.
+            // Restore SiegeArt1 vitals after the outer-gate fight (without adding reflect buffs or
+            // re-running skill learning) so siege guards cannot interrupt/kill the seal cast.
+            let died_at_gate = c.packets_from(seq_break).any(|p| {
+                p.opcode == Some(0x06) && decode_die(&p.body).is_ok_and(|d| d.object_id == char_id)
+            });
+            if died_at_gate {
+                return Err("SiegeArt1 died while breaking Gludio outer gate".to_string());
+            }
+            open_admin_panel(&mut c, timeout)?;
+            let seq_restore = c.next_seq();
+            c.bypass("admin-set-level 76 nolearn")?;
+            c.wait_packet(seq_restore, timeout, |p| p.opcode == Some(0x04))
+                .map_err(|e| format!("restore SiegeArt1 vitals before Seal of Ruler: {e}"))?;
+            c.pump(Duration::from_millis(120));
             let empty = HashSet::new();
             let _ = admin_teleport_and_appear(
                 &mut c,
@@ -15893,18 +15907,77 @@ fn run_live_siege_artifacts_capture_e2e(
                 .map_err(|e| format!("Seal of Ruler (246) did not emit MagicSkillUse (0x48): {e}"))?;
             let seal_cast_started = Instant::now();
             let msu = decode_magic_skill_use(&start_pkt.body).map_err(|e| e.to_string())?;
-            c.pump(Duration::from_millis(3_500));
-            let canceled = c.packets_from(seq_seal).any(|p| {
-                p.opcode == Some(0x49)
-                    && decode_magic_skill_canceld(&p.body).is_ok_and(|id| id == char_id)
-            });
-            if canceled {
-                return Err(format!("Seal of Ruler (246) cast canceled (hit_time_ms={})", msu.hit_time_ms));
-            }
-            let owner_after = read_castle_owner_ro_local(&db_path, 1)?;
-            if owner_after != clan_id {
-                return Err(format!("Gludio ownership did not transfer: expected={clan_id} got={owner_after}"));
-            }
+            let cap_wait = Duration::from_millis(
+                u64::try_from(msu.hit_time_ms.max(2_500))
+                    .unwrap_or(2_500)
+                    .saturating_add(10_000),
+            );
+            let cap_deadline = Instant::now() + cap_wait;
+            let collect_seal_diag = |cli: &C4WireClient| -> Vec<(Option<String>, Option<String>)> {
+                cli.packets_from(seq_seal)
+                    .filter(|p| {
+                        matches!(
+                            p.opcode,
+                            Some(0x06) | Some(0x25) | Some(0x48) | Some(0x49) | Some(0x4a) | Some(0x64)
+                        )
+                    })
+                    .map(|p| {
+                        let detail = match p.opcode {
+                            Some(0x06) => decode_die(&p.body)
+                                .ok()
+                                .map(|d| format!("die_oid={}", d.object_id)),
+                            Some(0x48) => decode_magic_skill_use(&p.body)
+                                .ok()
+                                .map(|m| format!("skill={} actor={} hit_ms={}", m.skill_id, m.actor_id, m.hit_time_ms)),
+                            Some(0x49) => decode_magic_skill_canceld(&p.body)
+                                .ok()
+                                .map(|id| format!("cancel_actor={id}")),
+                            Some(0x4a) => decode_speak(&p.body).ok().map(|m| m.text),
+                            Some(0x64) => decode_system_message(&p.body).ok().map(|m| format!("{m:?}")),
+                            _ => None,
+                        };
+                        (p.opcode.map(|o| format!("{o:#x}")), detail)
+                    })
+                    .collect()
+            };
+            let owner_after = loop {
+                let owner_now = read_castle_owner_ro_local(&db_path, 1)?;
+                if owner_now == clan_id {
+                    break owner_now;
+                }
+                let canceled = c.packets_from(seq_seal).any(|p| {
+                    p.opcode == Some(0x49)
+                        && decode_magic_skill_canceld(&p.body).is_ok_and(|id| id == char_id)
+                });
+                if canceled {
+                    let st = read_castle_state_ro_local(&db_path, 1)?;
+                    let died = c.packets_from(seq_seal).any(|p| {
+                        p.opcode == Some(0x06)
+                            && decode_die(&p.body).is_ok_and(|d| d.object_id == char_id)
+                    });
+                    return Err(format!(
+                        "Seal of Ruler (246) cast canceled (hit_time_ms={}, died={died}, state={st:?}, loc={:?}, pkts={:?})",
+                        msu.hit_time_ms,
+                        c.actor_loc(),
+                        collect_seal_diag(&c)
+                    ));
+                }
+                if Instant::now() >= cap_deadline {
+                    let st = read_castle_state_ro_local(&db_path, 1)?;
+                    let died = c.packets_from(seq_seal).any(|p| {
+                        p.opcode == Some(0x06)
+                            && decode_die(&p.body).is_ok_and(|d| d.object_id == char_id)
+                    });
+                    return Err(format!(
+                        "Gludio ownership did not transfer within {}ms: expected={clan_id} got={owner_now} hit_time_ms={} died={died} state={st:?} loc={:?} pkts={:?}",
+                        cap_wait.as_millis(),
+                        msu.hit_time_ms,
+                        c.actor_loc(),
+                        collect_seal_diag(&c)
+                    ));
+                }
+                c.pump(Duration::from_millis(250));
+            };
             if read_castle_has_reg_ro_local(&db_path, 1, clan_id)? {
                 return Err(format!("captured Gludio still lists new owner {clan_id} in registrations"));
             }
