@@ -9007,6 +9007,17 @@ fn check_new_4_3_raid_healer_fighter_ai(
     let mut hold_until: Option<Instant> = None;
     let mut last_cast = Instant::now() - Duration::from_secs(2);
     let mut spell_idx = 0usize;
+    let mut guard_swings: std::collections::BTreeMap<i32, (u32, i32, i32, i32, i32)> =
+        std::collections::BTreeMap::new();
+    let mut guard_msu_any: u32 = 0;
+    let mut dead_guards: Vec<i32> = Vec::new();
+    let mut actor_pos: std::collections::BTreeMap<i32, (i32, i32, i32)> =
+        std::collections::BTreeMap::from([
+            (t1_id, (bx + 40, by, bz)),
+            (w1_id, (bx + 220, by, bz)),
+            (w2_id, (bx - 220, by, bz)),
+            (c1_id, RAID_SUKAR_SPOT),
+        ]);
     let deadline = Instant::now() + Duration::from_secs(75);
     while Instant::now() < deadline && !(saw_priest_heal && saw_fighter_skill) {
         let pct_opt = boss_cur_hp
@@ -9120,7 +9131,33 @@ fn check_new_4_3_raid_healer_fighter_ai(
                     w2_dead = true;
                 } else if died_id == t1_id {
                     t1_dead = true;
+                } else if guards.contains(&died_id) && !dead_guards.contains(&died_id) {
+                    dead_guards.push(died_id);
                 }
+            }
+            if pkt.opcode == Some(0x05)
+                && pkt.body.len() >= 26
+                && let Some((src, dst, _dmg, _flags, gx, gy)) = decode_attack_info(&pkt.body)
+                && guards.contains(&src)
+            {
+                let gz = i32::from_le_bytes([pkt.body[22], pkt.body[23], pkt.body[24], pkt.body[25]]);
+                let entry = guard_swings.entry(src).or_insert((0, dst, gx, gy, gz));
+                entry.0 = entry.0.saturating_add(1);
+                entry.1 = dst;
+                entry.2 = gx;
+                entry.3 = gy;
+                entry.4 = gz;
+            }
+            if pkt.opcode == Some(0x48)
+                && let Ok(msu) = decode_magic_skill_use(&pkt.body)
+                && guards.contains(&msu.actor_id)
+            {
+                guard_msu_any = guard_msu_any.saturating_add(1);
+            }
+            if pkt.opcode == Some(0x04)
+                && let Ok(ui) = decode_user_info(&pkt.body)
+            {
+                actor_pos.insert(ui.actor_id, (ui.x, ui.y, ui.z));
             }
             if pkt.opcode == Some(0x28)
                 && let Ok(tp) = decode_teleport_to_location(&pkt.body)
@@ -9204,8 +9241,19 @@ fn check_new_4_3_raid_healer_fighter_ai(
         .or(w1_blow.landed_detail)
         .or(w2_blow.landed_detail);
     if !saw_fighter_skill {
+        let swings: Vec<String> = guard_swings
+            .iter()
+            .map(|(gid, (cnt, dst, gx, gy, gz))| {
+                let dp = actor_pos.get(dst).copied().unwrap_or((0, 0, 0));
+                let last_ui_d3 = (((gx - dp.0) as f64).powi(2)
+                    + ((gy - dp.1) as f64).powi(2)
+                    + ((gz - dp.2) as f64).powi(2))
+                .sqrt();
+                format!("g{gid}:sw={cnt},dst={dst},pos=({gx},{gy},{gz}),last_ui_d3={last_ui_d3:.2}")
+            })
+            .collect();
         gaps.push(format!(
-            "guard_10358_did_not_land_fighter_skill_{RAID_FIGHTER_MORTAL_BLOW_SKILL}(msu={blow_msu},launched={blow_launched},missed={blow_missed},guards={guards:?})"
+            "guard_10358_did_not_land_fighter_skill_{RAID_FIGHTER_MORTAL_BLOW_SKILL}(msu={blow_msu},msu_any={guard_msu_any},launched={blow_launched},missed={blow_missed},guards={guards:?},boss_died={boss_died},t1_dead={t1_dead},w1_dead={w1_dead},w2_dead={w2_dead},dead_g={dead_guards:?},swings={swings:?})"
         ));
     }
     if !gaps.is_empty() {
