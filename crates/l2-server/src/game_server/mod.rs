@@ -2517,7 +2517,8 @@ impl GameServer {
             if let Ok(dead_bosses) = st.load_raid_boss_respawns() {
                 for (boss_id, respawn_at_ms) in dead_bosses {
                     if respawn_at_ms > boot_epoch_ms {
-                        let delta_ms = (respawn_at_ms - boot_epoch_ms) as u64;
+                        let delta_ms = u64::try_from(respawn_at_ms.saturating_sub(boot_epoch_ms))
+                            .unwrap_or(0);
                         let bp = world_data
                             .npc_templates
                             .get(&boss_id)

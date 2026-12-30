@@ -886,6 +886,8 @@ pub(in crate::game_server) struct LivingWorld {
     pub revision: u64,
     pub last_tick_ms: i64,
     pending_spawns: Vec<PendingSpawn>,
+    pending_rb_deletes: HashSet<u32>,
+    pending_rb_saves: HashMap<u32, (i64, i64)>,
     geodata_tx: Option<std::sync::mpsc::SyncSender<GeodataRequest>>,
     geodata_rx: Option<std::sync::mpsc::Receiver<GeodataResult>>,
     available_geo_regions: HashSet<(i32, i32)>,
@@ -2641,6 +2643,13 @@ impl LivingWorld {
         }
     }
 
+    pub(in crate::game_server) fn remove_clan_wars_for_clan(&mut self, clan_id: i64) {
+        self.clans.retain(|c| c.id != clan_id);
+        for clan in &mut self.clans {
+            clan.at_war_with.retain(|&id| id != clan_id);
+        }
+    }
+
     fn start_worker_threads(
         &mut self,
         config: &SimulationConfig,
@@ -3917,16 +3926,29 @@ impl LivingWorld {
             }
         }
 
-        // Clan wars: pair distinct clans when enabled and persist both directed edges.
+        // Clan wars: pair distinct clans when enabled and persist both directed edges atomically.
+        const BOT_MAX_OUTGOING_WARS: usize = 2;
+        const C4_MAX_OUTGOING_WARS: usize = 30;
+        let outgoing_cap = BOT_MAX_OUTGOING_WARS.min(C4_MAX_OUTGOING_WARS);
+        let outgoing_count = |clan: &SimClan, wars: &HashSet<(i64, i64)>| -> usize {
+            let mut count = clan.at_war_with.len();
+            for &(att, def) in wars {
+                if att == clan.id && def != clan.id && !clan.at_war_with.contains(&def) {
+                    count += 1;
+                }
+            }
+            count
+        };
         if config.clan_wars.enabled && self.clans.len() >= 2 {
             for a in 0..self.clans.len() {
-                if self.clans[a].at_war_with.len() >= 2 {
+                if outgoing_count(&self.clans[a], player_clan_wars) >= outgoing_cap {
                     continue;
                 }
                 if let Some(b) = (a + 1..self.clans.len()).find(|&b| {
                     let ca = &self.clans[a];
                     let cb = &self.clans[b];
                     ca.id != cb.id
+                        && outgoing_count(cb, player_clan_wars) < outgoing_cap
                         && !ca.at_war_with.contains(&cb.id)
                         && !cb.at_war_with.contains(&ca.id)
                         && !player_clan_wars.contains(&(ca.id, cb.id))
@@ -3936,54 +3958,39 @@ impl LivingWorld {
                     let id_b = self.clans[b].id;
                     let name_a = self.clans[a].name.clone();
                     let name_b = self.clans[b].name.clone();
-                    let (persisted_ab, persisted_ba) = match store.lock() {
-                        Ok(mut st) => (
-                            st.declare_clan_war(id_a, id_b, now_ms),
-                            st.declare_clan_war(id_b, id_a, now_ms),
-                        ),
+                    let persisted = match store.lock() {
+                        Ok(mut st) => st.declare_clan_war_pair(id_a, id_b, now_ms),
                         Err(_) => {
                             eprintln!(
-                                "l2-server: store lock poisoned while persisting clan war ({id_a}, {id_b})"
+                                "l2-server: store lock poisoned while persisting clan war pair ({id_a}, {id_b})"
                             );
                             continue;
                         }
                     };
-                    let mut newly_declared = false;
-                    match persisted_ab {
-                        Ok(inserted) => {
+                    match persisted {
+                        Ok((ab_inserted, ba_inserted)) => {
                             if !self.clans[a].at_war_with.contains(&id_b) {
                                 self.clans[a].at_war_with.push(id_b);
                             }
-                            player_clan_wars.insert((id_a, id_b));
-                            newly_declared |= inserted;
-                        }
-                        Err(err) => {
-                            eprintln!(
-                                "l2-server: failed to persist clan war ({id_a}, {id_b}): {err}"
-                            );
-                        }
-                    }
-                    match persisted_ba {
-                        Ok(inserted) => {
                             if !self.clans[b].at_war_with.contains(&id_a) {
                                 self.clans[b].at_war_with.push(id_a);
                             }
+                            player_clan_wars.insert((id_a, id_b));
                             player_clan_wars.insert((id_b, id_a));
-                            newly_declared |= inserted;
+                            if ab_inserted || ba_inserted {
+                                self.push_event(
+                                    "clan_war",
+                                    format!("{name_a} declared war on {name_b}"),
+                                    now_ms,
+                                    3,
+                                );
+                            }
                         }
                         Err(err) => {
                             eprintln!(
-                                "l2-server: failed to persist clan war ({id_b}, {id_a}): {err}"
+                                "l2-server: failed to persist clan war pair ({id_a}, {id_b}): {err}"
                             );
                         }
-                    }
-                    if newly_declared {
-                        self.push_event(
-                            "clan_war",
-                            format!("{name_a} declared war on {name_b}"),
-                            now_ms,
-                            3,
-                        );
                     }
                 }
             }
@@ -3997,14 +4004,13 @@ impl LivingWorld {
         store: &Arc<Mutex<WorldStore>>,
         now_ms: i64,
     ) {
-        let mut respawned_ids: Vec<u32> = Vec::new();
-        let mut defeated_bosses: Vec<(u32, i64)> = Vec::new();
         // Respawn fallen bosses.
         for boss in &mut self.raid_bosses {
             if !boss.alive && now_ms >= boss.respawn_at_ms {
                 boss.alive = true;
                 boss.hp = boss.max_hp;
-                respawned_ids.push(boss.npc_id);
+                self.pending_rb_saves.remove(&boss.npc_id);
+                self.pending_rb_deletes.insert(boss.npc_id);
             }
         }
         // Finish scheduled fights.
@@ -4027,7 +4033,9 @@ impl LivingWorld {
             boss.alive = false;
             boss.hp = 0.0;
             boss.respawn_at_ms = now_ms + boss.respawn_ms;
-            defeated_bosses.push((boss.npc_id, boss.respawn_at_ms));
+            self.pending_rb_deletes.remove(&boss.npc_id);
+            self.pending_rb_saves
+                .insert(boss.npc_id, (boss.respawn_at_ms, now_ms));
             let boss_name = boss.name.clone();
             let boss_level = boss.level;
             let boss_x = boss.x;
@@ -4084,22 +4092,36 @@ impl LivingWorld {
                 4,
             );
         }
-        if !respawned_ids.is_empty() || !defeated_bosses.is_empty() {
+        if !self.pending_rb_deletes.is_empty() || !self.pending_rb_saves.is_empty() {
             match store.lock() {
                 Ok(st) => {
-                    for boss_id in respawned_ids {
-                        if let Err(err) = st.delete_raid_boss_respawn(boss_id) {
-                            eprintln!(
-                                "l2-server: failed to clear raid_boss_state for {boss_id}: {err}"
-                            );
+                    let mut deletes: Vec<u32> = self.pending_rb_deletes.iter().copied().collect();
+                    deletes.sort_unstable();
+                    for boss_id in deletes {
+                        match st.delete_raid_boss_respawn(boss_id) {
+                            Ok(()) => {
+                                self.pending_rb_deletes.remove(&boss_id);
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "l2-server: failed to clear raid_boss_state for {boss_id}: {err}"
+                                );
+                            }
                         }
                     }
-                    for (boss_id, respawn_at_ms) in defeated_bosses {
-                        if let Err(err) = st.save_raid_boss_respawn(boss_id, respawn_at_ms, now_ms)
-                        {
-                            eprintln!(
-                                "l2-server: failed to persist raid_boss_state for {boss_id}: {err}"
-                            );
+                    let mut saves: Vec<(u32, (i64, i64))> =
+                        self.pending_rb_saves.iter().map(|(&k, &v)| (k, v)).collect();
+                    saves.sort_unstable_by_key(|&(id, _)| id);
+                    for (boss_id, (respawn_at_ms, updated_at_ms)) in saves {
+                        match st.save_raid_boss_respawn(boss_id, respawn_at_ms, updated_at_ms) {
+                            Ok(()) => {
+                                self.pending_rb_saves.remove(&boss_id);
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "l2-server: failed to persist raid_boss_state for {boss_id}: {err}"
+                                );
+                            }
                         }
                     }
                 }
@@ -4605,26 +4627,30 @@ impl LivingWorld {
             if active && newly_activated_sieges.contains(&id) {
                 if config.sieges.bot_sieges {
                     let owner = sieges[index].owner_clan_id;
+                    let is_defender = |cid: i64| -> bool {
+                        sieges[index].registrations.iter().any(|(reg_id, side)| {
+                            *reg_id == cid
+                                && matches!(side.as_str(), "defender" | "defender_pending")
+                        })
+                    };
                     let pick = |skip: &[i64]| -> Option<i64> {
                         self.clans
                             .iter()
-                            .filter(|c| Some(c.id) != owner && c.level >= 4 && !skip.contains(&c.id))
+                            .filter(|c| {
+                                Some(c.id) != owner
+                                    && c.level >= 4
+                                    && !skip.contains(&c.id)
+                                    && !is_defender(c.id)
+                            })
                             .filter(|c| !owners.contains(&c.id))
                             .map(|c| (c.id, c.level, c.members.len()))
                             .max_by_key(|&(id, level, members)| (level, members, id))
                             .map(|(id, _, _)| id)
                     };
                     let attacker = pick(&engaged).or_else(|| pick(&[]));
+                    let prev_attacker = sieges[index].attacker_clan_id;
                     if let Some(clan_id) = attacker {
-                        if !engaged.contains(&clan_id) {
-                            engaged.push(clan_id);
-                        }
-                        if !owners.contains(&clan_id) {
-                            owners.push(clan_id);
-                        }
-                    }
-                    sieges[index].attacker_clan_id = attacker;
-                    if let Some(clan_id) = attacker {
+                        let mut reg_added = false;
                         if !sieges[index]
                             .registrations
                             .iter()
@@ -4633,6 +4659,7 @@ impl LivingWorld {
                             sieges[index]
                                 .registrations
                                 .push((clan_id, "attacker".to_string()));
+                            reg_added = true;
                             if let Some(store) = store {
                                 let persist_res = store
                                     .lock()
@@ -4645,11 +4672,21 @@ impl LivingWorld {
                                     });
                                 if let Err(err) = persist_res {
                                     sieges[index].registrations.pop();
+                                    sieges[index].attacker_clan_id = prev_attacker;
                                     eprintln!(
                                         "l2-server: failed to persist siege registrations for castle {id}: {err}"
                                     );
+                                    continue;
                                 }
                             }
+                        }
+                        let _ = reg_added;
+                        sieges[index].attacker_clan_id = Some(clan_id);
+                        if !engaged.contains(&clan_id) {
+                            engaged.push(clan_id);
+                        }
+                        if !owners.contains(&clan_id) {
+                            owners.push(clan_id);
                         }
                         let (hx, hy, hz, castle_id) = {
                             let c = &sieges[index];
@@ -10449,8 +10486,21 @@ mod tests {
             .unwrap()
             .save_castle_ownership_atomic(i64::from(castle_id), clan_a, &[], None, None, false)
             .expect("seed initial owner");
+        store
+            .lock()
+            .unwrap()
+            .upsert_castle_function(&crate::persistence::CastleFunctionRow {
+                castle_id: i64::from(castle_id),
+                func_type: 1,
+                level: 1,
+                lease: 1000,
+                rate: 10,
+                end_time: 999_999,
+            })
+            .expect("seed castle function");
 
         let mut living = LivingWorld::default();
+        let clan_defender = 103i64;
         living.clans.push(SimClan {
             id: clan_a,
             name: "Holder".to_string(),
@@ -10469,6 +10519,15 @@ mod tests {
             founded_at: 1_000,
             at_war_with: Vec::new(),
         });
+        living.clans.push(SimClan {
+            id: clan_defender,
+            name: "RegisteredDefender".to_string(),
+            level: 5,
+            leader_id: 6,
+            members: vec![6, 7, 8, 9],
+            founded_at: 1_000,
+            at_war_with: Vec::new(),
+        });
         let mut sieges = vec![CastleState {
             id: castle_id,
             name: "Gludio".to_string(),
@@ -10479,7 +10538,7 @@ mod tests {
             attacker_clan_id: None,
             tax_percent: 12,
             treasury: 543_210,
-            registrations: Vec::new(),
+            registrations: vec![(clan_defender, "defender".to_string())],
             score: 0.0,
             herald_x: 0,
             herald_y: 0,
@@ -10492,21 +10551,40 @@ mod tests {
         }];
         let mut cleared = Vec::new();
         living.tick_sieges_with_castles(&cfg, Some(&store), 10_000, &mut sieges, &mut cleared, &[castle_id]);
-        assert_eq!(sieges[0].attacker_clan_id, Some(clan_b));
+        assert_eq!(
+            sieges[0].attacker_clan_id,
+            Some(clan_b),
+            "registered defender clan must be skipped even with higher member count"
+        );
         {
             let st = store.lock().unwrap();
             let regs = st.load_castle_siege_registrations().unwrap();
             assert_eq!(
                 regs.get(&castle_id).map(Vec::as_slice),
-                Some(&[(clan_b, "attacker".to_string())][..]),
+                Some(
+                    &[
+                        (clan_defender, "defender".to_string()),
+                        (clan_b, "attacker".to_string())
+                    ][..]
+                ),
                 "bot attacker registration must persist on activation"
             );
         }
 
-        // End of siege transfers ownership to Challenger and preserves residence tax/treasury.
+        // End of siege transfers ownership to Challenger, clears castle_functions,
+        // and preserves residence tax/treasury.
         sieges[0].score = 3.0;
         living.tick_sieges_with_castles(&cfg, Some(&store), 20_000, &mut sieges, &mut cleared, &[]);
         assert_eq!(sieges[0].owner_clan_id, Some(clan_b));
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .fetch_castle_functions(i64::from(castle_id))
+                .unwrap()
+                .is_empty(),
+            "capture must clear old owner's castle_functions"
+        );
 
         // Running finalize_ended_sieges + registration/battle-owner clear must NOT clobber owner or residence.
         let mut sim = crate::game_server::WorldSim::new(cfg.clone(), 0);
@@ -10520,6 +10598,10 @@ mod tests {
             let mut st = store.lock().unwrap();
             st.save_castle_siege_registrations(i64::from(castle_id), &[]).unwrap();
             st.clear_castle_battle_owners(i64::from(castle_id)).unwrap();
+            assert!(
+                st.load_castle_siege_registrations().unwrap().is_empty(),
+                "registrations must be cleared after finalize_ended_sieges"
+            );
         }
 
         // Boot hydration into fresh WorldSim restores exact owner and residence.
@@ -10606,6 +10688,22 @@ mod tests {
         reboot.remove_clan_war_edge(501, 502);
         assert!(!reboot.clans[0].at_war_with.contains(&502));
         assert!(reboot.clans[1].at_war_with.contains(&501));
+        reboot.remove_clan_wars_for_clan(501);
+        assert!(reboot.clans.iter().all(|c| c.id != 501));
+        assert!(
+            reboot.clans.iter().all(|c| !c.at_war_with.contains(&501)),
+            "dissolved clan must be removed from surviving clans' at_war_with"
+        );
+        // Target clan cap: a clan already at 2 outgoing wars must not be selected as cb.
+        let mut capped = LivingWorld::default();
+        capped.clans = vec![
+            SimClan { id: 601, name: "A".to_string(), level: 1, leader_id: 1, members: vec![1], founded_at: 1_000, at_war_with: vec![700] },
+            SimClan { id: 602, name: "B".to_string(), level: 1, leader_id: 2, members: vec![2], founded_at: 1_000, at_war_with: vec![701, 702] },
+        ];
+        let mut capped_wars = HashSet::new();
+        capped.review_clans(&world, &cfg, &store, &mut capped_wars, 3_000);
+        assert!(capped.clans[0].at_war_with.len() == 1 && capped.clans[1].at_war_with.len() == 2);
+        assert!(capped_wars.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10706,6 +10804,8 @@ mod tests {
         reboot.review_raids(&world, &cfg, &store, 70_000);
         let a_after = reboot.raid_bosses.iter().find(|b| b.npc_id == cold_boss_a).unwrap();
         assert!(a_after.alive);
+        assert!(reboot.pending_rb_deletes.is_empty());
+        assert!(reboot.pending_rb_saves.is_empty());
         let rows_after: std::collections::BTreeMap<u32, i64> = store
             .lock()
             .unwrap()
@@ -10715,6 +10815,19 @@ mod tests {
             .collect();
         assert!(!rows_after.contains_key(&cold_boss_a));
         assert_eq!(rows_after.get(&grand_boss_id), Some(&999_999));
+
+        // Retry queue: queued save/delete survives a transient failure and drains on the next tick.
+        reboot.pending_rb_saves.insert(cold_boss_a, (140_000, 80_000));
+        reboot.review_raids(&world, &cfg, &store, 80_000);
+        assert!(reboot.pending_rb_saves.is_empty());
+        let rows_retry: std::collections::BTreeMap<u32, i64> = store
+            .lock()
+            .unwrap()
+            .load_raid_boss_respawns()
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(rows_retry.get(&cold_boss_a), Some(&140_000));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

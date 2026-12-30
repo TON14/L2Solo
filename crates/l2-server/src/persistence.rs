@@ -5096,6 +5096,44 @@ impl WorldStore {
         Ok(inserted > 0)
     }
 
+    /// Atomically persists both directed edges of a mutual clan war declaration
+    /// inside one `IMMEDIATE` transaction. Returns `(ab_inserted, ba_inserted)`.
+    pub fn declare_clan_war_pair(
+        &mut self,
+        clan_a: i64,
+        clan_b: i64,
+        started_at: i64,
+    ) -> io::Result<(bool, bool)> {
+        if clan_a <= 0 || clan_b <= 0 || clan_a == clan_b {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid clan war pair",
+            ));
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let ab = tx
+            .execute(
+                "INSERT OR IGNORE INTO clan_wars (attackerClanId, defenderClanId, startedAt) \
+                 VALUES (?1, ?2, ?3)",
+                params![clan_a, clan_b, started_at],
+            )
+            .map_err(sql_err)?;
+        let ba = tx
+            .execute(
+                "INSERT OR IGNORE INTO clan_wars (attackerClanId, defenderClanId, startedAt) \
+                 VALUES (?1, ?2, ?3)",
+                params![clan_b, clan_a, started_at],
+            )
+            .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok((ab > 0, ba > 0))
+    }
+
     /// Removes an outgoing clan war declaration. Returns `false` if not active.
     pub fn stop_clan_war(
         &mut self,
@@ -24466,6 +24504,35 @@ mod native_persistence_tests {
         assert_eq!(expired, vec![(c2.id, c3.id)]);
         assert_eq!(store.fetch_all_clan_wars().unwrap(), vec![(c3.id, c2.id)]);
         assert!(store.stop_clan_war(c3.id, c2.id).unwrap());
+
+        // Atomic mutual pair helper: validation, idempotency, one-sided completion, and rollback.
+        assert!(store.declare_clan_war_pair(0, c2.id, 7000).is_err());
+        assert!(store.declare_clan_war_pair(c2.id, -1, 7000).is_err());
+        assert!(store.declare_clan_war_pair(c2.id, c2.id, 7000).is_err());
+        assert!(store.fetch_all_clan_wars().unwrap().is_empty());
+        assert_eq!(store.declare_clan_war_pair(c2.id, c3.id, 7000).unwrap(), (true, true));
+        assert_eq!(store.declare_clan_war_pair(c2.id, c3.id, 8000).unwrap(), (false, false));
+        assert_eq!(store.fetch_all_clan_wars().unwrap().len(), 2);
+        assert!(store.stop_clan_war(c3.id, c2.id).unwrap());
+        assert_eq!(store.declare_clan_war_pair(c2.id, c3.id, 9000).unwrap(), (false, true));
+        assert!(store.stop_clan_war(c2.id, c3.id).unwrap());
+        assert!(store.stop_clan_war(c3.id, c2.id).unwrap());
+        // Force a failure on the second edge and verify the first edge is rolled back.
+        store
+            .conn
+            .execute_batch(&format!(
+                "CREATE TRIGGER fail_second_war_edge BEFORE INSERT ON clan_wars \
+                 WHEN NEW.attackerClanId = {} AND NEW.defenderClanId = {} \
+                 BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+                c3.id, c2.id
+            ))
+            .unwrap();
+        assert!(store.declare_clan_war_pair(c2.id, c3.id, 9500).is_err());
+        assert!(
+            store.fetch_all_clan_wars().unwrap().is_empty(),
+            "failed second edge must roll back the first edge atomically"
+        );
+        store.conn.execute_batch("DROP TRIGGER fail_second_war_edge;").unwrap();
 
         let row = BotLifeRow {
             character_id: member,

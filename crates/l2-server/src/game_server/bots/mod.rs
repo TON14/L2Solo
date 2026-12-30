@@ -284,6 +284,14 @@ mod imp {
     }
 
     #[inline]
+    pub(in crate::game_server) fn remove_clan_wars_for_clan(
+        living: &mut BotsRuntime,
+        clan_id: i64,
+    ) {
+        living.remove_clan_wars_for_clan(clan_id);
+    }
+
+    #[inline]
     pub(in crate::game_server) fn sync_visible_bots(
         world_data: &LoadedWorldData,
         store: &Arc<Mutex<WorldStore>>,
@@ -1116,6 +1124,13 @@ mod imp {
         _living: &mut BotsRuntime,
         _attacker_id: i64,
         _defender_id: i64,
+    ) {
+    }
+
+    #[inline]
+    pub(in crate::game_server) fn remove_clan_wars_for_clan(
+        _living: &mut BotsRuntime,
+        _clan_id: i64,
     ) {
     }
 
