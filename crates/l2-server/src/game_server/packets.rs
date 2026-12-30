@@ -37,9 +37,22 @@ pub(super) fn rules_weapon_kind_id(kind: &str) -> u8 {
 pub(super) fn build_paperdoll(items: &[crate::persistence::ItemRecord]) -> [PaperdollSlot; PAPERDOLL_SLOTS] {
     let mut paperdoll = [PaperdollSlot::default(); PAPERDOLL_SLOTS];
     let mut best_id = [i64::MIN; PAPERDOLL_SLOTS];
+    let mut alldress = PaperdollSlot::default();
+    let mut best_alldress_id = i64::MIN;
 
     for item in items {
         if !item.equipped {
+            continue;
+        }
+        if item.slot == l2_items_core::paperdoll::SLOT_ALLDRESS {
+            if item.id > best_alldress_id {
+                best_alldress_id = item.id;
+                alldress = PaperdollSlot {
+                    id: item.id as i32,
+                    self_id: item.self_id as i32,
+                    enchant: item.enchant,
+                };
+            }
             continue;
         }
         let Ok(slot) = usize::try_from(item.slot) else {
@@ -65,6 +78,14 @@ pub(super) fn build_paperdoll(items: &[crate::persistence::ItemRecord]) -> [Pape
     // Slot 15 is full-body armor; mirror onto chest slot 10 for wire display.
     if paperdoll[15].id != 0 {
         paperdoll[10] = paperdoll[15];
+    }
+    // Slot 17 is all-dress (Formal Wear); mirror onto chest slot 10 and suppress covered slots.
+    if alldress.id != 0 {
+        paperdoll[9] = PaperdollSlot::default();
+        paperdoll[10] = alldress;
+        paperdoll[11] = PaperdollSlot::default();
+        paperdoll[12] = PaperdollSlot::default();
+        paperdoll[15] = PaperdollSlot::default();
     }
 
     paperdoll
@@ -1575,5 +1596,36 @@ mod tests {
         let ci_pkt = build_char_info_packet(&view, 0, 0, 0, false);
         let (_, _, ci_mult, _, _) = read_char_info_movement(&ci_pkt);
         assert_eq!(ci_mult, 0.0, "CharInfo move_mult must match UserInfo 0.0");
+    }
+
+    #[test]
+    fn formal_wear_slot_17_mirrors_to_chest_and_emits_alldress_body_part() {
+        let make_item = |id: i64, self_id: u32, slot: i32| crate::persistence::ItemRecord {
+            id,
+            self_id,
+            name: String::new(),
+            class1: 1,
+            class2: 1,
+            amount: 1,
+            equipped: true,
+            slot,
+            enchant: 0,
+        };
+        let dress = make_item(100, 6408, 17);
+        assert_eq!(item_body_part(&dress), 131_072.0); // 1 << 17
+
+        let pd = build_paperdoll(&[
+            make_item(10, 63, 9),
+            make_item(11, 1146, 10),
+            make_item(12, 1147, 11),
+            make_item(13, 64, 12),
+            make_item(14, 396, 15),
+            dress,
+        ]);
+        assert_eq!(pd[10].self_id, 6408, "alldress must mirror onto chest slot 10");
+        assert_eq!(pd[9].id, 0);
+        assert_eq!(pd[11].id, 0);
+        assert_eq!(pd[12].id, 0);
+        assert_eq!(pd[15].id, 0);
     }
 }
