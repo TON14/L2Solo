@@ -5913,6 +5913,195 @@ impl WorldStore {
         Ok(true)
     }
 
+    /// Atomically moves `amount` Adena from `bot_life_state.adena` into `items(selfId = 57)`
+    /// for a bot character in one `IMMEDIATE` transaction. Returns `Ok(None)` if the
+    /// character has no `bot_life_state` row, or `Err` if balance is insufficient.
+    #[cfg(feature = "bots")]
+    pub fn transfer_bot_adena_to_items_atomic(
+        &mut self,
+        character_id: i64,
+        amount: i64,
+        now_ms: i64,
+    ) -> io::Result<Option<i64>> {
+        if amount < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "transfer amount must be non-negative",
+            ));
+        }
+        let world_data = self.world_data.clone();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
+        let cur_adena: Option<i64> = tx
+            .query_row(
+                "SELECT adena FROM bot_life_state WHERE characterId = ?1",
+                params![character_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some(cur_adena) = cur_adena else {
+            return Ok(None);
+        };
+        if amount == 0 {
+            return Ok(Some(cur_adena));
+        }
+        if cur_adena < amount {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "insufficient bot adena",
+            ));
+        }
+        let next_adena = cur_adena - amount;
+        let updated = tx
+            .execute(
+                "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 \
+                 WHERE characterId = ?3 AND adena >= ?4",
+                params![next_adena, now_ms, character_id, amount],
+            )
+            .map_err(sql_err)?;
+        if updated != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "insufficient bot adena",
+            ));
+        }
+        tx_credit_adena(&tx, world_data.as_deref(), character_id, amount)?;
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&character_id);
+        Ok(Some(next_adena))
+    }
+
+    /// Atomically drains any unequipped non-pet `items(selfId = 57)` balance back into
+    /// `bot_life_state.adena` for a non-hot bot character.
+    /// Returns `Ok(None)` when the character has no `bot_life_state` row, or
+    /// `Ok(Some((new_db_adena, drained_delta)))` (with `drained_delta == 0` when hot or empty).
+    #[cfg(feature = "bots")]
+    pub fn reconcile_bot_items_adena_to_life_atomic(
+        &mut self,
+        character_id: i64,
+        now_ms: i64,
+    ) -> io::Result<Option<(i64, i64)>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
+        let row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT adena, phase FROM bot_life_state WHERE characterId = ?1",
+                params![character_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some((cur_adena, phase)) = row else {
+            return Ok(None);
+        };
+        if phase == "hot" {
+            return Ok(Some((cur_adena, 0)));
+        }
+        let drain: i64 = tx
+            .query_row(
+                "SELECT COALESCE(SUM(amount), 0) FROM items \
+                 WHERE characterId = ?1 AND selfId = 57 AND equipped = 0 \
+                   AND petData IS NULL AND amount > 0",
+                params![character_id],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?;
+        if drain <= 0 {
+            return Ok(Some((cur_adena, 0)));
+        }
+        let next_adena = cur_adena.checked_add(drain).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "bot adena overflow on reconcile")
+        })?;
+        tx_debit_adena(&tx, character_id, drain)?;
+        tx.execute(
+            "UPDATE bot_life_state SET adena = ?1, updatedAt = ?2 WHERE characterId = ?3",
+            params![next_adena, now_ms, character_id],
+        )
+        .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&character_id);
+        Ok(Some((next_adena, drain)))
+    }
+
+    /// Returns `(item_row_id, amount)` for the first unequipped non-pet Adena stack
+    /// owned by `character_id` holding at least `min_amount`.
+    #[cfg(feature = "bots")]
+    pub fn bot_items_adena_row_for_deposit(
+        &self,
+        character_id: i64,
+        min_amount: i64,
+    ) -> Option<(i64, i64)> {
+        self.conn
+            .query_row(
+                "SELECT id, amount FROM items \
+                 WHERE characterId = ?1 AND selfId = 57 AND equipped = 0 \
+                   AND petData IS NULL AND amount >= ?2 \
+                 ORDER BY id LIMIT 1",
+                params![character_id, min_amount],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+    }
+
+    /// Returns total unequipped non-pet Adena currently in `items` for `character_id`.
+    #[cfg(feature = "bots")]
+    pub fn bot_items_adena_total(&self, character_id: i64) -> i64 {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(SUM(amount), 0) FROM items \
+                 WHERE characterId = ?1 AND selfId = 57 AND equipped = 0 \
+                   AND petData IS NULL AND amount > 0",
+                params![character_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    }
+
+    /// Filters `leader_ids` down to those that currently hold any unequipped non-pet
+    /// Adena in `items(selfId = 57)`.
+    #[cfg(feature = "bots")]
+    pub fn bot_leaders_with_items_adena(&self, leader_ids: &[i64]) -> Vec<i64> {
+        let mut out = Vec::new();
+        let Ok(mut stmt) = self.conn.prepare_cached(
+            "SELECT 1 FROM items \
+             WHERE characterId = ?1 AND selfId = 57 AND equipped = 0 \
+               AND petData IS NULL AND amount > 0 \
+             LIMIT 1",
+        ) else {
+            return out;
+        };
+        for &cid in leader_ids {
+            if matches!(stmt.query_row(params![cid], |_| Ok(())), Ok(())) {
+                out.push(cid);
+            }
+        }
+        out
+    }
+
+    /// Returns `(wh_row_id, available_amount, total_amount)` for the primary Adena row
+    /// in `clan_id`'s clan warehouse.
+    #[cfg(feature = "bots")]
+    pub fn bot_cwh_adena_row(&self, clan_id: i64) -> Option<(i64, i64, i64)> {
+        self.conn
+            .query_row(
+                "SELECT id, MAX(0, amount - reservedAmount), amount \
+                 FROM clan_warehouse_items \
+                 WHERE clanId = ?1 AND selfId = 57 AND enchant = 0 \
+                   AND petData IS NULL AND amount > 0 \
+                 ORDER BY id LIMIT 1",
+                params![clan_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok()
+    }
+
     pub fn create_character(
         &mut self,
         spec: NewCharacterSpec,

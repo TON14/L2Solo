@@ -275,6 +275,16 @@ mod imp {
     }
 
     #[inline]
+    pub(in crate::game_server) fn on_clan_hall_tick(
+        world_data: &LoadedWorldData,
+        store: &Arc<Mutex<WorldStore>>,
+        state: &mut WorldState,
+        now_ms: i64,
+    ) {
+        state.sim.living.on_clan_hall_tick(world_data, store, now_ms);
+    }
+
+    #[inline]
     pub(in crate::game_server) fn remove_clan_war_edge(
         living: &mut BotsRuntime,
         attacker_id: i64,
@@ -1002,6 +1012,15 @@ mod imp {
 
     #[inline]
     pub(in crate::game_server) fn on_sieges_cleared(_living: &mut BotsRuntime, _cleared_ids: &[u32]) {}
+
+    #[inline]
+    pub(in crate::game_server) fn on_clan_hall_tick(
+        _world_data: &LoadedWorldData,
+        _store: &Arc<Mutex<WorldStore>>,
+        _state: &mut WorldState,
+        _now_ms: i64,
+    ) {
+    }
 
     #[inline]
     pub(in crate::game_server) fn sync_visible_bots(

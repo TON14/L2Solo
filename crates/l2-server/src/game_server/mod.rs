@@ -2339,6 +2339,7 @@ impl GameRuntime {
 
         let t_css = Instant::now();
         if clan_hall::tick_clan_halls(&self.world_data, &self.store, &mut state, epoch_now_i64) {
+            bots::on_clan_hall_tick(&self.world_data, &self.store, &mut state, epoch_now_i64);
             clan::tick_clans(
                 &self.world_data,
                 &self.store,
