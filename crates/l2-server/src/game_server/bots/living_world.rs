@@ -1762,6 +1762,9 @@ fn build_raid_bosses(world: &LoadedWorldData, now_ms: i64) -> Vec<RaidBossSim> {
     let mut ids: Vec<&u32> = world.npc_templates.keys().collect();
     ids.sort_unstable();
     for id in ids {
+        if l2_world_data::spawn::grand_boss_respawn_hours(*id).is_some() {
+            continue;
+        }
         let tmpl = &world.npc_templates[id];
         if !tmpl.raid_boss {
             continue;
@@ -1930,6 +1933,7 @@ impl LivingWorld {
         )
         .is_ok();
         self.raid_bosses = build_raid_bosses(world, now_ms);
+        self.hydrate_raid_boss_respawns(store, now_ms);
         self.next_clan_review_ms = now_ms + config.clan_simulation.resolve_interval_ms.max(1_000) as i64;
         self.next_party_ms = now_ms + 10_000;
         self.next_siege_tick_ms = now_ms + 1_000;
@@ -2547,6 +2551,94 @@ impl LivingWorld {
                 at_war_with: Vec::new(),
             });
         }
+        self.hydrate_clan_wars(store);
+    }
+
+    fn hydrate_raid_boss_respawns(&mut self, store: &Arc<Mutex<WorldStore>>, now_ms: i64) {
+        let rows = match store.lock() {
+            Ok(st) => match st.load_raid_boss_respawns() {
+                Ok(rows) => rows,
+                Err(err) => {
+                    eprintln!("l2-server: failed to hydrate raid_boss_state: {err}");
+                    return;
+                }
+            },
+            Err(_) => {
+                eprintln!("l2-server: store lock poisoned while hydrating raid_boss_state");
+                return;
+            }
+        };
+        let mut expired_ids = Vec::new();
+        for (boss_id, respawn_at_ms) in rows {
+            if l2_world_data::spawn::grand_boss_respawn_hours(boss_id).is_some() {
+                continue;
+            }
+            let Some(boss) = self.raid_bosses.iter_mut().find(|b| b.npc_id == boss_id) else {
+                continue;
+            };
+            if respawn_at_ms > now_ms {
+                boss.alive = false;
+                boss.hp = 0.0;
+                boss.respawn_at_ms = respawn_at_ms;
+            } else {
+                expired_ids.push(boss_id);
+            }
+        }
+        if !expired_ids.is_empty() {
+            match store.lock() {
+                Ok(st) => {
+                    for boss_id in expired_ids {
+                        if let Err(err) = st.delete_raid_boss_respawn(boss_id) {
+                            eprintln!(
+                                "l2-server: failed to clear expired raid_boss_state for {boss_id}: {err}"
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    eprintln!(
+                        "l2-server: store lock poisoned while clearing expired raid_boss_state"
+                    );
+                }
+            }
+        }
+    }
+
+    fn hydrate_clan_wars(&mut self, store: &Arc<Mutex<WorldStore>>) {
+        let mut wars = match store.lock() {
+            Ok(st) => match st.fetch_all_clan_wars() {
+                Ok(wars) => wars,
+                Err(err) => {
+                    eprintln!("l2-server: failed to hydrate clan_wars into living world: {err}");
+                    return;
+                }
+            },
+            Err(_) => {
+                eprintln!("l2-server: store lock poisoned while hydrating clan_wars");
+                return;
+            }
+        };
+        wars.sort_unstable();
+        for (attacker_id, defender_id) in wars {
+            if attacker_id == defender_id {
+                continue;
+            }
+            if let Some(clan) = self.clans.iter_mut().find(|c| c.id == attacker_id) {
+                if !clan.at_war_with.contains(&defender_id) {
+                    clan.at_war_with.push(defender_id);
+                }
+            }
+        }
+    }
+
+    pub(in crate::game_server) fn remove_clan_war_edge(
+        &mut self,
+        attacker_id: i64,
+        defender_id: i64,
+    ) {
+        if let Some(clan) = self.clans.iter_mut().find(|c| c.id == attacker_id) {
+            clan.at_war_with.retain(|&id| id != defender_id);
+        }
     }
 
     fn start_worker_threads(
@@ -2862,6 +2954,7 @@ impl LivingWorld {
         } else {
             Vec::new()
         };
+        let mut player_clan_wars = HashSet::new();
         self.tick_with_sieges(
             world,
             config,
@@ -2871,6 +2964,7 @@ impl LivingWorld {
             &mut sieges,
             &mut cleared,
             &newly_activated,
+            &mut player_clan_wars,
         );
         self.sieges = sieges;
         self.cleared_siege_registrations = cleared;
@@ -2887,6 +2981,7 @@ impl LivingWorld {
         sieges: &mut [CastleState],
         cleared_siege_registrations: &mut Vec<u32>,
         newly_activated_sieges: &[u32],
+        player_clan_wars: &mut HashSet<(i64, i64)>,
     ) {
         if !self.initialized {
             self.initialize(world, config, store, now_ms);
@@ -3194,7 +3289,14 @@ impl LivingWorld {
             || !newly_activated_sieges.is_empty()
             || sieges.iter().any(|c| c.active && now_ms >= c.ends_at);
         if siege_due {
-            self.tick_sieges_with_castles(config, now_ms, sieges, cleared_siege_registrations, newly_activated_sieges);
+            self.tick_sieges_with_castles(
+                config,
+                Some(store),
+                now_ms,
+                sieges,
+                cleared_siege_registrations,
+                newly_activated_sieges,
+            );
             self.next_siege_tick_ms = now_ms + 1_000;
         }
 
@@ -3444,12 +3546,12 @@ impl LivingWorld {
             self.next_party_ms = now_ms + 15_000;
         }
         if now_ms >= self.next_clan_review_ms {
-            self.review_clans(world, config, store, now_ms);
+            self.review_clans(world, config, store, player_clan_wars, now_ms);
             self.next_clan_review_ms =
                 now_ms + config.clan_simulation.resolve_interval_ms.max(1_000) as i64;
         }
         if now_ms >= self.next_raid_review_ms {
-            self.review_raids(world, config, now_ms);
+            self.review_raids(world, config, store, now_ms);
             self.next_raid_review_ms = now_ms + 30_000;
         }
         if now_ms >= self.next_market_ms {
@@ -3565,6 +3667,7 @@ impl LivingWorld {
         _world: &LoadedWorldData,
         config: &SimulationConfig,
         store: &Arc<Mutex<WorldStore>>,
+        player_clan_wars: &mut HashSet<(i64, i64)>,
         now_ms: i64,
     ) {
         let clan_cfg = &config.clan_simulation;
@@ -3814,7 +3917,7 @@ impl LivingWorld {
             }
         }
 
-        // Clan wars: pair distinct clans when enabled.
+        // Clan wars: pair distinct clans when enabled and persist both directed edges.
         if config.clan_wars.enabled && self.clans.len() >= 2 {
             for a in 0..self.clans.len() {
                 if self.clans[a].at_war_with.len() >= 2 {
@@ -3826,30 +3929,82 @@ impl LivingWorld {
                     ca.id != cb.id
                         && !ca.at_war_with.contains(&cb.id)
                         && !cb.at_war_with.contains(&ca.id)
+                        && !player_clan_wars.contains(&(ca.id, cb.id))
+                        && !player_clan_wars.contains(&(cb.id, ca.id))
                 }) {
                     let id_a = self.clans[a].id;
                     let id_b = self.clans[b].id;
                     let name_a = self.clans[a].name.clone();
                     let name_b = self.clans[b].name.clone();
-                    self.clans[a].at_war_with.push(id_b);
-                    self.clans[b].at_war_with.push(id_a);
-                    self.push_event(
-                        "clan_war",
-                        format!("{name_a} declared war on {name_b}"),
-                        now_ms,
-                        3,
-                    );
+                    let (persisted_ab, persisted_ba) = match store.lock() {
+                        Ok(mut st) => (
+                            st.declare_clan_war(id_a, id_b, now_ms),
+                            st.declare_clan_war(id_b, id_a, now_ms),
+                        ),
+                        Err(_) => {
+                            eprintln!(
+                                "l2-server: store lock poisoned while persisting clan war ({id_a}, {id_b})"
+                            );
+                            continue;
+                        }
+                    };
+                    let mut newly_declared = false;
+                    match persisted_ab {
+                        Ok(inserted) => {
+                            if !self.clans[a].at_war_with.contains(&id_b) {
+                                self.clans[a].at_war_with.push(id_b);
+                            }
+                            player_clan_wars.insert((id_a, id_b));
+                            newly_declared |= inserted;
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "l2-server: failed to persist clan war ({id_a}, {id_b}): {err}"
+                            );
+                        }
+                    }
+                    match persisted_ba {
+                        Ok(inserted) => {
+                            if !self.clans[b].at_war_with.contains(&id_a) {
+                                self.clans[b].at_war_with.push(id_a);
+                            }
+                            player_clan_wars.insert((id_b, id_a));
+                            newly_declared |= inserted;
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "l2-server: failed to persist clan war ({id_b}, {id_a}): {err}"
+                            );
+                        }
+                    }
+                    if newly_declared {
+                        self.push_event(
+                            "clan_war",
+                            format!("{name_a} declared war on {name_b}"),
+                            now_ms,
+                            3,
+                        );
+                    }
                 }
             }
         }
     }
 
-    fn review_raids(&mut self, world: &LoadedWorldData, config: &SimulationConfig, now_ms: i64) {
+    fn review_raids(
+        &mut self,
+        world: &LoadedWorldData,
+        config: &SimulationConfig,
+        store: &Arc<Mutex<WorldStore>>,
+        now_ms: i64,
+    ) {
+        let mut respawned_ids: Vec<u32> = Vec::new();
+        let mut defeated_bosses: Vec<(u32, i64)> = Vec::new();
         // Respawn fallen bosses.
         for boss in &mut self.raid_bosses {
             if !boss.alive && now_ms >= boss.respawn_at_ms {
                 boss.alive = true;
                 boss.hp = boss.max_hp;
+                respawned_ids.push(boss.npc_id);
             }
         }
         // Finish scheduled fights.
@@ -3872,6 +4027,7 @@ impl LivingWorld {
             boss.alive = false;
             boss.hp = 0.0;
             boss.respawn_at_ms = now_ms + boss.respawn_ms;
+            defeated_bosses.push((boss.npc_id, boss.respawn_at_ms));
             let boss_name = boss.name.clone();
             let boss_level = boss.level;
             let boss_x = boss.x;
@@ -3927,6 +4083,30 @@ impl LivingWorld {
                 now_ms,
                 4,
             );
+        }
+        if !respawned_ids.is_empty() || !defeated_bosses.is_empty() {
+            match store.lock() {
+                Ok(st) => {
+                    for boss_id in respawned_ids {
+                        if let Err(err) = st.delete_raid_boss_respawn(boss_id) {
+                            eprintln!(
+                                "l2-server: failed to clear raid_boss_state for {boss_id}: {err}"
+                            );
+                        }
+                    }
+                    for (boss_id, respawn_at_ms) in defeated_bosses {
+                        if let Err(err) = st.save_raid_boss_respawn(boss_id, respawn_at_ms, now_ms)
+                        {
+                            eprintln!(
+                                "l2-server: failed to persist raid_boss_state for {boss_id}: {err}"
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    eprintln!("l2-server: store lock poisoned while persisting raid_boss_state");
+                }
+            }
         }
         if !config.bot_population.opportunistic_raids_enabled {
             return;
@@ -4361,7 +4541,7 @@ impl LivingWorld {
                 }
             }
         }
-        self.tick_sieges_with_castles(config, now_ms, &mut sieges, &mut cleared, &newly_activated);
+        self.tick_sieges_with_castles(config, None, now_ms, &mut sieges, &mut cleared, &newly_activated);
         if config.sieges.enabled {
             for castle in &mut sieges {
                 if castle.active && now_ms >= castle.ends_at {
@@ -4395,6 +4575,7 @@ impl LivingWorld {
     fn tick_sieges_with_castles(
         &mut self,
         config: &SimulationConfig,
+        store: Option<&Arc<Mutex<WorldStore>>>,
         now_ms: i64,
         sieges: &mut [CastleState],
         _cleared_siege_registrations: &mut Vec<u32>,
@@ -4447,11 +4628,28 @@ impl LivingWorld {
                         if !sieges[index]
                             .registrations
                             .iter()
-                            .any(|(id, _)| *id == clan_id)
+                            .any(|(reg_id, _)| *reg_id == clan_id)
                         {
                             sieges[index]
                                 .registrations
                                 .push((clan_id, "attacker".to_string()));
+                            if let Some(store) = store {
+                                let persist_res = store
+                                    .lock()
+                                    .map_err(|_| std::io::Error::other("store lock poisoned"))
+                                    .and_then(|mut st| {
+                                        st.save_castle_siege_registrations(
+                                            i64::from(id),
+                                            &sieges[index].registrations,
+                                        )
+                                    });
+                                if let Err(err) = persist_res {
+                                    sieges[index].registrations.pop();
+                                    eprintln!(
+                                        "l2-server: failed to persist siege registrations for castle {id}: {err}"
+                                    );
+                                }
+                            }
                         }
                         let (hx, hy, hz, castle_id) = {
                             let c = &sieges[index];
@@ -4558,18 +4756,44 @@ impl LivingWorld {
                 let attacker = sieges[index].attacker_clan_id;
                 let score = sieges[index].score;
                 if let Some(clan_id) = attacker {
-                    if score > 0.0 {
-                        sieges[index].owner_clan_id = Some(clan_id);
-                        self.push_event(
-                            "siege",
-                            format!(
-                                "Clan {} captured castle {}",
-                                self.clan_name(clan_id),
-                                sieges[index].name
-                            ),
-                            now_ms,
-                            6,
-                        );
+                    if score > 0.0 && sieges[index].owner_clan_id != Some(clan_id) {
+                        let persisted = match store {
+                            Some(store) => {
+                                let res = store
+                                    .lock()
+                                    .map_err(|_| std::io::Error::other("store lock poisoned"))
+                                    .and_then(|mut st| {
+                                        st.save_castle_ownership_atomic(
+                                            i64::from(id),
+                                            clan_id,
+                                            &[],
+                                            None,
+                                            None,
+                                            true,
+                                        )
+                                    });
+                                if let Err(ref err) = res {
+                                    eprintln!(
+                                        "l2-server: failed to persist castle {id} ownership transfer: {err}"
+                                    );
+                                }
+                                res.is_ok()
+                            }
+                            None => true,
+                        };
+                        if persisted {
+                            sieges[index].owner_clan_id = Some(clan_id);
+                            self.push_event(
+                                "siege",
+                                format!(
+                                    "Clan {} captured castle {}",
+                                    self.clan_name(clan_id),
+                                    sieges[index].name
+                                ),
+                                now_ms,
+                                6,
+                            );
+                        }
                     }
                     for bot in &mut self.bots {
                         if bot.clan_id == clan_id && bot.activity == "siege" {
@@ -7051,7 +7275,7 @@ mod tests {
             party_id: "raid-party".to_string(),
             finish_at_ms: 1_000,
         });
-        living.review_raids(&world, &config, 2_000);
+        living.review_raids(&world, &config, &store, 2_000);
         let after = &living.bots[0];
         assert_eq!(after.level, 40, "raid reward must not exceed contentCap");
         assert_eq!(
@@ -7359,7 +7583,7 @@ mod tests {
         ];
         let mut cfg = profession_config();
         cfg.bot_population.opportunistic_raids_enabled = true;
-        living.review_raids(&world, &cfg, 10_000);
+        living.review_raids(&world, &cfg, &store, 10_000);
         assert_eq!(living.raid_fights.len(), 1, "must skip Lv55 boss and fight Lv25 boss");
         assert_eq!(living.raid_fights[0].boss_idx, 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -7477,7 +7701,8 @@ mod tests {
         let mut cfg = profession_config();
         cfg.clan_simulation.enabled = true;
         cfg.clan_simulation.max_bot_clans = 1;
-        living.review_clans(&world, &cfg, &store, 2_000);
+        let mut player_clan_wars = HashSet::new();
+        living.review_clans(&world, &cfg, &store, &mut player_clan_wars, 2_000);
         assert_eq!(living.clans[0].level, 1, "clan levels 0->1 with sufficient SP+Adena");
         assert_eq!(living.bots[living.by_id[&lid]].sp, 20_000);
         assert_eq!(living.bots[living.by_id[&lid]].adena, 350_000);
@@ -7503,13 +7728,13 @@ mod tests {
         // Must NEVER regress even with low-level member and 0 SP/Adena.
         living.bots[living.by_id[&lid]].sp = 0;
         living.bots[living.by_id[&lid]].adena = 0;
-        living.review_clans(&world, &cfg, &store, 3_000);
+        living.review_clans(&world, &cfg, &store, &mut player_clan_wars, 3_000);
         assert_eq!(living.clans[0].level, 1, "clan level must never decrease (TON14/L2Solo#309)");
         // Must NEVER exceed CLAN_MAX_LEVEL (5).
         living.clans[0].level = CLAN_MAX_LEVEL;
         living.bots[living.by_id[&lid]].sp = 10_000_000;
         living.bots[living.by_id[&lid]].adena = 100_000_000;
-        living.review_clans(&world, &cfg, &store, 4_000);
+        living.review_clans(&world, &cfg, &store, &mut player_clan_wars, 4_000);
         assert_eq!(living.clans[0].level, CLAN_MAX_LEVEL);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10195,5 +10420,301 @@ mod tests {
             spots.iter().any(|s| (s.npc_level - 56.0).abs() < 1e-6),
             "expected regular level-56 monster spots to remain in build_spots"
         );
+    }
+
+    #[test]
+    fn l2_1_castle_bot_registration_and_capture_persist_preserving_residence() {
+        let (dir, store, _world) = temp_dir("l2_1_castle_persist");
+        let mut cfg = SimulationConfig::default();
+        cfg.sieges = SiegesConfig {
+            enabled: true,
+            bot_sieges: true,
+            ..SiegesConfig::default()
+        };
+        let castle_id = 1u32;
+        let clan_a = 101i64;
+        let clan_b = 102i64;
+        // Seed existing residence finance so capture + finalize must preserve it.
+        store
+            .lock()
+            .unwrap()
+            .save_castle_finance(&[crate::persistence::CastleFinanceUpdate {
+                castle_id: i64::from(castle_id),
+                tax_percent: 12,
+                treasury: 543_210,
+            }])
+            .expect("seed castle finance");
+        store
+            .lock()
+            .unwrap()
+            .save_castle_ownership_atomic(i64::from(castle_id), clan_a, &[], None, None, false)
+            .expect("seed initial owner");
+
+        let mut living = LivingWorld::default();
+        living.clans.push(SimClan {
+            id: clan_a,
+            name: "Holder".to_string(),
+            level: 4,
+            leader_id: 1,
+            members: vec![1, 2],
+            founded_at: 1_000,
+            at_war_with: Vec::new(),
+        });
+        living.clans.push(SimClan {
+            id: clan_b,
+            name: "Challenger".to_string(),
+            level: 5,
+            leader_id: 3,
+            members: vec![3, 4, 5],
+            founded_at: 1_000,
+            at_war_with: Vec::new(),
+        });
+        let mut sieges = vec![CastleState {
+            id: castle_id,
+            name: "Gludio".to_string(),
+            starts_at: 10_000,
+            ends_at: 20_000,
+            active: true,
+            owner_clan_id: Some(clan_a),
+            attacker_clan_id: None,
+            tax_percent: 12,
+            treasury: 543_210,
+            registrations: Vec::new(),
+            score: 0.0,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            interval_ms: 100_000,
+            lead_ms: 10_000,
+            duration_ms: 10_000,
+            route: None,
+            route_requested: false,
+        }];
+        let mut cleared = Vec::new();
+        living.tick_sieges_with_castles(&cfg, Some(&store), 10_000, &mut sieges, &mut cleared, &[castle_id]);
+        assert_eq!(sieges[0].attacker_clan_id, Some(clan_b));
+        {
+            let st = store.lock().unwrap();
+            let regs = st.load_castle_siege_registrations().unwrap();
+            assert_eq!(
+                regs.get(&castle_id).map(Vec::as_slice),
+                Some(&[(clan_b, "attacker".to_string())][..]),
+                "bot attacker registration must persist on activation"
+            );
+        }
+
+        // End of siege transfers ownership to Challenger and preserves residence tax/treasury.
+        sieges[0].score = 3.0;
+        living.tick_sieges_with_castles(&cfg, Some(&store), 20_000, &mut sieges, &mut cleared, &[]);
+        assert_eq!(sieges[0].owner_clan_id, Some(clan_b));
+
+        // Running finalize_ended_sieges + registration/battle-owner clear must NOT clobber owner or residence.
+        let mut sim = crate::game_server::WorldSim::new(cfg.clone(), 0);
+        sim.sieges = sieges;
+        let ended = crate::game_server::siege::finalize_ended_sieges(&mut sim, 20_000);
+        assert_eq!(ended, vec![castle_id]);
+        assert_eq!(sim.sieges[0].owner_clan_id, Some(clan_b));
+        assert_eq!(sim.sieges[0].tax_percent, 12);
+        assert_eq!(sim.sieges[0].treasury, 543_210);
+        {
+            let mut st = store.lock().unwrap();
+            st.save_castle_siege_registrations(i64::from(castle_id), &[]).unwrap();
+            st.clear_castle_battle_owners(i64::from(castle_id)).unwrap();
+        }
+
+        // Boot hydration into fresh WorldSim restores exact owner and residence.
+        let mut reboot_sim = crate::game_server::WorldSim::new(cfg, 0);
+        crate::game_server::siege::ensure_castles_initialized(&mut reboot_sim, &store, 25_000);
+        let gludio = reboot_sim.sieges.iter().find(|c| c.id == castle_id).unwrap();
+        assert_eq!(gludio.owner_clan_id, Some(clan_b));
+        assert_eq!(gludio.tax_percent, 12);
+        assert_eq!(gludio.treasury, 543_210);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn l2_1_clan_wars_persist_sync_and_hydrate_directionally() {
+        let (dir, store, world) = temp_dir("l2_1_clan_wars");
+        let mut cfg = profession_config();
+        cfg.clan_simulation.enabled = true;
+        cfg.clan_wars.enabled = true;
+        let mut living = LivingWorld::default();
+        living.clans = vec![
+            SimClan {
+                id: 501,
+                name: "Alpha".to_string(),
+                level: 1,
+                leader_id: 1,
+                members: vec![1],
+                founded_at: 1_000,
+                at_war_with: Vec::new(),
+            },
+            SimClan {
+                id: 502,
+                name: "Beta".to_string(),
+                level: 1,
+                leader_id: 2,
+                members: vec![2],
+                founded_at: 1_000,
+                at_war_with: Vec::new(),
+            },
+            SimClan {
+                id: 503,
+                name: "Gamma".to_string(),
+                level: 1,
+                leader_id: 3,
+                members: vec![3],
+                founded_at: 1_000,
+                at_war_with: Vec::new(),
+            },
+        ];
+        // Pre-seed a one-sided war (900 -> 503) to verify strict directionality on hydration
+        // and that review_clans does not invent a reverse edge.
+        let mut player_clan_wars = HashSet::new();
+        store.lock().unwrap().declare_clan_war(900, 503, 1_500).unwrap();
+        player_clan_wars.insert((900, 503));
+        living.review_clans(&world, &cfg, &store, &mut player_clan_wars, 2_000);
+
+        let db_wars: std::collections::BTreeSet<(i64, i64)> = store
+            .lock()
+            .unwrap()
+            .fetch_all_clan_wars()
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert!(db_wars.contains(&(501, 502)));
+        assert!(db_wars.contains(&(502, 501)));
+        assert!(db_wars.contains(&(900, 503)));
+        assert!(!db_wars.contains(&(503, 900)), "one-sided war must stay directional");
+        assert!(player_clan_wars.contains(&(501, 502)));
+        assert!(player_clan_wars.contains(&(502, 501)));
+
+        // Rehydrate into a fresh LivingWorld and confirm exact directional war lists.
+        let mut reboot = LivingWorld::default();
+        reboot.clans = vec![
+            SimClan { id: 501, name: "Alpha".to_string(), level: 1, leader_id: 1, members: vec![1], founded_at: 1_000, at_war_with: Vec::new() },
+            SimClan { id: 502, name: "Beta".to_string(), level: 1, leader_id: 2, members: vec![2], founded_at: 1_000, at_war_with: Vec::new() },
+            SimClan { id: 503, name: "Gamma".to_string(), level: 1, leader_id: 3, members: vec![3], founded_at: 1_000, at_war_with: Vec::new() },
+        ];
+        reboot.hydrate_clan_wars(&store);
+        assert!(reboot.clans[0].at_war_with.contains(&502));
+        assert!(reboot.clans[1].at_war_with.contains(&501));
+        assert!(
+            !reboot.clans[2].at_war_with.contains(&900),
+            "hydration must not mirror (900, 503) onto defender 503"
+        );
+        reboot.remove_clan_war_edge(501, 502);
+        assert!(!reboot.clans[0].at_war_with.contains(&502));
+        assert!(reboot.clans[1].at_war_with.contains(&501));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn l2_1_raid_bosses_exclude_grand_bosses_and_persist_respawns() {
+        let (dir, store, _world) = temp_dir("l2_1_raid_bosses");
+        let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world = LoadedWorldData::load_from_dir(&data_dir).expect("load world data");
+        let bosses = build_raid_bosses(&world, 10_000);
+        assert!(!bosses.is_empty(), "expected cold raid bosses in C4 data");
+        let grand_collisions: Vec<u32> = bosses
+            .iter()
+            .map(|b| b.npc_id)
+            .filter(|&id| l2_world_data::spawn::grand_boss_respawn_hours(id).is_some())
+            .collect();
+        assert!(
+            grand_collisions.is_empty(),
+            "build_raid_bosses must exclude all 7 hot Grand Bosses: {grand_collisions:?}"
+        );
+
+        let cold_boss_a = bosses[0].npc_id;
+        let cold_boss_b = bosses[1].npc_id;
+        let grand_boss_id = l2_world_data::spawn::QUEEN_ANT_SELF_ID;
+
+        // Kill cold_boss_a via review_raids -> persists exact respawn_at_ms.
+        let mut cfg = SimulationConfig::default();
+        cfg.bot_population.opportunistic_raids_enabled = false;
+        let mut living = LivingWorld::default();
+        living.raid_bosses = vec![
+            RaidBossSim {
+                npc_id: cold_boss_a,
+                name: "ColdA".to_string(),
+                level: 30,
+                max_hp: 100.0,
+                hp: 100.0,
+                x: 0,
+                y: 0,
+                z: 0,
+                alive: true,
+                respawn_at_ms: 0,
+                respawn_ms: 60_000,
+            },
+            RaidBossSim {
+                npc_id: cold_boss_b,
+                name: "ColdB".to_string(),
+                level: 30,
+                max_hp: 100.0,
+                hp: 100.0,
+                x: 0,
+                y: 0,
+                z: 0,
+                alive: true,
+                respawn_at_ms: 0,
+                respawn_ms: 60_000,
+            },
+        ];
+        living.raid_fights.push(RaidFight {
+            boss_idx: 0,
+            party_id: "none".to_string(),
+            finish_at_ms: 5_000,
+        });
+        living.review_raids(&world, &cfg, &store, 10_000);
+        assert!(!living.raid_bosses[0].alive);
+        assert_eq!(living.raid_bosses[0].respawn_at_ms, 70_000);
+        {
+            let st = store.lock().unwrap();
+            assert_eq!(st.load_raid_boss_respawns().unwrap(), vec![(cold_boss_a, 70_000)]);
+            // Seed an expired cold boss row and a Grand Boss row.
+            st.save_raid_boss_respawn(cold_boss_b, 9_000, 1_000).unwrap();
+            st.save_raid_boss_respawn(grand_boss_id, 999_999, 1_000).unwrap();
+        }
+
+        // Hydrate into a fresh LivingWorld at now=10_000:
+        // - cold_boss_a stays dead with exact respawn_at_ms=70_000
+        // - cold_boss_b stays alive and its expired row is deleted
+        // - Queen Ant row is left untouched for hot npc_world
+        let mut reboot = LivingWorld::default();
+        reboot.raid_bosses = build_raid_bosses(&world, 10_000);
+        reboot.hydrate_raid_boss_respawns(&store, 10_000);
+        let a = reboot.raid_bosses.iter().find(|b| b.npc_id == cold_boss_a).unwrap();
+        assert!(!a.alive);
+        assert_eq!(a.hp, 0.0);
+        assert_eq!(a.respawn_at_ms, 70_000);
+        let b = reboot.raid_bosses.iter().find(|b| b.npc_id == cold_boss_b).unwrap();
+        assert!(b.alive);
+        let rows: std::collections::BTreeMap<u32, i64> = store
+            .lock()
+            .unwrap()
+            .load_raid_boss_respawns()
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(rows.get(&cold_boss_a), Some(&70_000));
+        assert!(!rows.contains_key(&cold_boss_b), "expired cold boss row must be pruned");
+        assert_eq!(rows.get(&grand_boss_id), Some(&999_999), "Grand Boss row must remain owned by hot world");
+
+        // Respawning cold_boss_a via review_raids deletes its persisted row.
+        reboot.review_raids(&world, &cfg, &store, 70_000);
+        let a_after = reboot.raid_bosses.iter().find(|b| b.npc_id == cold_boss_a).unwrap();
+        assert!(a_after.alive);
+        let rows_after: std::collections::BTreeMap<u32, i64> = store
+            .lock()
+            .unwrap()
+            .load_raid_boss_respawns()
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert!(!rows_after.contains_key(&cold_boss_a));
+        assert_eq!(rows_after.get(&grand_boss_id), Some(&999_999));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

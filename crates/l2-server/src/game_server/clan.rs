@@ -1035,6 +1035,7 @@ pub(super) fn tick_clan_wars(
     };
     for (attacker_id, defender_id) in expired {
         state.sim.player_clan_wars.remove(&(attacker_id, defender_id));
+        super::bots::remove_clan_war_edge(&mut state.sim.living, attacker_id, defender_id);
         refresh_clan_war_relations(store, state, attacker_id, defender_id, outbound);
     }
 }
@@ -5050,17 +5051,34 @@ pub(super) mod tests {
         state.sessions.get_mut(&2).unwrap().known_actors.insert(lead_a);
         runtime.store.lock().unwrap().declare_clan_war(clan_a, clan_b, t0).unwrap();
         state.sim.player_clan_wars.insert((clan_a, clan_b));
+        #[cfg(feature = "bots")]
+        state.sim.living.clans.push(super::bots::living_world::SimClan {
+            id: clan_a,
+            name: "WarTimeClanA".to_string(),
+            level: 3,
+            leader_id: lead_a,
+            members: vec![lead_a],
+            founded_at: t0,
+            at_war_with: vec![clan_b],
+        });
 
         // 1ms before 24h timeout: war remains active.
         let mut out = Vec::new();
         tick_clan_wars(&runtime.store, &mut state, t0 + C4_WAR_TIMEOUT_MS as i64 - 1, &mut out);
         assert!(state.sim.player_clan_wars.contains(&(clan_a, clan_b)));
+        #[cfg(feature = "bots")]
+        assert!(state.sim.living.clans[0].at_war_with.contains(&clan_b));
         assert!(runtime.store.lock().unwrap().has_clan_war(clan_a, clan_b).unwrap());
 
         // Exactly at 24h timeout: war expires from DB + memory and emits RelationChanged (0xce) clearing 0x10000.
         out.clear();
         tick_clan_wars(&runtime.store, &mut state, t0 + C4_WAR_TIMEOUT_MS as i64, &mut out);
         assert!(!state.sim.player_clan_wars.contains(&(clan_a, clan_b)));
+        #[cfg(feature = "bots")]
+        assert!(
+            !state.sim.living.clans[0].at_war_with.contains(&clan_b),
+            "expired war must be mirrored out of LivingWorld::clans[*].at_war_with"
+        );
         assert!(!runtime.store.lock().unwrap().has_clan_war(clan_a, clan_b).unwrap());
         let rel_pkts: Vec<Vec<u8>> = pkts_for(&out, 1)
             .into_iter()

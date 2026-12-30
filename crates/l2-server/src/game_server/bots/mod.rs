@@ -253,6 +253,7 @@ mod imp {
             living,
             sieges,
             cleared_siege_registrations,
+            player_clan_wars,
             ..
         } = sim;
         living.tick_with_sieges(
@@ -264,12 +265,22 @@ mod imp {
             sieges,
             cleared_siege_registrations,
             newly_activated_sieges,
+            player_clan_wars,
         );
     }
 
     #[inline]
     pub(in crate::game_server) fn on_sieges_cleared(living: &mut BotsRuntime, cleared_ids: &[u32]) {
         living.clear_castle_route_state(cleared_ids);
+    }
+
+    #[inline]
+    pub(in crate::game_server) fn remove_clan_war_edge(
+        living: &mut BotsRuntime,
+        attacker_id: i64,
+        defender_id: i64,
+    ) {
+        living.remove_clan_war_edge(attacker_id, defender_id);
     }
 
     #[inline]
@@ -1098,6 +1109,14 @@ mod imp {
     #[inline]
     pub(in crate::game_server) fn bot_arena_info(_living: &BotsRuntime, _bot_id: i64) -> Option<BotArenaInfo> {
         None
+    }
+
+    #[inline]
+    pub(in crate::game_server) fn remove_clan_war_edge(
+        _living: &mut BotsRuntime,
+        _attacker_id: i64,
+        _defender_id: i64,
+    ) {
     }
 
     #[inline]
