@@ -2872,72 +2872,163 @@ fn check_4_15_raid_boss_curse(
         let b_id = ui_b.actor_id;
         // Negative control (+8 = Lv33 vs Pan Dryad Lv25): Wind Strike MUST start, launch (0x76),
         // not cancel (0x49), and deal damage (SysMsg 35) with NO 4515/4215.
-        admin_set_level(&mut rc_b, 33, timeout).map_err(|e| fail_ev("raid magic neg level failed", e))?;
-        admin_teleport_and_appear(
-            &mut rc_b,
-            PAN_DRYAD_SPOT.0,
-            PAN_DRYAD_SPOT.1,
-            PAN_DRYAD_SPOT.2,
-            timeout,
-        )
-        .map_err(|e| fail_ev("raid magic neg teleport failed", e))?;
-        let boss_m = wait_for_mob(&mut rc_b, PAN_DRYAD_ID, true, &empty, 3000.0, timeout)
-            .map_err(|e| fail_ev("raid boss not visible at Lv33 for magic", e))?;
-        select_target(&mut rc_b, boss_m.object_id, boss_m.x, boss_m.y, boss_m.z, timeout)
-            .map_err(|e| fail_ev("could not select raid boss at Lv33 for magic", e))?;
-        let seq_m_neg = rc_b.next_seq();
-        rc_b.skill_use(1177, false, false)
-            .map_err(|e| fail_ev("raid magic neg Wind Strike send failed", e))?;
-        let m_started = rc_b.wait_packet(seq_m_neg, timeout, |p| {
-            p.opcode == Some(0x48)
-                && decode_magic_skill_use(&p.body).is_ok_and(|m| {
-                    m.actor_id == b_id && m.target_id == boss_m.object_id && m.skill_id == 1177
-                })
-        });
-        let neg_cast_reuse_wait = match m_started {
-            Ok(pkt) => {
-                if let Ok(m) = decode_magic_skill_use(&pkt.body) {
-                    let hit_wait = u64::try_from(m.hit_time_ms.max(1200)).unwrap_or(6_000).min(6_000);
-                    rc_b.pump(Duration::from_millis(hit_wait + 600));
-                    let total_reuse = u64::try_from(m.reuse_ms.max(0)).unwrap_or(0).min(12_000);
-                    total_reuse.saturating_sub(hit_wait)
-                } else {
-                    let _ = rc_b.wait_packet(seq_m_neg, timeout, |p| p.opcode == Some(0x76));
-                    4500
+        // Apply reflect-free MAGE_BUFFS (no Song of Vengeance 305) so overlapping Plains of Dion
+        // spawns (68 Monster Eye Destroyer / 1106 Cursed Seer) cannot burst or easily break cast.
+        let ui_neg = admin_set_level(&mut rc_b, 33, timeout)
+            .map_err(|e| fail_ev("raid magic neg level failed", e))?;
+        let mut neg_lv = ui_neg.level;
+        admin_full_buff(&mut rc_b, timeout).map_err(|e| fail_ev("raid magic neg full buff failed", e))?;
+        let mut neg_cast_reuse_wait = 0u64;
+        for neg_attempt in 1..=3usize {
+            if neg_lv != 33 {
+                return Err(fail_ev(
+                    "raid magic neg level was not exact Lv33 before Wind Strike",
+                    format!("attempt={neg_attempt}, level={neg_lv}"),
+                ));
+            }
+            admin_teleport_and_appear(
+                &mut rc_b,
+                PAN_DRYAD_SPOT.0,
+                PAN_DRYAD_SPOT.1,
+                PAN_DRYAD_SPOT.2,
+                timeout,
+            )
+            .map_err(|e| fail_ev("raid magic neg teleport failed", e))?;
+            let boss_m = wait_for_mob(&mut rc_b, PAN_DRYAD_ID, true, &empty, 3000.0, timeout)
+                .map_err(|e| fail_ev("raid boss not visible at Lv33 for magic", e))?;
+            // Stand near Wind Strike max range (600) west of Pan Dryad, away from melee contact
+            // and Cursed Seer territory (x >= 7319).
+            let stand_x = boss_m.x - 520;
+            admin_teleport_and_appear(&mut rc_b, stand_x, boss_m.y, boss_m.z, timeout)
+                .map_err(|e| fail_ev("raid magic neg stand teleport failed", e))?;
+            select_target(&mut rc_b, boss_m.object_id, boss_m.x, boss_m.y, boss_m.z, timeout)
+                .map_err(|e| fail_ev("could not select raid boss at Lv33 for magic", e))?;
+            let seq_m_neg = rc_b.next_seq();
+            rc_b.skill_use(1177, false, false)
+                .map_err(|e| fail_ev("raid magic neg Wind Strike send failed", e))?;
+            let m_started = rc_b.wait_packet(seq_m_neg, timeout, |p| {
+                p.opcode == Some(0x48)
+                    && decode_magic_skill_use(&p.body).is_ok_and(|m| {
+                        m.actor_id == b_id && m.target_id == boss_m.object_id && m.skill_id == 1177
+                    })
+            });
+            let total_reuse_ms = match m_started {
+                Ok(pkt) => {
+                    if let Ok(m) = decode_magic_skill_use(&pkt.body) {
+                        let hit_wait = u64::try_from(m.hit_time_ms.max(1200)).unwrap_or(6_000).min(6_000);
+                        rc_b.pump(Duration::from_millis(hit_wait + 600));
+                        let total_reuse = u64::try_from(m.reuse_ms.max(0)).unwrap_or(0).min(12_000);
+                        neg_cast_reuse_wait = total_reuse.saturating_sub(hit_wait);
+                        total_reuse
+                    } else {
+                        let _ = rc_b.wait_packet(seq_m_neg, timeout, |p| p.opcode == Some(0x76));
+                        neg_cast_reuse_wait = 4500;
+                        4500
+                    }
                 }
+                Err(_) => {
+                    let incoming_atk: Vec<(i32, i32)> = rc_b
+                        .packets_from(seq_m_neg)
+                        .filter(|p| p.opcode == Some(0x05) && p.body.len() >= 13)
+                        .filter_map(|p| {
+                            let atk = i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]);
+                            let tgt = i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]);
+                            let dmg = i32::from_le_bytes([p.body[9], p.body[10], p.body[11], p.body[12]]);
+                            (tgt == b_id && atk != b_id).then_some((atk, dmg))
+                        })
+                        .collect();
+                    let incoming_cc: Vec<(i32, i32)> = rc_b
+                        .packets_from(seq_m_neg)
+                        .filter(|p| p.opcode == Some(0x48))
+                        .filter_map(|p| decode_magic_skill_use(&p.body).ok())
+                        .filter(|m| m.target_id == b_id && m.actor_id != b_id)
+                        .map(|m| (m.actor_id, m.skill_id))
+                        .collect();
+                    gaps.push(format!(
+                        "magic_plus8_negative_control_no_MagicSkillUse_on_10019(attempt={neg_attempt},incoming_atk={incoming_atk:?},incoming_cc={incoming_cc:?})"
+                    ));
+                    neg_cast_reuse_wait = 0;
+                    break;
+                }
+            };
+            let m_launched = rc_b.packets_from(seq_m_neg).any(|p| {
+                p.opcode == Some(0x76)
+                    && p.body.len() >= 17
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == b_id
+                    && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == 1177
+            });
+            let m_canceled = rc_b.packets_from(seq_m_neg).any(|p| {
+                p.opcode == Some(0x49)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == b_id
+            });
+            let m_hit_msg = rc_b.packets_from(seq_m_neg).any(|p| {
+                p.opcode == Some(0x64)
+                    && decode_system_message(&p.body).is_ok_and(|sm| sm.message_id == 35)
+            });
+            let m_cursed_plus_8 = rc_b
+                .packets_from(seq_m_neg)
+                .filter(|p| p.opcode == Some(0x7f))
+                .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+                .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515 || *sid == 4215));
+            if m_cursed_plus_8 {
+                gaps.push("casting_on_raid_10019_at_lv33_plus8_erroneously_applied_curse".to_string());
+                break;
             }
-            Err(_) => {
-                gaps.push("magic_plus8_negative_control_no_MagicSkillUse_on_10019".to_string());
-                0
+            if m_launched && !m_canceled && m_hit_msg {
+                break;
             }
-        };
-        let m_launched = rc_b.packets_from(seq_m_neg).any(|p| {
-            p.opcode == Some(0x76)
-                && p.body.len() >= 17
-                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == b_id
-                && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == 1177
-        });
-        let m_canceled = rc_b.packets_from(seq_m_neg).any(|p| {
-            p.opcode == Some(0x49)
-                && p.body.len() >= 5
-                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == b_id
-        });
-        let m_hit_msg = rc_b.packets_from(seq_m_neg).any(|p| {
-            p.opcode == Some(0x64)
-                && decode_system_message(&p.body).is_ok_and(|sm| sm.message_id == 35)
-        });
-        if !m_launched || m_canceled || !m_hit_msg {
+            let incoming_atk: Vec<(i32, i32)> = rc_b
+                .packets_from(seq_m_neg)
+                .filter(|p| p.opcode == Some(0x05) && p.body.len() >= 13)
+                .filter_map(|p| {
+                    let atk = i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]);
+                    let tgt = i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]);
+                    let dmg = i32::from_le_bytes([p.body[9], p.body[10], p.body[11], p.body[12]]);
+                    (tgt == b_id && atk != b_id).then_some((atk, dmg))
+                })
+                .collect();
+            let incoming_cc: Vec<(i32, i32)> = rc_b
+                .packets_from(seq_m_neg)
+                .filter(|p| p.opcode == Some(0x48))
+                .filter_map(|p| decode_magic_skill_use(&p.body).ok())
+                .filter(|m| m.target_id == b_id && m.actor_id != b_id)
+                .map(|m| (m.actor_id, m.skill_id))
+                .collect();
+            let incoming_abn: Vec<i32> = rc_b
+                .packets_from(seq_m_neg)
+                .filter(|p| p.opcode == Some(0x7f))
+                .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+                .flat_map(IntoIterator::into_iter)
+                .map(|(sid, _, _)| sid)
+                .collect();
+            let non_boss_interrupt = m_canceled
+                && (incoming_atk.iter().any(|(a, _)| *a != boss_m.object_id)
+                    || incoming_cc.iter().any(|(a, _)| *a != boss_m.object_id));
+            if non_boss_interrupt && neg_attempt < 3 {
+                let _ = rc_b.restart_point(0);
+                rc_b.pump(Duration::from_millis(250));
+                admin_teleport_and_appear(
+                    &mut rc_b,
+                    GIRAN_PEACE_SPOT.0,
+                    GIRAN_PEACE_SPOT.1,
+                    GIRAN_PEACE_SPOT.2,
+                    timeout,
+                )
+                .map_err(|e| fail_ev("raid magic neg retry peace teleport failed", e))?;
+                rc_b.pump(Duration::from_millis(total_reuse_ms.saturating_add(800)));
+                // Death penalty from an overlapping Dion mob delevels exact Lv33 (0%) to Lv32 (+7).
+                neg_lv = admin_set_level(&mut rc_b, 33, timeout)
+                    .map_err(|e| fail_ev("raid magic neg retry level-33 reset failed", e))?
+                    .level;
+                admin_full_buff(&mut rc_b, timeout)
+                    .map_err(|e| fail_ev("raid magic neg retry full buff failed", e))?;
+                continue;
+            }
             gaps.push(format!(
-                "magic_plus8_negative_control_incomplete_hit(launched={m_launched},canceled={m_canceled},sysmsg35={m_hit_msg})"
+                "magic_plus8_negative_control_incomplete_hit(attempt={neg_attempt},launched={m_launched},canceled={m_canceled},sysmsg35={m_hit_msg},incoming_atk={incoming_atk:?},incoming_cc={incoming_cc:?},abn={incoming_abn:?})"
             ));
-        }
-        let m_cursed_plus_8 = rc_b
-            .packets_from(seq_m_neg)
-            .filter(|p| p.opcode == Some(0x7f))
-            .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
-            .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515 || *sid == 4215));
-        if m_cursed_plus_8 {
-            gaps.push("casting_on_raid_10019_at_lv33_plus8_erroneously_applied_curse".to_string());
+            break;
         }
 
         // Exact +9 boundary positive control (Lv34 vs Pan Dryad Lv25):
@@ -2973,6 +3064,8 @@ fn check_4_15_raid_boss_curse(
             .ok()
             .and_then(|p| decode_npc_info_header(&p.body).ok())
             .ok_or_else(|| fail_ev("raid boss not visible at Lv34 for 4215", format!("since_tp={seq_m_tp}")))?;
+        admin_teleport_and_appear(&mut rc_b, boss_m_pos.x - 520, boss_m_pos.y, boss_m_pos.z, timeout)
+            .map_err(|e| fail_ev("raid magic pos stand teleport failed", e))?;
         select_target(&mut rc_b, boss_m_pos.object_id, boss_m_pos.x, boss_m_pos.y, boss_m_pos.z, timeout)
             .map_err(|e| fail_ev("could not select raid boss at Lv34 for 4215", e))?;
         let seq_m_pos = rc_b.next_seq();
