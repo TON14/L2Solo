@@ -138,6 +138,7 @@ const CWH_REVIEW_INTERVAL_MS: i64 = 120_000;
 const CH_REVIEW_INTERVAL_MS: i64 = 180_000;
 const PVP_REVIEW_INTERVAL_MS: i64 = 120_000;
 const MAX_PVP_SKIRMISHES_PER_REVIEW: usize = 4;
+const MAX_PVP_PROBES_PER_PAIR: usize = 64;
 const ENCHANT_REVIEW_INTERVAL_MS: i64 = 180_000;
 const BOT_ENCHANT_MAX_PER_REVIEW: usize = 24;
 const BOT_ENCHANT_OVER_STEPS: i32 = 3;
@@ -547,6 +548,7 @@ pub(in crate::game_server) struct BotState {
     pub dead: bool,
     /// Epoch-ms timestamp when a dead bot revives in place.
     pub respawn_at_ms: i64,
+    /// PvE mob kill tally only (mutual clan-war PvP kills increment `pvp`).
     pub kills: u64,
     pub deaths: u64,
     pub town: String,
@@ -1262,6 +1264,7 @@ pub(in crate::game_server) struct LivingWorld {
     tick_geo_ch_barriers_synced: bool,
     tick_geo_goe_barriers_synced: bool,
     persist_tx: Option<std::sync::mpsc::Sender<PersistCmd>>,
+    shutdown_flushed: bool,
     pub(super) geodata_cache: Option<crate::game_server::geodata::SharedRegionCache>,
     pub(super) geodata_barriers: Option<crate::game_server::geodata::SharedDynamicBarriersHandle>,
     pub(super) shop_places: ShopPlacesRegistry,
@@ -1271,6 +1274,56 @@ fn hash64(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
+}
+
+/// Finds a single valid opponent pair across level-sorted bot rosters within
+/// `DEFAULT_MAX_LEVEL_GAP`, strictly bounded by `probes_left`.
+fn find_bounded_level_match(
+    bots: &[BotState],
+    roster_a: &[usize],
+    roster_b: &[usize],
+    used: &HashSet<usize>,
+    seq: u64,
+    probes_left: &mut usize,
+) -> Option<(usize, usize)> {
+    if roster_a.is_empty() || roster_b.is_empty() || *probes_left == 0 {
+        return None;
+    }
+    let len_a_u64 = u64::try_from(roster_a.len()).unwrap_or(1);
+    let off_a = usize::try_from(seq % len_a_u64).unwrap_or(0);
+    for ia in 0..roster_a.len() {
+        if *probes_left == 0 {
+            break;
+        }
+        let idx_a = roster_a[(off_a + ia) % roster_a.len()];
+        if used.contains(&idx_a) {
+            *probes_left = probes_left.saturating_sub(1);
+            continue;
+        }
+        let level_a = bots[idx_a].level;
+        let lo = level_a.saturating_sub(DEFAULT_MAX_LEVEL_GAP);
+        let hi = level_a.saturating_add(DEFAULT_MAX_LEVEL_GAP);
+        let start_b = roster_b.partition_point(|&i| bots[i].level < lo);
+        let end_b = roster_b.partition_point(|&i| bots[i].level <= hi);
+        if start_b >= end_b {
+            *probes_left = probes_left.saturating_sub(1);
+            continue;
+        }
+        let span = end_b - start_b;
+        let span_u64 = u64::try_from(span).unwrap_or(1);
+        let off_b = usize::try_from(seq.wrapping_mul(31).wrapping_add(7) % span_u64).unwrap_or(0);
+        for ib in 0..span {
+            if *probes_left == 0 {
+                break;
+            }
+            *probes_left = probes_left.saturating_sub(1);
+            let idx_b = roster_b[start_b + (off_b + ib) % span];
+            if !used.contains(&idx_b) && idx_a != idx_b {
+                return Some((idx_a, idx_b));
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn preset_multiplier(preset: &str) -> f64 {
@@ -3196,7 +3249,12 @@ impl LivingWorld {
 
     /// Drains pending async bot-life batches, drops the persistence worker
     /// channel, and synchronously flushes the final live snapshot on shutdown.
+    /// Idempotent across repeated `close()` / `drop()` calls.
     pub(super) fn flush_on_shutdown(&mut self, store: &Arc<Mutex<WorldStore>>) {
+        if self.shutdown_flushed {
+            return;
+        }
+        self.shutdown_flushed = true;
         self.flush_persist_barrier();
         drop(self.persist_tx.take());
         if !self.initialized || self.bots.is_empty() {
@@ -3207,7 +3265,7 @@ impl LivingWorld {
         } else {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
+                .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
                 .unwrap_or(0)
         };
         let rows: Vec<BotLifeRow> = self
@@ -3215,10 +3273,18 @@ impl LivingWorld {
             .iter()
             .map(|bot| bot_life_row(bot, now_ms))
             .collect();
-        if let Ok(mut st) = store.lock() {
-            if let Err(err) = st.upsert_bot_life_states(&rows) {
+        match store.lock() {
+            Ok(mut st) => {
+                if let Err(err) = st.upsert_bot_life_states(&rows) {
+                    eprintln!(
+                        "[living-world] failed to persist final bot_life_state batch ({} bot(s)): {err}",
+                        rows.len()
+                    );
+                }
+            }
+            Err(_) => {
                 eprintln!(
-                    "[living-world] failed to persist final bot_life_state batch ({} bot(s)): {err}",
+                    "[living-world] store lock poisoned while flushing final bot_life_state batch ({} bot(s))",
                     rows.len()
                 );
             }
@@ -4465,29 +4531,49 @@ impl LivingWorld {
             .flat_map(|&(a, b)| [a, b])
             .collect();
         let mut eligible_by_clan: HashMap<i64, Vec<usize>> = HashMap::new();
+        let mut eligible_by_clan_region: HashMap<i64, HashMap<&str, Vec<usize>>> = HashMap::new();
         for (idx, bot) in self.bots.iter().enumerate() {
             if warring_clan_ids.contains(&bot.clan_id)
                 && bot.phase != "hot"
                 && !bot.dead
                 && bot.activity != "dead"
+                && bot.activity != "siege"
+                && bot.activity != "raid"
                 && bot.activity != "party_companion"
+                && bot.observing_raid.is_none()
                 && !is_seated_bot(bot)
                 && !is_non_hunting_town_activity(&bot.activity)
             {
                 eligible_by_clan.entry(bot.clan_id).or_default().push(idx);
+                if !bot.current_region.is_empty() {
+                    eligible_by_clan_region
+                        .entry(bot.clan_id)
+                        .or_default()
+                        .entry(bot.current_region.as_str())
+                        .or_default()
+                        .push(idx);
+                }
             }
         }
         if eligible_by_clan.is_empty() {
             return;
         }
+        for roster in eligible_by_clan.values_mut() {
+            roster.sort_unstable_by_key(|&idx| self.bots[idx].level);
+        }
+        for by_region in eligible_by_clan_region.values_mut() {
+            for roster in by_region.values_mut() {
+                roster.sort_unstable_by_key(|&idx| self.bots[idx].level);
+            }
+        }
 
         let pair_count = mutual_pairs.len();
         let start = self.pvp_review_cursor % pair_count;
         let mut used: HashSet<usize> = HashSet::new();
-        let mut resolved = 0usize;
+        let mut selected_pairs: Vec<(usize, usize)> = Vec::new();
         let mut last_offset = 0usize;
         for offset in 0..pair_count {
-            if resolved >= MAX_PVP_SKIRMISHES_PER_REVIEW {
+            if selected_pairs.len() >= MAX_PVP_SKIRMISHES_PER_REVIEW {
                 break;
             }
             last_offset = offset;
@@ -4501,48 +4587,72 @@ impl LivingWorld {
             if roster_a.is_empty() || roster_b.is_empty() {
                 continue;
             }
-            let off_a = (self.pvp_rng_seq as usize) % roster_a.len();
-            let off_b = ((self.pvp_rng_seq.wrapping_mul(31) + 7) as usize) % roster_b.len();
+            let mut probes_left = MAX_PVP_PROBES_PER_PAIR;
             let mut matched: Option<(usize, usize)> = None;
-            let mut fallback: Option<(usize, usize)> = None;
-            'pair_search: for ia in 0..roster_a.len() {
-                let idx_a = roster_a[(off_a + ia) % roster_a.len()];
-                if used.contains(&idx_a) {
-                    continue;
-                }
-                let bot_a = &self.bots[idx_a];
-                for ib in 0..roster_b.len() {
-                    let idx_b = roster_b[(off_b + ib) % roster_b.len()];
-                    if used.contains(&idx_b) || idx_a == idx_b {
-                        continue;
-                    }
-                    let bot_b = &self.bots[idx_b];
-                    if bot_a.level.abs_diff(bot_b.level) > DEFAULT_MAX_LEVEL_GAP as u32 {
-                        continue;
-                    }
-                    if !bot_a.current_region.is_empty()
-                        && bot_a.current_region == bot_b.current_region
-                    {
-                        matched = Some((idx_a, idx_b));
-                        break 'pair_search;
-                    }
-                    if fallback.is_none() {
-                        fallback = Some((idx_a, idx_b));
+            if let (Some(reg_a), Some(reg_b)) = (
+                eligible_by_clan_region.get(&clan_a_id),
+                eligible_by_clan_region.get(&clan_b_id),
+            ) {
+                let smaller = if reg_a.len() <= reg_b.len() { reg_a } else { reg_b };
+                let mut shared_regions: Vec<&str> = smaller
+                    .keys()
+                    .copied()
+                    .filter(|r| reg_a.contains_key(r) && reg_b.contains_key(r))
+                    .collect();
+                if !shared_regions.is_empty() {
+                    shared_regions.sort_unstable();
+                    let reg_len_u64 = u64::try_from(shared_regions.len()).unwrap_or(1);
+                    let reg_off = usize::try_from(self.pvp_rng_seq % reg_len_u64).unwrap_or(0);
+                    for ri in 0..shared_regions.len() {
+                        if probes_left == 0 {
+                            break;
+                        }
+                        let region = shared_regions[(reg_off + ri) % shared_regions.len()];
+                        if let (Some(ra), Some(rb)) = (reg_a.get(region), reg_b.get(region)) {
+                            matched = find_bounded_level_match(
+                                &self.bots,
+                                ra,
+                                rb,
+                                &used,
+                                self.pvp_rng_seq,
+                                &mut probes_left,
+                            );
+                            if matched.is_some() {
+                                break;
+                            }
+                        }
                     }
                 }
             }
-            let Some((idx_a, idx_b)) = matched.or(fallback) else {
-                continue;
-            };
+            if matched.is_none() && probes_left > 0 {
+                matched = find_bounded_level_match(
+                    &self.bots,
+                    roster_a,
+                    roster_b,
+                    &used,
+                    self.pvp_rng_seq,
+                    &mut probes_left,
+                );
+            }
+            if let Some((idx_a, idx_b)) = matched {
+                used.insert(idx_a);
+                used.insert(idx_b);
+                selected_pairs.push((idx_a, idx_b));
+            }
+        }
+        drop(eligible_by_clan_region);
+        drop(eligible_by_clan);
+
+        for (idx_a, idx_b) in selected_pairs {
             let bot_a = &self.bots[idx_a];
             let bot_b = &self.bots[idx_b];
             let seq = self.pvp_rng_seq;
             self.pvp_rng_seq = self.pvp_rng_seq.wrapping_add(1);
             let seed = hash64(
-                (now_ms as u64)
+                now_ms.cast_unsigned()
                     ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ (bot_a.id as u64).rotate_left(19)
-                    ^ (bot_b.id as u64).rotate_left(37),
+                    ^ bot_a.id.cast_unsigned().rotate_left(19)
+                    ^ bot_b.id.cast_unsigned().rotate_left(37),
             );
             let Ok(outcome) = resolve_clan_war_skirmish(ColdWarSkirmishInput {
                 a: ColdWarCombatant {
@@ -4578,6 +4688,7 @@ impl LivingWorld {
                 (idx_b, idx_a)
             };
             let winner_name = {
+                // `kills` tracks PvE mob kills only; mutual clan-war PvP kills update `pvp`.
                 let winner = &mut self.bots[win_idx];
                 winner.pvp = winner.pvp.saturating_add(outcome.pvp_delta);
                 winner.name.clone()
@@ -4586,7 +4697,8 @@ impl LivingWorld {
                 let loser = &mut self.bots[lose_idx];
                 loser.dead = true;
                 loser.hp = 0.0;
-                loser.respawn_at_ms = now_ms.saturating_add(BOT_REVIVE_MS as i64);
+                loser.respawn_at_ms =
+                    now_ms.saturating_add(i64::try_from(BOT_REVIVE_MS).unwrap_or(8_000));
                 loser.deaths = loser.deaths.saturating_add(1);
                 reset_bot_resolve_window(loser, now_ms);
                 loser.name.clone()
@@ -4605,9 +4717,6 @@ impl LivingWorld {
                 now_ms,
                 2,
             );
-            used.insert(idx_a);
-            used.insert(idx_b);
-            resolved += 1;
         }
         self.pvp_review_cursor = (start + last_offset + 1) % pair_count;
     }
@@ -13776,12 +13885,17 @@ mod tests {
         let id_hot = create_persisted_bot("bot_pvp_hot", "HotBot", 41, 2, 82_100);
         let id_shop = create_persisted_bot("bot_pvp_shop", "ShopBot", 41, 56, 82_150);
         let id_dead = create_persisted_bot("bot_pvp_dead", "DeadBot", 41, 2, 82_200);
+        let id_siege = create_persisted_bot("bot_pvp_siege", "SiegeBot", 41, 2, 82_210);
+        let id_raid = create_persisted_bot("bot_pvp_raid", "RaidBot", 41, 2, 82_220);
+        let id_obs_raid = create_persisted_bot("bot_pvp_obs", "ObsRaidBot", 41, 2, 82_230);
         let id_far = create_persisted_bot("bot_pvp_far", "FarLvlBot", 65, 2, 82_250);
         let id_oneway = create_persisted_bot("bot_pvp_one", "OneWayBot", 41, 2, 82_300);
+        let id_bad_stats = create_persisted_bot("bot_pvp_bad", "BadStatsBot", 41, 2, 82_350);
 
         let mut living = LivingWorld::default();
         living.initialized = true;
         living.last_tick_ms = now_ms;
+        living.next_pvp_review_ms = now_ms + PVP_REVIEW_INTERVAL_MS;
         let mk = |id: i64, acc: &str, name: &str, level: i32, clan_id: i64, phase: &str, activity: &str, dead: bool| {
             let mut b = cold_progress_bot(level, 40.0, 100.0, 10.0);
             b.id = id;
@@ -13799,11 +13913,20 @@ mod tests {
             b.last_resolved_ms = now_ms;
             b
         };
-        living.add_bot(mk(id_a, "bot_pvp_a", "WarBotA", 40, 101, "cold", "hunting", false));
-        living.add_bot(mk(id_b, "bot_pvp_b", "WarBotB", 42, 102, "cold", "hunting", false));
+        let mut bot_a = mk(id_a, "bot_pvp_a", "WarBotA", 40, 101, "cold", "hunting", false);
+        bot_a.kills = 42;
+        let mut bot_b = mk(id_b, "bot_pvp_b", "WarBotB", 42, 102, "cold", "hunting", false);
+        bot_b.kills = 42;
+        let mut obs_raid_bot = mk(id_obs_raid, "bot_pvp_obs", "ObsRaidBot", 41, 102, "cold", "hunting", false);
+        obs_raid_bot.observing_raid = Some(25_001);
+        living.add_bot(bot_a);
+        living.add_bot(bot_b);
         living.add_bot(mk(id_hot, "bot_pvp_hot", "HotBot", 41, 102, "hot", "hunting", false));
         living.add_bot(mk(id_shop, "bot_pvp_shop", "ShopBot", 41, 102, "cold", "merchant", false));
         living.add_bot(mk(id_dead, "bot_pvp_dead", "DeadBot", 41, 102, "cold", "hunting", true));
+        living.add_bot(mk(id_siege, "bot_pvp_siege", "SiegeBot", 41, 102, "cold", "siege", false));
+        living.add_bot(mk(id_raid, "bot_pvp_raid", "RaidBot", 41, 102, "cold", "raid", false));
+        living.add_bot(obs_raid_bot);
         living.add_bot(mk(id_far, "bot_pvp_far", "FarLvlBot", 65, 102, "cold", "hunting", false));
         living.add_bot(mk(id_oneway, "bot_pvp_one", "OneWayBot", 41, 103, "cold", "hunting", false));
 
@@ -13822,7 +13945,7 @@ mod tests {
                 name: "BetaWar".to_string(),
                 level: 2,
                 leader_id: id_b,
-                members: vec![id_b, id_hot, id_shop, id_dead, id_far],
+                members: vec![id_b, id_hot, id_shop, id_dead, id_siege, id_raid, id_obs_raid, id_far],
                 founded_at: now_ms,
                 at_war_with: vec![101],
             },
@@ -13849,6 +13972,8 @@ mod tests {
         let a = &living.bots[living.by_id[&id_a]];
         let b = &living.bots[living.by_id[&id_b]];
         assert_eq!(a.pvp + b.pvp, 1, "exactly one eligible winner gains +1 pvp");
+        assert_eq!(a.kills, 42, "PvE kills must not change on clan-war PvP");
+        assert_eq!(b.kills, 42, "PvE kills must not change on clan-war PvP");
         assert_eq!(a.karma, 0, "mutual clan war grants zero karma");
         assert_eq!(b.karma, 0, "mutual clan war grants zero karma");
         let (winner_id, loser_id) = if a.pvp == 1 { (id_a, id_b) } else { (id_b, id_a) };
@@ -13856,7 +13981,7 @@ mod tests {
         assert!(loser.dead);
         assert_eq!(loser.hp, 0.0);
         assert_eq!(loser.deaths, 1);
-        assert_eq!(loser.respawn_at_ms, now_ms + BOT_REVIVE_MS as i64);
+        assert_eq!(loser.respawn_at_ms, now_ms + i64::try_from(BOT_REVIVE_MS).unwrap_or(8_000));
         assert_eq!(loser.last_resolved_ms, now_ms);
         assert!(
             living
@@ -13865,33 +13990,65 @@ mod tests {
                 .any(|e| e.get("type").and_then(Value::as_str) == Some("pvp")),
             "expected pvp observer event"
         );
-        // Negative controls: hot, merchant, dead, level-gap, and one-way war bots untouched.
-        for skipped_id in [id_hot, id_shop, id_dead, id_far, id_oneway] {
+        // Negative controls: hot, merchant, dead, siege, raid, observing_raid, level-gap, and one-way war bots untouched.
+        for skipped_id in [id_hot, id_shop, id_dead, id_siege, id_raid, id_obs_raid, id_far, id_oneway] {
             let skipped = &living.bots[living.by_id[&skipped_id]];
             assert_eq!(skipped.pvp, 0, "ineligible bot {skipped_id} must not gain pvp");
             assert_eq!(skipped.deaths, 0, "ineligible bot {skipped_id} must not die");
         }
 
-        // Shutdown flush persists characters.pvp + statsJson kills/deaths.
+        // Shutdown flush persists characters.pvp + statsJson kills/deaths once (idempotent).
         living.flush_on_shutdown(&store);
-        {
+        let rev_after_first: i64 = {
             let st = store.lock().unwrap();
             let win_ch = st.character_by_id(winner_id).unwrap();
             let lose_ch = st.character_by_id(loser_id).unwrap();
             assert_eq!((win_ch.pvp, win_ch.pk, win_ch.karma), (1, 0, 0));
             assert_eq!((lose_ch.pvp, lose_ch.pk, lose_ch.karma), (0, 0, 0));
+            let conn = rusqlite::Connection::open(dir.join("world.sqlite")).unwrap();
+            conn.query_row(
+                "SELECT simulationRevision FROM bot_life_state WHERE characterId = ?1",
+                [winner_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        living.flush_on_shutdown(&store);
+        let rev_after_second: i64 = {
+            let conn = rusqlite::Connection::open(dir.join("world.sqlite")).unwrap();
+            conn.query_row(
+                "SELECT simulationRevision FROM bot_life_state WHERE characterId = ?1",
+                [winner_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            rev_after_second, rev_after_first,
+            "duplicate flush_on_shutdown must not re-upsert bot_life_state"
+        );
+
+        // Seed malformed/negative statsJson kills/deaths row to ensure hydration coerces to 0.
+        {
+            let mut bad_row = bot_life_row(&mk(id_bad_stats, "bot_pvp_bad", "BadStatsBot", 41, 0, "cold", "hunting", false), now_ms);
+            bad_row.stats_json = r#"{"kills":-5,"deaths":"bad"}"#.to_string();
+            store.lock().unwrap().upsert_bot_life_states(&[bad_row]).unwrap();
         }
 
-        // Reboot hydration restores pvp, kills, and deaths.
+        // Reboot hydration restores pvp, kills, and deaths (coercing malformed kills/deaths to 0).
         let mut reboot = LivingWorld::default();
         reboot.initialize(&world, &cfg, &store, now_ms + 10_000);
         let win_re = &reboot.bots[reboot.by_id[&winner_id]];
         let lose_re = &reboot.bots[reboot.by_id[&loser_id]];
+        let bad_re = &reboot.bots[reboot.by_id[&id_bad_stats]];
         assert_eq!(win_re.pvp, 1);
+        assert_eq!(win_re.kills, 42);
+        assert_eq!(lose_re.kills, 42);
         assert_eq!(lose_re.deaths, 1);
+        assert_eq!((bad_re.kills, bad_re.deaths), (0, 0));
 
         // Revive loop clears death once BOT_REVIVE_MS elapses.
-        living.tick(&world, &cfg, &store, now_ms + BOT_REVIVE_MS as i64, &[]);
+        living.tick(&world, &cfg, &store, now_ms + i64::try_from(BOT_REVIVE_MS).unwrap_or(8_000), &[]);
         let revived = &living.bots[living.by_id[&loser_id]];
         assert!(!revived.dead);
         assert_eq!(revived.hp, revived.max_hp);

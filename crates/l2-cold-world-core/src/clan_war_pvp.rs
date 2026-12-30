@@ -71,8 +71,11 @@ pub struct ColdWarSkirmishOutcome {
 #[inline]
 fn mix_pair_seed(seed: u64, first_id: i64, second_id: i64) -> u64 {
     let mut z = seed
-        ^ (first_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (second_id as u64).rotate_left(23).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        ^ first_id.cast_unsigned().wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ second_id
+            .cast_unsigned()
+            .rotate_left(23)
+            .wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
@@ -101,8 +104,10 @@ pub fn resolve_clan_war_skirmish(
     if !(input.a_at_war_with_b && input.b_at_war_with_a) {
         return Err(ColdWarSkirmishReject::NotMutualWar);
     }
-    if input.max_level_gap < 0 || input.a.level.abs_diff(input.b.level) > input.max_level_gap as u32
-    {
+    let Ok(max_gap) = u32::try_from(input.max_level_gap) else {
+        return Err(ColdWarSkirmishReject::LevelGapTooLarge);
+    };
+    if input.a.level.abs_diff(input.b.level) > max_gap {
         return Err(ColdWarSkirmishReject::LevelGapTooLarge);
     }
 
@@ -122,11 +127,21 @@ pub fn resolve_clan_war_skirmish(
 
     let mut rng = FastRng::from_seed(mix_pair_seed(input.seed, first.id, second.id));
     let roll = rng.next_f64();
-    let (winner, loser, win_share) = if roll < first_share {
-        (first, second, first_share)
+    let (winner, loser) = if roll < first_share {
+        (first, second)
     } else {
-        (second, first, 1.0 - first_share)
+        (second, first)
     };
+
+    let rating_num = |c: ColdWarCombatant| -> u128 {
+        let lvl = u128::from(u64::from(c.level.max(1).cast_unsigned()));
+        lvl * lvl * u128::from(c.power_bps.max(1))
+    };
+    let r_w = rating_num(winner);
+    let r_l = rating_num(loser);
+    let total_r = r_w + r_l;
+    let raw_bps = ((r_w * 10_000 + total_r / 2) / total_r).clamp(500, 9_500);
+    let winner_win_chance_bps = u32::try_from(raw_bps).unwrap_or(5_000);
 
     let outcome = kill_outcome(winner.karma, loser.karma, false, true, true);
     if outcome != KillOutcome::Pvp {
@@ -150,7 +165,7 @@ pub fn resolve_clan_war_skirmish(
         loser_clan_id: loser.clan_id,
         winner_level: winner.level,
         loser_level: loser.level,
-        winner_win_chance_bps: (win_share * 10_000.0).round().clamp(1.0, 10_000.0) as u32,
+        winner_win_chance_bps,
         pvp_delta: tally.pvp.saturating_sub(winner_pvp),
         pk_delta: tally.pk.saturating_sub(winner_pk),
         karma_delta: tally.karma.saturating_sub(winner_karma),
