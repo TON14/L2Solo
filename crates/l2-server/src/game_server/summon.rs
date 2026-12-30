@@ -21,7 +21,7 @@ use l2_hot_combat_core::{
     npc_collective_evasion, npc_effect_adjusted, HITFLAG_USESS,
 };
 use l2_hot_world_core::{EntitySpec, FLAG_ALIVE, FLAG_MOVING, FLAG_NPC, FLAG_SUMMON};
-use l2_items_core::paperdoll::{is_castle_regalia, is_drop_restricted};
+use l2_items_core::paperdoll::{can_pickup_merge_stack, is_castle_regalia, is_drop_restricted};
 use l2_skills_core::lifecycle::{calc_heal_clamped, calc_heal_with_gain_mul};
 use l2_skills_core::skill_rules::SkillSemantic;
 
@@ -3914,15 +3914,30 @@ pub(super) fn on_pet_pickup_item(
 ) {
     const PET_PICKUP_SEARCH_RANGE: f64 = 600.0;
     const PET_PICKUP_REACH: f64 = 80.0;
+    const PET_PICKUP_MAX_DZ: f64 = 120.0;
     let now_ms = state.wall_clock.now_ms();
-    let Some(char_id) = state
+    let Some((char_id, owner_busy)) = state
         .sessions
         .get(&conn_id)
         .filter(|s| s.phase == ConnPhase::InWorld)
-        .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+        .and_then(|s| {
+            let a = s.actor.as_ref()?;
+            let busy = s.active_trade.is_some()
+                || a.private_store_type != 0
+                || super::olympiad::is_olympiad_locked(state, a.char_id);
+            Some((a.char_id, busy))
+        })
     else {
         return;
     };
+    let owner_alive = state
+        .hot_world
+        .get_entity(char_id as u32)
+        .is_some_and(|os| (os.flags & FLAG_ALIVE) != 0);
+    if !owner_alive || owner_busy {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
     let Some(pet_oid) = state.npc_world.active_summon_for_owner(char_id) else {
         queue_send(&mut state.sessions, conn_id, &encode_console_text(574, &[]), outbound);
         queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
@@ -3941,8 +3956,31 @@ pub(super) fn on_pet_pickup_item(
         queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
         return;
     }
+    let in_pet_search = |g: &super::ground_items::GroundItem| -> Option<(f64, u32, i32, i32, i32)> {
+        let d = distance_2d(
+            f64::from(psnap.x),
+            f64::from(psnap.y),
+            f64::from(g.x),
+            f64::from(g.y),
+        );
+        let dz = (f64::from(psnap.z) - f64::from(g.z)).abs();
+        (d <= PET_PICKUP_SEARCH_RANGE && dz <= PET_PICKUP_MAX_DZ)
+            .then_some((d, g.id, g.x, g.y, g.z))
+    };
     let chosen = if let Some(gid) = requested_ground_id {
-        state.ground_items.get(gid).map(|g| (g.id, g.x, g.y, g.z))
+        let known = state
+            .sessions
+            .get(&conn_id)
+            .is_some_and(|s| s.known_ground_items.contains(&gid));
+        if !known {
+            None
+        } else {
+            state
+                .ground_items
+                .get(gid)
+                .and_then(in_pet_search)
+                .map(|(_, id, x, y, z)| (id, x, y, z))
+        }
     } else {
         state
             .sessions
@@ -3950,15 +3988,7 @@ pub(super) fn on_pet_pickup_item(
             .into_iter()
             .flat_map(|s| s.known_ground_items.iter().copied())
             .filter_map(|gid| state.ground_items.get(gid))
-            .filter_map(|g| {
-                let d = distance_2d(
-                    f64::from(psnap.x),
-                    f64::from(psnap.y),
-                    f64::from(g.x),
-                    f64::from(g.y),
-                );
-                (d <= PET_PICKUP_SEARCH_RANGE).then_some((d, g.id, g.x, g.y, g.z))
-            })
+            .filter_map(in_pet_search)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, id, x, y, z)| (id, x, y, z))
     };
@@ -3972,7 +4002,8 @@ pub(super) fn on_pet_pickup_item(
         f64::from(gx),
         f64::from(gy),
     );
-    if dist > PET_PICKUP_REACH {
+    let dz = (f64::from(psnap.z) - f64::from(gz)).abs();
+    if dist > PET_PICKUP_REACH || dz > PET_PICKUP_MAX_DZ {
         let imp = super::effects::npc_impairments(state, pet_oid, now_ms);
         if !can_move(&imp) {
             queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
@@ -4011,14 +4042,26 @@ pub(super) fn on_pet_pickup_item(
         return;
     }
     let added_mass = item_ref.mass.max(0.0) * (item_ref.amount as f64);
+    if !added_mass.is_finite() || item_ref.amount > i64::from(i32::MAX) {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
     let can_fit = state.npc_world.summons.get(&pet_oid).is_some_and(|s| {
-        let merges = item_ref.stackable
-            && s.pet_inventory
+        let existing_stack = item_ref.stackable.then(|| {
+            s.pet_inventory
                 .iter()
-                .any(|it| it.self_id == item_ref.self_id && it.enchant == item_ref.enchant);
-        let slots_ok = merges || s.pet_inventory.len() < PET_MAX_INVENTORY_SLOTS;
+                .find(|it| it.self_id == item_ref.self_id && it.enchant == item_ref.enchant)
+        }).flatten();
+        let (slots_ok, stack_ok) = if let Some(existing) = existing_stack {
+            (true, can_pickup_merge_stack(existing.amount, item_ref.amount))
+        } else {
+            (
+                s.pet_inventory.len() < PET_MAX_INVENTORY_SLOTS,
+                can_pickup_merge_stack(0, item_ref.amount),
+            )
+        };
         let load_ok = f64::from(s.pet_load) + added_mass <= PET_MAX_LOAD;
-        slots_ok && load_ok
+        slots_ok && stack_ok && load_ok
     });
     if !can_fit {
         queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
@@ -4036,7 +4079,10 @@ pub(super) fn on_pet_pickup_item(
                 .iter_mut()
                 .find(|it| it.self_id == taken.self_id && it.enchant == taken.enchant)
             {
-                existing.amount = existing.amount.saturating_add(taken.amount);
+                existing.amount = existing
+                    .amount
+                    .checked_add(taken.amount)
+                    .unwrap_or(i64::from(i32::MAX));
             } else {
                 let next_id = s
                     .pet_inventory
@@ -4281,9 +4327,22 @@ fn handle_servitor_support_skill(
     let cast_target_id = match kind {
         ServitorSupportKind::SelfBuff | ServitorSupportKind::SelfHeal => npc_id,
         ServitorSupportKind::PartyBuff => owner_id,
-        ServitorSupportKind::SacrificeHeal => target_id
-            .and_then(|id| u32::try_from(id).ok())
-            .unwrap_or(owner_id),
+        ServitorSupportKind::SacrificeHeal => {
+            let candidate = target_id
+                .and_then(|id| u32::try_from(id).ok())
+                .unwrap_or(owner_id);
+            let allowed = candidate == owner_id
+                || state
+                    .sim
+                    .parties
+                    .group_for_char(owner_char_id)
+                    .is_some_and(|(_, g)| g.roster.members().contains(&i64::from(candidate)));
+            if !allowed {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
+            }
+            candidate
+        }
     };
     let Some(tsnap) = state.hot_world.get_entity(cast_target_id) else {
         queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
@@ -11924,14 +11983,103 @@ mod tests {
         assert_eq!(state.npc_world.summons[&pet_oid].pet_inventory.len(), 1);
         assert_eq!(state.npc_world.summons[&pet_oid].pet_inventory[0].amount, 250);
 
-        // Far drop triggers MoveToPawn (0x60) instead of instant pickup.
+        // Far drop triggers MoveToPawn (0x60) instead of instant pickup (must be known & <= 600u).
         let (far_gid, _) = state
             .ground_items
             .spawn(57, "Adena".into(), 50, 0, true, 0.0, 250, 0, 0);
+        // Negative control: unknown ground item ID rejected even if within range.
+        out.clear();
+        on_pet_pickup_item(&wd, Some(&store), &mut state, 1, Some(far_gid), &mut out);
+        assert!(ops(&out).contains(&0x25), "unknown ground item id must fail");
+        state.sessions.get_mut(&1).unwrap().known_ground_items.insert(far_gid);
         out.clear();
         on_pet_pickup_item(&wd, Some(&store), &mut state, 1, Some(far_gid), &mut out);
         assert!(ops(&out).contains(&0x60), "far pet pickup must emit MoveToPawn 0x60");
         assert!(state.ground_items.get(far_gid).is_some());
+
+        // Negative control: remote known item (> 600u) rejected.
+        let (remote_gid, _) = state
+            .ground_items
+            .spawn(57, "Adena".into(), 50, 0, true, 0.0, 900, 0, 0);
+        state.sessions.get_mut(&1).unwrap().known_ground_items.insert(remote_gid);
+        out.clear();
+        on_pet_pickup_item(&wd, Some(&store), &mut state, 1, Some(remote_gid), &mut out);
+        assert!(ops(&out).contains(&0x25), "remote >600u pet pickup must fail");
+
+        // Negative control: excessive vertical separation (dz = 2000) rejected even with 2D <= 80u.
+        let (high_gid, _) = state
+            .ground_items
+            .spawn(57, "Adena".into(), 50, 0, true, 0.0, 15, 0, 2000);
+        state.sessions.get_mut(&1).unwrap().known_ground_items.insert(high_gid);
+        out.clear();
+        on_pet_pickup_item(&wd, Some(&store), &mut state, 1, Some(high_gid), &mut out);
+        assert!(ops(&out).contains(&0x25), "excessive dz pet pickup must fail");
+        assert!(state.ground_items.get(high_gid).is_some());
+
+        // Negative control: stackable overflow past i32::MAX rejected cleanly.
+        if let Some(s) = state.npc_world.summons.get_mut(&pet_oid) {
+            s.pet_inventory[0].amount = i64::from(i32::MAX) - 10;
+        }
+        let (ovf_gid, _) = state
+            .ground_items
+            .spawn(57, "Adena".into(), 20, 0, true, 0.0, 15, 0, 0);
+        state.sessions.get_mut(&1).unwrap().known_ground_items.insert(ovf_gid);
+        out.clear();
+        on_pet_pickup_item(&wd, Some(&store), &mut state, 1, Some(ovf_gid), &mut out);
+        assert!(ops(&out).contains(&0x25), "i32::MAX stack overflow must fail");
+        assert!(state.ground_items.get(ovf_gid).is_some());
+        assert_eq!(state.npc_world.summons[&pet_oid].pet_inventory[0].amount, i64::from(i32::MAX) - 10);
+
+        // Negative control: dead owner cannot trigger pet pickup.
+        let (dead_gid, _) = state
+            .ground_items
+            .spawn(57, "Adena".into(), 10, 0, true, 0.0, 15, 0, 0);
+        state.sessions.get_mut(&1).unwrap().known_ground_items.insert(dead_gid);
+        let _ = state.hot_world.set_flags(ch.id as u32, FLAG_REAL_PLAYER);
+        out.clear();
+        on_pet_pickup_item(&wd, Some(&store), &mut state, 1, Some(dead_gid), &mut out);
+        assert!(ops(&out).contains(&0x25), "dead owner pet pickup must fail");
+        assert!(state.ground_items.get(dead_gid).is_some());
+        let _ = state.hot_world.set_flags(ch.id as u32, FLAG_ALIVE | FLAG_REAL_PLAYER);
+
+        // Shade Sacrifice (1015 -> 4707): reject self (pet_oid) and hostile/non-party target.
+        let enemy_oid = 1_000_100u32;
+        state
+            .hot_world
+            .upsert_entity(EntitySpec {
+                entity_id: enemy_oid,
+                flags: FLAG_ALIVE | FLAG_NPC,
+                hp: 200.0,
+                max_hp: 500.0,
+                mp: 50.0,
+                max_mp: 50.0,
+                cp: 0.0,
+                max_cp: 0.0,
+                hp_regen: 1.0,
+                mp_regen: 1.0,
+                cp_regen: 0.0,
+                x: 20.0,
+                y: 0.0,
+                z: 0.0,
+                move_speed: 100.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            })
+            .unwrap();
+        if let Some(n) = state.npc_world.npcs.get_mut(&pet_oid) {
+            let mut t = (*n.template).clone();
+            t.self_id = 13165; // Nightshade with Shade Sacrifice (4707)
+            n.template = Arc::new(t);
+        }
+        let _ = state.hot_world.set_vitals(pet_oid, 1500.0, 2000.0, 500.0, 500.0, 0.0, 0.0);
+        for bad_target in [pet_oid as i32, enemy_oid as i32] {
+            state.sessions.get_mut(&1).unwrap().target_id = Some(bad_target);
+            out.clear();
+            on_action_use_with_store(&wd, &mut state, 1, 1015, false, Some(&store), &mut out);
+            assert!(ops(&out).contains(&0x25), "Shade Sacrifice must reject target {bad_target}");
+            assert!((state.hot_world.get_entity(pet_oid).unwrap().hp - 1500.0).abs() < 0.01);
+        }
 
         // Siege mode change (32) toggles mode on siege golem (12374), rejects wolf.
         out.clear();

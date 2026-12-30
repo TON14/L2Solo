@@ -56,8 +56,6 @@ const SYSMSG_CC_NO_PERMISSION: i32 = 1679;
 const SYSMSG_CC_DISMISS_CREATOR_ONLY: i32 = 1682;
 const SYSMSG_CC_LEAVE_LEADER_ONLY: i32 = 1683;
 const SYSMSG_SIEGE_STATUS_NOBLESSE_LEADER_ONLY: i32 = 1694;
-const GAME_CYCLE_MS: i64 = 4 * 3_600_000;
-const GAME_MINUTE_MS: i64 = 10_000;
 
 fn town_key_to_loc_sysmsg(key: &str) -> i32 {
     match key {
@@ -79,13 +77,6 @@ fn town_key_to_loc_sysmsg(key: &str) -> i32 {
         "goddard_town" => 1538,
         _ => SYSMSG_LOC_NEAR_TI,
     }
-}
-
-fn game_clock_hm_and_night(epoch_ms: i64) -> (i64, i64, bool) {
-    let in_cycle = epoch_ms.rem_euclid(GAME_CYCLE_MS);
-    let game_minute = (in_cycle / GAME_MINUTE_MS) % 1440;
-    let is_night = l2_world_data::spawn::is_night_game_minute(game_minute);
-    (game_minute / 60, game_minute % 60, is_night)
 }
 
 fn format_remaining_penalty(expiry_ms: i64, now_ms: i64) -> Option<String> {
@@ -902,7 +893,8 @@ impl GameRuntime {
             }
             // /time
             77 => {
-                let (hour, min, is_night) = game_clock_hm_and_night(state.epoch_now_ms());
+                let (hour, min, is_night) =
+                    super::world_time::game_clock_hm_and_night(state.epoch_now_ms());
                 let hh = format!("{hour:02}");
                 let mm = format!("{min:02}");
                 let msg_id = if is_night {
@@ -1133,8 +1125,20 @@ impl GameRuntime {
                     .and_then(|s| s.actor.as_ref().map(|a| a.clan_id))
                     .unwrap_or(0);
                 let mut rows: Vec<(&str, String)> = Vec::new();
-                if clan_id > 0 {
-                    if let Ok(st) = self.store.lock() {
+                if let Ok(st) = self.store.lock() {
+                    if let Some(ch) = st.character_by_id(char_id) {
+                        if let Some(rem) =
+                            format_remaining_penalty(ch.clan_join_expiry_time, epoch_now)
+                        {
+                            rows.push(("Unable to join a clan", rem));
+                        }
+                        if let Some(rem) =
+                            format_remaining_penalty(ch.clan_create_expiry_time, epoch_now)
+                        {
+                            rows.push(("Unable to create a clan", rem));
+                        }
+                    }
+                    if clan_id > 0 {
                         if let Some(clan) = st.clan_by_id(clan_id) {
                             if let Some(rem) =
                                 format_remaining_penalty(clan.char_penalty_expiry_time, epoch_now)
@@ -3558,7 +3562,71 @@ mod d9_social_tests {
         assert_eq!(sysmsg_ids(&out), vec![1694]);
         out.clear();
         runtime.on_user_command(&mut state, 1, 100, &mut out);
-        assert!(bodies_of(&out).iter().any(|b| b[0] == 0x0f));
+        let penalty_html = bodies_of(&out)
+            .into_iter()
+            .find(|b| b[0] == 0x0f)
+            .map(|b| {
+                let mut r = PacketReader::new(&b);
+                let _ = r.read_d().unwrap();
+                r.read_s().unwrap()
+            })
+            .unwrap();
+        assert!(penalty_html.contains("No penalty is imposed."));
+
+        // Character-level clan join/create penalties appear even when clanless.
+        {
+            let mut st = store.lock().unwrap();
+            let now_epoch = state.epoch_now_ms();
+            let future_expiry = now_epoch + 3_600_000;
+            st.schedule_clan_dissolve(c1_id, ch.id, now_epoch, now_epoch - 1, future_expiry)
+                .unwrap()
+                .unwrap();
+            st.finalize_expired_dissolving_clans(now_epoch).unwrap();
+        }
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = 0;
+        out.clear();
+        runtime.on_user_command(&mut state, 1, 100, &mut out);
+        let create_pen_html = bodies_of(&out)
+            .into_iter()
+            .find(|b| b[0] == 0x0f)
+            .map(|b| {
+                let mut r = PacketReader::new(&b);
+                let _ = r.read_d().unwrap();
+                r.read_s().unwrap()
+            })
+            .unwrap();
+        assert!(
+            create_pen_html.contains("Unable to create a clan"),
+            "expected clan create penalty on clanless leader: {create_pen_html}"
+        );
+        // Also verify clan_join_expiry_time on a clanless character.
+        {
+            let mut st = store.lock().unwrap();
+            let beta_id = st.character_by_id(ch2.id).unwrap().clan_id;
+            st.remove_clan_member(ch2.id, state.epoch_now_ms() + 3_600_000).unwrap();
+            let _ = beta_id;
+        }
+        state.sessions.get_mut(&1).unwrap().selected_char_id = Some(ch2.id);
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().char_id = ch2.id;
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = 0;
+        out.clear();
+        runtime.on_user_command(&mut state, 1, 100, &mut out);
+        let join_pen_html = bodies_of(&out)
+            .into_iter()
+            .find(|b| b[0] == 0x0f)
+            .map(|b| {
+                let mut r = PacketReader::new(&b);
+                let _ = r.read_d().unwrap();
+                r.read_s().unwrap()
+            })
+            .unwrap();
+        assert!(
+            join_pen_html.contains("Unable to join a clan"),
+            "expected clan join penalty on clanless member: {join_pen_html}"
+        );
+        // Restore ch on session 1 for subsequent assertions.
+        state.sessions.get_mut(&1).unwrap().selected_char_id = Some(ch.id);
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().char_id = ch.id;
 
         // /fatiguetime (102) -> 1644; /olympiadstat (109) non-noble -> 1674.
         out.clear();
