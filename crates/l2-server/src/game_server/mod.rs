@@ -2138,6 +2138,12 @@ impl GameRuntime {
             self.opts.show_monster_level,
             &mut outbound,
         );
+        sepulchers::drain_pending_chapel_key_recovery(
+            &self.world_data,
+            &self.store,
+            &mut state,
+            &mut outbound,
+        );
         olympiad::tick_olympiad(
             &self.world_data,
             &self.store,
@@ -7114,7 +7120,7 @@ mod tests {
         let player_id = ch.id as u32;
         let summon_id = 900_101u32;
         let npc_id = 900_102u32;
-        let tmpl = world_data.npc_templates.values().next().unwrap().clone();
+        let tmpl = Arc::clone(world_data.npc_templates.values().next().unwrap());
 
         let mut hot_world = HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
         hot_world
