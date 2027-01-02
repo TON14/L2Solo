@@ -8503,7 +8503,7 @@ fn check_d4_boats_vehicles(
     const CLANCY_SPOT: (i32, i32, i32) = (-91_792, 149_968, -3_629);
     const FELTON_SPOT: (i32, i32, i32) = (48_564, 186_548, -3_445);
     const TI_DOCK_X: i32 = -96_622;
-    const TI_DOCK_SPOT: (i32, i32, i32) = (-96_041, 261_133, -3_484);
+    const TI_DOCK_SPOT: (i32, i32, i32) = (-96_048, 261_194, -3_624);
     const SEA_UNDERWATER_Z: i32 = -3_850;
     // Exceeds the removed 2_000 ms periodic check interval so any regression emitting 0x5b is caught.
     const SAIL_NO_0X5B_WINDOW: Duration = Duration::from_millis(2_400);

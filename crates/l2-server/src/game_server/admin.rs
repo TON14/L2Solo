@@ -2204,6 +2204,27 @@ pub(super) fn handle_bypass_admin_teleport_random(
         }
     };
 
+    let (loc_x, loc_y, loc_z) = if state.geodata.is_in_virtual_obstacle(loc_x, loc_y)
+        || state.geodata.has_region_for(loc_x, loc_y)
+    {
+        let gz = state
+            .geodata
+            .floor_z(loc_x, loc_y, loc_z)
+            .unwrap_or(loc_z);
+        if state.geodata.is_in_virtual_obstacle(loc_x, loc_y)
+            || !state.geodata.is_walkable_stand_point(loc_x, loc_y, gz)
+        {
+            state
+                .geodata
+                .nearest_walkable_point(loc_x, loc_y, gz)
+                .unwrap_or((loc_x, loc_y, gz))
+        } else {
+            (loc_x, loc_y, gz)
+        }
+    } else {
+        (loc_x, loc_y, loc_z)
+    };
+
     if !teleport_to(
         runtime,
         state,

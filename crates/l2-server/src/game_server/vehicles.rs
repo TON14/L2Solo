@@ -122,16 +122,21 @@ const FELTON_OFFERS: &[TicketOffer] = &[TicketOffer {
     route_label: "Giran Harbor to Talking Island",
 }];
 
-// Preserve the established TI <-> Gludin dock coordinates and 350/800 speed
-// constants verified by the live base-game oracle and Olympiad tests.
+// TI <-> Gludin detour west of Talking Island matching 600_002's open-ocean
+// clearance (`x = -126_107`) while keeping waypoint 1 at (-113_580, 260_000)
+// and the 350/800 speed constants intact.
 const STATIONS_TI_GLUDIN: &[StationDef] = &[
     StationDef { station_id: 1, x: -96_622, y: 261_660, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: DOCK_WAIT_MS },
     StationDef { station_id: 0, x: -113_580, y: 260_000, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
-    StationDef { station_id: 0, x: -113_580, y: 210_000, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
-    StationDef { station_id: 0, x: -113_580, y: 150_576, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
+    StationDef { station_id: 0, x: -126_107, y: 249_116, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
+    StationDef { station_id: 0, x: -126_107, y: 234_499, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
+    StationDef { station_id: 0, x: -126_107, y: 219_882, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
+    StationDef { station_id: 0, x: -126_107, y: 150_576, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
     StationDef { station_id: 2, x: -95_686, y: 150_576, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: DOCK_WAIT_MS },
-    StationDef { station_id: 0, x: -113_580, y: 150_576, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
-    StationDef { station_id: 0, x: -113_580, y: 210_000, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
+    StationDef { station_id: 0, x: -126_107, y: 150_576, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
+    StationDef { station_id: 0, x: -126_107, y: 219_882, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
+    StationDef { station_id: 0, x: -126_107, y: 234_499, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
+    StationDef { station_id: 0, x: -126_107, y: 249_116, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
     StationDef { station_id: 0, x: -113_580, y: 260_000, z: -3_610, move_speed: BOAT_MOVE_SPEED, rot_speed: BOAT_ROTATION_SPEED, dock_wait_ms: 0 },
 ];
 
@@ -294,17 +299,17 @@ const BOAT_DEFS: &[BoatDef] = &[
         leg_ab: BoatLegDef {
             name: "Talking Island -> Gludin Harbor",
             ticket_id: Some(TICKET_TI_TO_GLUDIN),
-            kick_pos: Waypoint { x: -96_041, y: 261_133, z: -3_484 },
+            kick_pos: Waypoint { x: -96_048, y: 261_194, z: -3_624 },
             dock_heading: 16_384,
             dock_station_idx: 0,
-            dest_station_idx: 4,
+            dest_station_idx: 6,
         },
         leg_ba: BoatLegDef {
             name: "Gludin Harbor -> Talking Island",
             ticket_id: Some(TICKET_GLUDIN_TO_TI),
             kick_pos: Waypoint { x: -95_000, y: 150_576, z: -3_610 },
             dock_heading: 0,
-            dock_station_idx: 4,
+            dock_station_idx: 6,
             dest_station_idx: 0,
         },
     },
@@ -316,7 +321,7 @@ const BOAT_DEFS: &[BoatDef] = &[
         leg_ab: BoatLegDef {
             name: "Talking Island -> Giran Harbor",
             ticket_id: Some(TICKET_TI_TO_GIRAN),
-            kick_pos: Waypoint { x: -96_041, y: 261_133, z: -3_484 },
+            kick_pos: Waypoint { x: -96_048, y: 261_194, z: -3_624 },
             dock_heading: 0,
             dock_station_idx: 19,
             dest_station_idx: 0,
@@ -685,6 +690,7 @@ fn is_player_eligible_to_board(state: &WorldState, conn_id: u64, now_ms: u64) ->
     if session.active_trade.is_some()
         || session.fishing.is_some()
         || session.in_rift
+        || session.mount_npc_id != 0
         || super::olympiad::is_queued(state, actor.char_id)
         || super::olympiad::is_in_active_olympiad_match(state, actor.char_id)
         || state
@@ -715,6 +721,31 @@ fn remove_passenger_internal(
     Some((boat_id, boat.active_leg().kick_pos))
 }
 
+fn resolve_kick_pos(state: &mut WorldState, kick: Waypoint) -> Waypoint {
+    if state.geodata.is_in_virtual_obstacle(kick.x, kick.y)
+        || state.geodata.has_region_for(kick.x, kick.y)
+    {
+        let gz = state
+            .geodata
+            .floor_z(kick.x, kick.y, kick.z)
+            .unwrap_or(kick.z);
+        if state.geodata.is_in_virtual_obstacle(kick.x, kick.y)
+            || state.geodata.is_in_static_water(kick.x, kick.y, gz)
+            || !state.geodata.is_walkable_stand_point(kick.x, kick.y, gz)
+        {
+            if let Some((nx, ny, nz)) = state.geodata.nearest_walkable_point(kick.x, kick.y, gz) {
+                return Waypoint { x: nx, y: ny, z: nz };
+            }
+        }
+        return Waypoint {
+            x: kick.x,
+            y: kick.y,
+            z: gz,
+        };
+    }
+    kick
+}
+
 pub(super) fn on_session_removed(
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
@@ -730,6 +761,8 @@ pub(super) fn on_session_removed(
     }
     if let Some(cid) = char_id {
         if let Some((boat_id, kick)) = remove_passenger_internal(state, conn_id, cid) {
+            let kick = resolve_kick_pos(state, kick);
+            super::movement::clear_water_state(state, conn_id, outbound);
             sync_passenger_world_pos(state, Some(store), cid, kick.x, kick.y, kick.z, true);
             let pkt = encode_get_off_vehicle(char_wire_id(cid), boat_id, kick.x, kick.y, kick.z);
             broadcast_to_boat(state, boat_id, &pkt, outbound);
@@ -748,6 +781,8 @@ pub(super) fn on_player_died(
         .get(&conn_id)
         .and_then(|s| s.actor.as_ref().map(|a| a.char_id))?;
     let (boat_id, kick) = remove_passenger_internal(state, conn_id, char_id)?;
+    let kick = resolve_kick_pos(state, kick);
+    super::movement::clear_water_state(state, conn_id, outbound);
     sync_passenger_world_pos(state, Some(store), char_id, kick.x, kick.y, kick.z, true);
     let pkt = encode_get_off_vehicle(char_wire_id(char_id), boat_id, kick.x, kick.y, kick.z);
     broadcast_to_player_and_viewers(state, conn_id, &pkt, outbound);
@@ -903,6 +938,12 @@ impl GameRuntime {
             send_action_failed(state, conn_id, outbound);
             return;
         };
+        if (state.geodata.has_region_for(px, py) || state.geodata.has_region_for(bx, by))
+            && !state.geodata.has_line_of_sight((px, py, pz), (bx, by, bz))
+        {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        }
         let (rel_x, rel_y, rel_z) = clamp_deck_offset(loc_x, loc_y, loc_z);
         super::combat::cancel_player_attack_and_approach(state, conn_id);
         let _ = state.hot_world.stop_movement(char_entity_id(char_id));
@@ -981,9 +1022,23 @@ impl GameRuntime {
                 && dist_2d(f64::from(loc_x), f64::from(loc_y), b.x, b.y) <= BOARDING_RADIUS
                 && (f64::from(loc_z) - b.z).abs() <= BOARDING_MAX_Z_DELTA
         });
-        if !docked_in_range {
+        if !docked_in_range || state.geodata.is_in_virtual_obstacle(loc_x, loc_y) {
             send_action_failed(state, conn_id, outbound);
             return;
+        }
+        let mut final_z = loc_z;
+        if state.geodata.has_region_for(loc_x, loc_y) {
+            let gz = state
+                .geodata
+                .floor_z(loc_x, loc_y, loc_z)
+                .unwrap_or(loc_z);
+            if state.geodata.is_in_static_water(loc_x, loc_y, gz)
+                || !state.geodata.is_walkable_stand_point(loc_x, loc_y, gz)
+            {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            }
+            final_z = gz;
         }
         state.sim.vehicles.char_to_boat.remove(&char_id);
         if let Some(boat) = state.sim.vehicles.boats.get_mut(&vehicle_id) {
@@ -995,15 +1050,36 @@ impl GameRuntime {
             char_id,
             loc_x,
             loc_y,
-            loc_z,
+            final_z,
             true,
         );
-        let pkt = encode_get_off_vehicle(char_wire_id(char_id), vehicle_id, loc_x, loc_y, loc_z);
+        let pkt = encode_get_off_vehicle(char_wire_id(char_id), vehicle_id, loc_x, loc_y, final_z);
         broadcast_to_player_and_viewers(state, conn_id, &pkt, outbound);
         refresh_all_aoi(
             state,
             self.opts.aoi_radius,
             self.opts.show_monster_level,
+            outbound,
+        );
+        super::movement::sync_water_state(
+            &self.world_data,
+            state,
+            conn_id,
+            loc_x,
+            loc_y,
+            final_z,
+            now_ms,
+            outbound,
+        );
+        super::movement::sync_environmental_zones(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            loc_x,
+            loc_y,
+            final_z,
+            now_ms,
             outbound,
         );
         emit_player_boat_identity_refresh(
@@ -1384,6 +1460,8 @@ fn depart_boat(
         return false;
     };
 
+    let mut kicked_any = false;
+    let now_ms = state.wall_clock.now_ms();
     if let Some(ticket_id) = leg.ticket_id {
         for p in passenger_list {
             let consumed = store
@@ -1401,27 +1479,50 @@ fn depart_boat(
                     outbound,
                 );
             } else {
+                kicked_any = true;
                 state.sim.vehicles.char_to_boat.remove(&p.char_id);
                 if let Some(boat) = state.sim.vehicles.boats.get_mut(&boat_id) {
                     boat.passengers.remove(&p.char_id);
                 }
+                let kick = resolve_kick_pos(state, leg.kick_pos);
                 sync_passenger_world_pos(
                     state,
                     Some(store),
                     p.char_id,
-                    leg.kick_pos.x,
-                    leg.kick_pos.y,
-                    leg.kick_pos.z,
+                    kick.x,
+                    kick.y,
+                    kick.z,
                     true,
                 );
                 let off_pkt = encode_get_off_vehicle(
                     char_wire_id(p.char_id),
                     boat_id,
-                    leg.kick_pos.x,
-                    leg.kick_pos.y,
-                    leg.kick_pos.z,
+                    kick.x,
+                    kick.y,
+                    kick.z,
                 );
                 broadcast_to_player_and_viewers(state, p.conn_id, &off_pkt, outbound);
+                super::movement::sync_water_state(
+                    world_data,
+                    state,
+                    p.conn_id,
+                    kick.x,
+                    kick.y,
+                    kick.z,
+                    now_ms,
+                    outbound,
+                );
+                super::movement::sync_environmental_zones(
+                    world_data,
+                    store,
+                    state,
+                    p.conn_id,
+                    kick.x,
+                    kick.y,
+                    kick.z,
+                    now_ms,
+                    outbound,
+                );
                 emit_player_boat_identity_refresh(
                     world_data,
                     store,
@@ -1438,6 +1539,14 @@ fn depart_boat(
                 );
             }
         }
+    }
+    if kicked_any {
+        refresh_all_aoi(
+            state,
+            state.npc_world.aoi_radius,
+            state.npc_world.show_monster_level,
+            outbound,
+        );
     }
 
     let Some((first_wp, move_speed, rot_speed)) = state.sim.vehicles.boats.get_mut(&boat_id).map(|boat| {
@@ -1480,7 +1589,18 @@ fn arrive_boat(
             }
             let dest_idx = boat.active_leg().dest_station_idx;
             let last_st = boat.def.stations[dest_idx];
-            let last_wp = Waypoint { x: last_st.x, y: last_st.y, z: last_st.z };
+            // Preserve `initial_x_offset` when returning to the home berth so
+            // 600_001 and 600_002 never collapse onto the same TI berth coords.
+            let x_off = if dest_idx == boat.def.leg_ab.dock_station_idx {
+                boat.def.initial_x_offset
+            } else {
+                0
+            };
+            let last_wp = Waypoint {
+                x: last_st.x.saturating_add(x_off),
+                y: last_st.y,
+                z: last_st.z,
+            };
             boat.x = f64::from(last_wp.x);
             boat.y = f64::from(last_wp.y);
             boat.z = f64::from(last_wp.z);
@@ -1705,7 +1825,16 @@ fn dock_boat(
             let leg = *boat.active_leg();
             let dock_idx = leg.dock_station_idx;
             let dock_st = boat.def.stations[dock_idx];
-            let wp = Waypoint { x: dock_st.x, y: dock_st.y, z: dock_st.z };
+            let x_off = if dock_idx == boat.def.leg_ab.dock_station_idx {
+                boat.def.initial_x_offset
+            } else {
+                0
+            };
+            let wp = Waypoint {
+                x: dock_st.x.saturating_add(x_off),
+                y: dock_st.y,
+                z: dock_st.z,
+            };
             boat.x = f64::from(wp.x);
             boat.y = f64::from(wp.y);
             boat.z = f64::from(wp.z);
@@ -1722,12 +1851,43 @@ fn dock_boat(
     else {
         return false;
     };
+    let kicked_any = !passengers.is_empty();
+    let kick = resolve_kick_pos(state, kick);
     for p in passengers {
         state.sim.vehicles.char_to_boat.remove(&p.char_id);
         sync_passenger_world_pos(state, Some(store), p.char_id, kick.x, kick.y, kick.z, true);
         let off_pkt = encode_get_off_vehicle(char_wire_id(p.char_id), boat_id, kick.x, kick.y, kick.z);
         broadcast_to_player_and_viewers(state, p.conn_id, &off_pkt, outbound);
+        super::movement::sync_water_state(
+            world_data,
+            state,
+            p.conn_id,
+            kick.x,
+            kick.y,
+            kick.z,
+            now_ms,
+            outbound,
+        );
+        super::movement::sync_environmental_zones(
+            world_data,
+            store,
+            state,
+            p.conn_id,
+            kick.x,
+            kick.y,
+            kick.z,
+            now_ms,
+            outbound,
+        );
         emit_player_boat_identity_refresh(world_data, store, state, p.conn_id, false, outbound);
+    }
+    if kicked_any {
+        refresh_all_aoi(
+            state,
+            state.npc_world.aoi_radius,
+            state.npc_world.show_monster_level,
+            outbound,
+        );
     }
     let info_pkt = encode_vehicle_info(boat_id, dock_wp.x, dock_wp.y, dock_wp.z, dock_head);
     broadcast_to_boat(state, boat_id, &info_pkt, outbound);
@@ -2004,5 +2164,70 @@ mod tests {
         let without_quest = render_wharf_html(&mgr, WHARF_FELTON_GIRAN_NPC_ID, FELTON_OFFERS, false);
         assert!(without_quest.contains("boat-buy-ticket 3946"));
         assert!(!without_quest.contains("7879-quest"));
+    }
+
+    #[test]
+    fn ti_gludin_detour_clears_dry_land_and_preserves_berth_offsets() {
+        let mgr = VehicleManager::default();
+        let ti_gludin = &mgr.boats[&BOAT_TI_GLUDIN_ID];
+        let ti_giran = &mgr.boats[&BOAT_TI_GIRAN_ID];
+        assert_eq!(STATIONS_TI_GLUDIN.len(), 12);
+        assert_eq!((STATIONS_TI_GLUDIN[1].x, STATIONS_TI_GLUDIN[1].y), (-113_580, 260_000));
+        // Both TI legs share verified pier-deck kick_pos within boarding range of both berths.
+        let expected_kick = Waypoint { x: -96_048, y: 261_194, z: -3_624 };
+        assert_eq!(ti_gludin.def.leg_ab.kick_pos, expected_kick);
+        assert_eq!(ti_giran.def.leg_ab.kick_pos, expected_kick);
+        for boat in [ti_gludin, ti_giran] {
+            let (bx, by, _) = boat.int_pos();
+            assert!(
+                dist_2d(
+                    f64::from(bx),
+                    f64::from(by),
+                    f64::from(expected_kick.x),
+                    f64::from(expected_kick.y),
+                ) <= BOARDING_RADIUS
+            );
+        }
+
+        // Return arrival on 600_002 preserves initial_x_offset so the two TI berths never overlap.
+        let (_tmp, runtime) = super::super::clan::tests::setup_clan_runtime("ferry_berth_offset");
+        let mut state = runtime.state.lock().unwrap();
+        if let Some(boat) = state.sim.vehicles.boats.get_mut(&BOAT_TI_GIRAN_ID) {
+            boat.direction = BoatDirection::Ba;
+            boat.phase = BoatPhase::Moving;
+        }
+        let mut out = Vec::new();
+        assert!(arrive_boat(&runtime.store, &mut state, BOAT_TI_GIRAN_ID, 5_000, &mut out));
+        let giran_ti_pos = state.sim.vehicles.boats[&BOAT_TI_GIRAN_ID].int_pos();
+        let gludin_ti_pos = state.sim.vehicles.boats[&BOAT_TI_GLUDIN_ID].int_pos();
+        assert_eq!(giran_ti_pos, (-95_600, 261_660, -3_610));
+        assert_eq!(gludin_ti_pos, (-96_622, 261_660, -3_610));
+        assert_ne!(giran_ti_pos, gludin_ti_pos);
+
+        // If local .l2j files exist, verify zero dry-land hits across every 600_001 leg in both directions.
+        let geo_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/Geodata");
+        if geo_dir.join("16_25.l2j").exists() && geo_dir.join("17_25.l2j").exists() {
+            let mut geo = super::super::geodata::NativeGeodata::new(geo_dir);
+            assert!(geo.is_walkable_stand_point(expected_kick.x, expected_kick.y, expected_kick.z));
+            for i in 0..STATIONS_TI_GLUDIN.len() {
+                let a = STATIONS_TI_GLUDIN[i];
+                let b = STATIONS_TI_GLUDIN[(i + 1) % STATIONS_TI_GLUDIN.len()];
+                let dx = f64::from(b.x - a.x);
+                let dy = f64::from(b.y - a.y);
+                let dist = dx.hypot(dy);
+                let steps = (dist / 128.0).ceil().max(1.0) as usize;
+                for s in 0..=steps {
+                    let t = s as f64 / steps as f64;
+                    let x = a.x + (dx * t).round() as i32;
+                    let y = a.y + (dy * t).round() as i32;
+                    if let Some(fz) = geo.floor_z(x, y, a.z) {
+                        assert!(
+                            fz <= -3_780,
+                            "600_001 leg {i} hit dry land at ({x}, {y}) floor_z={fz}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

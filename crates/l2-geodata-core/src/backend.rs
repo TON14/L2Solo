@@ -20,6 +20,17 @@ use crate::{
 /// Default calibrated eye height offset (raw UE2 units) for `STATIC_LOS_BVH` rays
 /// (inside the calibrated `40u..=50u` chest/eye band; matches `l2-geo-viewer`).
 pub const L2G2_LOS_EYE_OFFSET: f32 = 48.0;
+
+/// Converts a UE2 collision half-height (`collision_size`) to a calibrated
+/// LOS eye-height offset (`2.0 * collision_size`, clamped to `[8.0, 200.0]`).
+/// Falls back to [`L2G2_LOS_EYE_OFFSET`] when `collision_size` is non-finite or `<= 0.0`.
+#[inline]
+pub fn los_eye_offset_for_size(collision_size: f64) -> f32 {
+    if !collision_size.is_finite() || collision_size <= 0.0 {
+        return L2G2_LOS_EYE_OFFSET;
+    }
+    ((collision_size * 2.0) as f32).clamp(8.0, 200.0)
+}
 /// Default standing vertical clearance (raw UE2 units) for walk/path/dismount queries.
 pub const L2G2_MIN_WALK_CLEARANCE: f32 = 46.0;
 /// Default upward probe offset (UE2 units) when snapping `floor_z` downward.
@@ -32,6 +43,13 @@ pub const L2G2_DISMOUNT_SEARCH_RADIUS: f32 = 640.0;
 pub const SHADOW_SAMPLE_CAP: usize = 32;
 /// Maximum crossed regions traced in a single segment query (loop guard).
 const MAX_CROSSED_REGIONS: usize = 16;
+/// Maximum terrain-following steps per region in `trace_floating_region_server`.
+const MAX_FLOATING_STEPS: usize = 640;
+/// Maximum downward offset below a walkable BVH slab allowed when snapping
+/// `has_ceiling_within` onto a double-slab floor (`-4..-5u` embeds).
+const CEILING_FLOOR_SNAP_MAX_UP: f32 = 8.0;
+/// Seabed penetration tolerance inside loaded `RWV1` water volumes.
+const WATER_SEABED_BELOW_TOL: f32 = 8.0;
 /// Maximum regions traversed in a stitched multi-region `.l2g2` path.
 const MAX_MULTI_REGION_HOPS: usize = 8;
 /// Maximum region states expanded during multi-region best-first search.
@@ -197,6 +215,16 @@ pub trait GeodataBackend {
         to: (i32, i32, i32),
         barriers: DynamicBarriers<'_>,
     ) -> bool;
+    fn has_line_of_sight_with_eye_offsets(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        _from_eye: f32,
+        _to_eye: f32,
+        barriers: DynamicBarriers<'_>,
+    ) -> bool {
+        self.has_line_of_sight(from, to, barriers)
+    }
     fn walk_straight_end(
         &mut self,
         from: (i32, i32, i32),
@@ -469,6 +497,12 @@ pub fn collect_crossed_regions(
     if out.is_empty() {
         out.push((srx, sry, 0.0, 1.0));
     }
+    if out.first().map(|e| (e.0, e.1)) != Some((srx, sry)) && out.len() < MAX_CROSSED_REGIONS {
+        out.insert(0, (srx, sry, 0.0, 0.0));
+    }
+    if out.last().map(|e| (e.0, e.1)) != Some((erx, ery)) && out.len() < MAX_CROSSED_REGIONS {
+        out.push((erx, ery, 1.0, 1.0));
+    }
     out
 }
 
@@ -571,17 +605,30 @@ impl L2g2Backend {
     }
 
     /// Server-frame upward ceiling check (`skill 2025`, `300u`).
+    /// Snaps points embedded slightly (`<= 8u`) beneath a walkable double-slab
+    /// BVH floor upward before casting the headroom ray so they do not self-hit
+    /// the slab they stand inside.
     pub fn has_ceiling_within(&self, x: i32, y: i32, z: i32, clearance: i32) -> Option<bool> {
         let rx = region_x_of(x);
         let ry = region_y_of(y);
         let region = self.get_region(rx, ry)?;
-        Some(region.has_ceiling_within_server([x as f32, y as f32, z as f32], clearance.max(0) as f32))
+        let mut probe_z = z as f32;
+        if let Some((fz, tag)) =
+            region.floor_z_server(x as f32, y as f32, probe_z, CEILING_FLOOR_SNAP_MAX_UP)
+            && tag.is_walkable()
+            && fz > probe_z
+            && fz - probe_z <= CEILING_FLOOR_SNAP_MAX_UP
+        {
+            probe_z = fz;
+        }
+        Some(region.has_ceiling_within_server([x as f32, y as f32, probe_z], clearance.max(0) as f32))
     }
 
     /// Checks stand-point walkability with virtual obstacles evaluated first.
     ///
     /// When `max_z_diff == u32::MAX` and `(x, y, z)` lies strictly inside a loaded
-    /// `RWV1` water volume, allows swimming above non-NavMesh seabed (`DetachedFlat`).
+    /// `RWV1` water volume, allows swimming above non-NavMesh seabed (`DetachedFlat`)
+    /// while still rejecting points strictly beneath the BVH seabed floor.
     /// Surface-band click tolerance (`+1u..=+16u`) must be clamped to the water
     /// surface by the caller before querying here so low non-walkable slabs above
     /// water cannot bypass `tag.is_walkable()`.
@@ -607,6 +654,12 @@ impl L2g2Backend {
                 .water_volume_at_server(x as f32, y as f32, z as f32)
                 .is_some()
         {
+            if let Some((fz, _tag)) =
+                region.floor_z_server(x as f32, y as f32, z as f32, L2G2_FLOOR_PROBE_UP)
+                && (z as f32) < fz - WATER_SEABED_BELOW_TOL
+            {
+                return Some(false);
+            }
             return Some(true);
         }
         let Some((sz, tag)) =
@@ -724,8 +777,40 @@ impl L2g2Backend {
         dynamic_world: &GeodataWorld,
         barriers: DynamicBarriers<'_>,
     ) -> bool {
+        self.has_line_of_sight_with_eye_offsets(
+            from,
+            to,
+            self.los_eye_offset,
+            self.los_eye_offset,
+            dynamic_world,
+            barriers,
+        )
+    }
+
+    /// Server-frame LOS query with independent source/target eye offsets, checking
+    /// dynamic barriers FIRST, then same-cell and near-2D guards, then BVH rays
+    /// with `±1.5u` seam overlap probes across crossed region borders.
+    pub fn has_line_of_sight_with_eye_offsets(
+        &self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        from_eye: f32,
+        to_eye: f32,
+        dynamic_world: &GeodataWorld,
+        barriers: DynamicBarriers<'_>,
+    ) -> bool {
         let (fx, fy, fz) = (f64::from(from.0), f64::from(from.1), f64::from(from.2));
         let (tx, ty, tz) = (f64::from(to.0), f64::from(to.1), f64::from(to.2));
+        let fe = if from_eye.is_finite() && from_eye >= 0.0 {
+            from_eye
+        } else {
+            self.los_eye_offset
+        };
+        let te = if to_eye.is_finite() && to_eye >= 0.0 {
+            to_eye
+        } else {
+            self.los_eye_offset
+        };
 
         // 1. Dynamic barriers & virtual obstacles strictly precede static BVH queries.
         if dynamic_world.dynamic_barriers_block_segment(fx, fy, fz, tx, ty, tz, barriers, true)
@@ -734,7 +819,8 @@ impl L2g2Backend {
             return false;
         }
 
-        // 2. Same-16u-cell guard matching legacy semantics while catching floor-vs-roof occlusion.
+        // 2. Same-16u-cell guard: only short-circuit identical positions/eyes; otherwise
+        //    raycast BVH so thin walls or ceilings inside one 16u cell still block.
         let gx = from.0 >> 4;
         let gy = from.1 >> 4;
         let tgx = to.0 >> 4;
@@ -749,22 +835,20 @@ impl L2g2Backend {
                     los_same_cell_clear(false, from.2, to.2)
                 };
             };
-            let z0 = region
-                .floor_z_server(from.0 as f32, from.1 as f32, from.2 as f32, 32.0)
-                .map(|(v, _)| v.round() as i32);
-            let z1 = region
-                .floor_z_server(to.0 as f32, to.1 as f32, to.2 as f32, 32.0)
-                .map(|(v, _)| v.round() as i32);
-            if let (Some(a), Some(b)) = (z0, z1)
-                && a == b
-            {
-                return los_same_cell_clear(true, a, b);
+            if from.0 == to.0 && from.1 == to.1 && from.2 == to.2 && (fe - te).abs() <= 1e-3 {
+                let z0 = region
+                    .floor_z_server(from.0 as f32, from.1 as f32, from.2 as f32, 32.0)
+                    .map(|(v, _)| v.round() as i32);
+                if let Some(a) = z0 {
+                    return los_same_cell_clear(true, a, a);
+                }
             }
-            return region.has_line_of_sight_server(
-                [from.0 as f32, from.1 as f32, from.2 as f32],
-                [to.0 as f32, to.1 as f32, to.2 as f32],
-                self.los_eye_offset,
-            );
+            return region
+                .raycast_server(
+                    [from.0 as f32, from.1 as f32, from.2 as f32 + fe],
+                    [to.0 as f32, to.1 as f32, to.2 as f32 + te],
+                )
+                .is_none();
         }
 
         // 3. Near-2D vertical step guard (`dist < 64u` requires `|dz| <= 64u`).
@@ -773,27 +857,45 @@ impl L2g2Backend {
             return false;
         }
 
-        // 4. Region-clipped calibrated eye-height BVH raycast.
+        // 4. Region-clipped eye-height BVH raycast with `±1.5u` seam overlap probes.
+        let seg_len = dist_2d.max(1.0);
+        let pad_t = (1.5 / seg_len).min(0.25);
         let crossed = collect_crossed_regions(fx, fy, tx, ty);
-        for (rx, ry, t0, t1) in crossed {
+        let eye_at = |t: f64| -> f64 { f64::from(fe) + (f64::from(te) - f64::from(fe)) * t };
+        let point_at = |t: f64| -> [f32; 3] {
+            [
+                (fx + (tx - fx) * t) as f32,
+                (fy + (ty - fy) * t) as f32,
+                (fz + (tz - fz) * t + eye_at(t)) as f32,
+            ]
+        };
+        for (idx, &(rx, ry, t0, t1)) in crossed.iter().enumerate() {
             let Some(region) = self.get_region(rx, ry) else {
                 if self.fail_closed_missing_regions {
                     return false;
                 }
                 continue;
             };
-            let p0 = [
-                (fx + (tx - fx) * t0) as f32,
-                (fy + (ty - fy) * t0) as f32,
-                (fz + (tz - fz) * t0) as f32,
-            ];
-            let p1 = [
-                (fx + (tx - fx) * t1) as f32,
-                (fy + (ty - fy) * t1) as f32,
-                (fz + (tz - fz) * t1) as f32,
-            ];
-            if !region.has_line_of_sight_server(p0, p1, self.los_eye_offset) {
+            let p0 = point_at(t0);
+            let p1 = point_at(t1);
+            if t1 > t0 && region.raycast_server(p0, p1).is_some() {
                 return false;
+            }
+            if crossed.len() > 1 {
+                if idx + 1 < crossed.len() {
+                    let s0 = (t1 - pad_t).max(0.0);
+                    let s1 = (t1 + pad_t).min(1.0);
+                    if region.raycast_server(point_at(s0), point_at(s1)).is_some() {
+                        return false;
+                    }
+                }
+                if idx > 0 {
+                    let s0 = (t0 - pad_t).max(0.0);
+                    let s1 = (t0 + pad_t).min(1.0);
+                    if region.raycast_server(point_at(s0), point_at(s1)).is_some() {
+                        return false;
+                    }
+                }
             }
         }
         true
@@ -819,16 +921,18 @@ impl L2g2Backend {
 
         let crossed = collect_crossed_regions(fx, fy, tx, ty);
         let mut last_ok = from;
+        let mut cur_z = fz as f32;
         for (idx, &(rx, ry, t0, t1)) in crossed.iter().enumerate() {
             let Some(region) = self.get_region(rx, ry) else {
                 if self.fail_closed_missing_regions {
                     return (false, last_ok);
                 }
                 let p1 = (
-                    (fx + (tx - fx) * t1).round() as i32,
-                    (fy + (ty - fy) * t1).round() as i32,
+                    (fx + (tx - fx) * t1).floor() as i32,
+                    (fy + (ty - fy) * t1).floor() as i32,
                     (fz + (tz - fz) * t1).round() as i32,
                 );
+                cur_z = (fz + (tz - fz) * t1) as f32;
                 last_ok = p1;
                 continue;
             };
@@ -841,11 +945,16 @@ impl L2g2Backend {
             } else {
                 t1
             };
-            let p0 = [
-                (fx + (tx - fx) * a_t) as f32,
-                (fy + (ty - fy) * a_t) as f32,
-                (fz + (tz - fz) * a_t) as f32,
-            ];
+            let p0_x = (fx + (tx - fx) * a_t) as f32;
+            let p0_y = (fy + (ty - fy) * a_t) as f32;
+            let p0_z = if idx > 0 {
+                region
+                    .floor_z_server(p0_x, p0_y, cur_z, L2G2_FLOOR_PROBE_UP)
+                    .map_or((fz + (tz - fz) * a_t) as f32, |(gz, _)| gz)
+            } else {
+                (fz + (tz - fz) * a_t) as f32
+            };
+            let p0 = [p0_x, p0_y, p0_z];
             let p1 = [
                 (fx + (tx - fx) * b_t) as f32,
                 (fy + (ty - fy) * b_t) as f32,
@@ -857,6 +966,7 @@ impl L2g2Backend {
             if !reached {
                 return (false, stop_i);
             }
+            cur_z = stop[2];
             // Bridge the `+-0.5u` tile-inset gap against `region`'s BVH so thin static
             // walls sitting right on a region border cannot be slipped through.
             if crossed.len() > 1 {
@@ -915,9 +1025,9 @@ impl L2g2Backend {
     }
 
     /// Traces a swimming sub-segment against `region` BVH, fast-pathing clear rays
-    /// and falling back to terrain-following `16u` steps ONLY when a ray hits an
-    /// upward-facing sloping seabed (`normal[2] > 0.5`) under a finite `surface_height`.
-    /// Vertical walls, cliffs, doors, and ceilings (`normal[2] <= 0.5`) block strictly.
+    /// and falling back to terrain-following `16u` steps ONLY when a ray hits a
+    /// sloping seabed (`|normal[2]| > 0.5`) under a finite `surface_height`.
+    /// Vertical walls, cliffs, doors, and steep slopes (`|normal[2]| <= 0.5`) block strictly.
     pub fn trace_floating_region_server(
         region: &L2g2Region,
         p0: [f32; 3],
@@ -929,14 +1039,18 @@ impl L2g2Backend {
         let ray_p1 = [p1[0], p1[1], Self::floating_ray_z(p1[2], surface_height, probe_h)];
         let hit = region.raycast_server(ray_p0, ray_p1)?;
         if let Some(sh) = surface_height.filter(|v| v.is_finite())
-            && hit.normal[2] > 0.5
+            && hit.normal[2].abs() > 0.5
         {
             let sh_f = sh as f32 - 0.5;
             let dx = p1[0] - p0[0];
             let dy = p1[1] - p0[1];
             let dz = p1[2] - p0[2];
             let horiz = dx.hypot(dy);
-            let steps = (horiz / 16.0).ceil().max(1.0) as usize;
+            let steps = ((horiz / 16.0).ceil().max(1.0) as usize).min(MAX_FLOATING_STEPS);
+            let step_horiz = (horiz / steps as f32).max(16.0);
+            // Match UE2 `WalkableFloorZ = 0.70` (`tan(acos(0.70)) ~= 1.02`, `45.57 deg`)
+            // so gentle seabed bumps pass while continuous `63.4 deg` cliff climbs stay blocked.
+            const MAX_SWIM_SLOPE_TAN: f32 = 1.02;
             let mut prev = [p0[0], p0[1], Self::floating_ray_z(p0[2], surface_height, 1.0)];
             let mut prev_floor = p0[2];
             let mut prev_target_z = p0[2];
@@ -949,23 +1063,35 @@ impl L2g2Backend {
                 let ny = p0[1] + dy * t;
                 let target_z = (p0[2] + dz * t).min(sh_f);
                 let floor_z = region
-                    .floor_z_server(nx, ny, prev_floor.max(target_z), 32.0)
+                    .floor_z_server(nx, ny, prev_floor.max(target_z), L2G2_FLOOR_PROBE_UP)
                     .map_or(target_z, |(fz, _)| fz);
+                // Reject dry-shore climbs above the clamped water surface.
+                if floor_z > sh_f {
+                    clear = false;
+                    break;
+                }
                 // Match `geodata_old` (`lib.rs:2142,2220`): keep step 1 pinned to
-                // `start_base` so seabed starts cannot launder climb budget, and on
-                // subsequent steps allow clearing underwater ridges strictly below
-                // the swimmer's previous ray Z (`prev_target_z`).
+                // `start_base` so seabed starts cannot launder climb budget, cap
+                // multi-step climb slope at `45.57 deg` (preventing continuous
+                // `63.4 deg` cliff climbs), and on subsequent steps allow clearing
+                // underwater ridges strictly below `prev_target_z`.
+                let max_climb = crate::FLOATING_MAX_CLIMB as f32;
+                let per_step_cap = if i == 1 {
+                    max_climb
+                } else {
+                    max_climb.min(step_horiz * MAX_SWIM_SLOPE_TAN)
+                };
                 let below_pz = (i > 1).then_some(prev_target_z);
-                if floor_z > prev_floor.max(start_base) + crate::FLOATING_MAX_CLIMB as f32
+                if floor_z > prev_floor.max(start_base) + per_step_cap
                     && !below_pz.is_some_and(|ray_z| floor_z < ray_z)
                 {
                     clear = false;
                     break;
                 }
-                let nz = target_z.max(floor_z + 1.0).min(sh_f).max(floor_z);
+                let nz = target_z.max(floor_z + 1.0).min(sh_f);
                 let cur = [nx, ny, nz];
                 if let Some(step_hit) = region.raycast_server(prev, cur)
-                    && step_hit.normal[2] <= 0.5
+                    && step_hit.normal[2].abs() <= 0.5
                 {
                     clear = false;
                     break;
@@ -973,7 +1099,7 @@ impl L2g2Backend {
                 prev = cur;
                 prev_floor = floor_z.min(sh_f);
                 prev_target_z = target_z;
-                last_ok = (nx.round() as i32, ny.round() as i32, target_z.round() as i32);
+                last_ok = (nx.round() as i32, ny.round() as i32, nz.round() as i32);
             }
             if clear {
                 return None;
@@ -1038,9 +1164,11 @@ impl L2g2Backend {
         }
 
         let probe_h = (self.min_walk_clearance * 0.5).clamp(4.0, 23.0);
+        let seg_len = (tx - fx).hypot(ty - fy).max(1.0);
+        let pad_t = (1.5 / seg_len).min(0.25);
         let crossed = collect_crossed_regions(fx, fy, tx, ty);
         let mut last_ok = clamped_from;
-        for &(rx, ry, t0, t1) in &crossed {
+        for (idx, &(rx, ry, t0, t1)) in crossed.iter().enumerate() {
             let p0 = [
                 (fx + (tx - fx) * t0) as f32,
                 (fy + (ty - fy) * t0) as f32,
@@ -1056,20 +1184,64 @@ impl L2g2Backend {
                     return (false, last_ok);
                 }
                 last_ok = (
-                    p1[0].round() as i32,
-                    p1[1].round() as i32,
+                    p1[0].floor() as i32,
+                    p1[1].floor() as i32,
                     p1[2].round() as i32,
                 );
                 continue;
             };
-            if let Some(stop) =
-                Self::trace_floating_region_server(region, p0, p1, surface_height, probe_h)
+            if t1 > t0
+                && let Some(stop) =
+                    Self::trace_floating_region_server(region, p0, p1, surface_height, probe_h)
             {
                 return (false, stop);
             }
+            if crossed.len() > 1 {
+                if idx + 1 < crossed.len() {
+                    let s0 = (t1 - pad_t).max(0.0);
+                    let s1 = (t1 + pad_t).min(1.0);
+                    let a = [
+                        (fx + (tx - fx) * s0) as f32,
+                        (fy + (ty - fy) * s0) as f32,
+                        Self::floating_ray_z((fz + (tz - fz) * s0) as f32, surface_height, probe_h),
+                    ];
+                    let b = [
+                        (fx + (tx - fx) * s1) as f32,
+                        (fy + (ty - fy) * s1) as f32,
+                        Self::floating_ray_z((fz + (tz - fz) * s1) as f32, surface_height, probe_h),
+                    ];
+                    if let Some(hit) = region.raycast_server(a, b)
+                        && hit.normal[2].abs() <= 0.5
+                    {
+                        return (
+                            false,
+                            (p1[0].floor() as i32, p1[1].floor() as i32, p1[2].round() as i32),
+                        );
+                    }
+                }
+                if idx > 0 {
+                    let s0 = (t0 - pad_t).max(0.0);
+                    let s1 = (t0 + pad_t).min(1.0);
+                    let a = [
+                        (fx + (tx - fx) * s0) as f32,
+                        (fy + (ty - fy) * s0) as f32,
+                        Self::floating_ray_z((fz + (tz - fz) * s0) as f32, surface_height, probe_h),
+                    ];
+                    let b = [
+                        (fx + (tx - fx) * s1) as f32,
+                        (fy + (ty - fy) * s1) as f32,
+                        Self::floating_ray_z((fz + (tz - fz) * s1) as f32, surface_height, probe_h),
+                    ];
+                    if let Some(hit) = region.raycast_server(a, b)
+                        && hit.normal[2].abs() <= 0.5
+                    {
+                        return (false, last_ok);
+                    }
+                }
+            }
             last_ok = (
-                p1[0].round() as i32,
-                p1[1].round() as i32,
+                p1[0].floor() as i32,
+                p1[1].floor() as i32,
                 p1[2].round() as i32,
             );
         }
@@ -1111,11 +1283,21 @@ impl L2g2Backend {
                 search_radius,
             );
             match outcome {
+                DismountOutcome::Allow { z: az, .. }
+                    if region
+                        .water_volume_at_server(x as f32, y as f32, az)
+                        .is_some() =>
+                {
+                    // Never dismount onto a submerged seabed inside `RWV1`.
+                }
                 DismountOutcome::Relocate {
                     x: rx_p,
                     y: ry_p,
+                    z: rz_p,
                     ..
-                } if dynamic_world.is_in_virtual_obstacle(rx_p.round() as i32, ry_p.round() as i32) =>
+                } if dynamic_world
+                    .is_in_virtual_obstacle(rx_p.round() as i32, ry_p.round() as i32)
+                    || region.water_volume_at_server(rx_p, ry_p, rz_p).is_some() =>
                 {
                     // Fall through to filtered candidate search below.
                 }
@@ -1141,13 +1323,20 @@ impl L2g2Backend {
             if !region.has_headroom_at_navmesh_point_raw(pt_raw, min_clearance) {
                 continue;
             }
+            let srv_z = l2g2_core::raw_to_server_z(pt_raw[2]);
+            if region
+                .water_volume_at_server(pt_raw[0], pt_raw[1], srv_z)
+                .is_some()
+            {
+                continue;
+            }
             if dynamic_world.is_in_virtual_obstacle(pt_raw[0].round() as i32, pt_raw[1].round() as i32) {
                 continue;
             }
             return DismountOutcome::Relocate {
                 x: pt_raw[0],
                 y: pt_raw[1],
-                z: l2g2_core::raw_to_server_z(pt_raw[2]),
+                z: srv_z,
                 tag,
             };
         }
@@ -1168,8 +1357,8 @@ impl L2g2Backend {
             from,
             to,
             max_nodes,
-            256.0,
-            f64::INFINITY,
+            48.0,
+            128.0,
             dynamic_world,
             barriers,
         )
@@ -1226,6 +1415,25 @@ impl L2g2Backend {
                 )
             })
         };
+        let all_waypoints_walkable = |pts: &[(i32, i32, i32)]| -> bool {
+            pts.iter().skip(1).all(|&(wx, wy, wz)| {
+                let rx = region_x_of(wx);
+                let ry = region_y_of(wy);
+                let Some(region) = self.get_region(rx, ry) else {
+                    return true;
+                };
+                let Some(nm) = region.navmesh() else {
+                    return true;
+                };
+                let raw = [wx as f32, wy as f32, l2g2_core::server_to_raw_z(wz as f32)];
+                match nm.find_poly_containing_xy_near_z(raw, 64.0) {
+                    Some(pid) => nm
+                        .poly_info(pid)
+                        .is_some_and(|info| info.surface_tag.is_walkable()),
+                    None => true,
+                }
+            })
+        };
 
         let from_s = [from.0 as f32, from.1 as f32, from.2 as f32];
         let to_s = [to.0 as f32, to.1 as f32, to.2 as f32];
@@ -1236,16 +1444,28 @@ impl L2g2Backend {
             return None;
         }
 
+        let mut remaining_nodes = max_nodes as usize;
+
         // 1. Single-region pathfinding with dynamic-barrier edge filtering so A*
         //    actually detours around closed doors/gates instead of failing post-hoc.
         if srx == erx && sry == ery {
             let region = self.get_region(srx, sry)?;
-            for cand_to in goal_candidates {
+            let cand_total = goal_candidates.len();
+            for (cand_idx, cand_to) in goal_candidates.into_iter().enumerate() {
+                if remaining_nodes == 0 {
+                    break;
+                }
+                let budget = if cand_idx + 1 == cand_total {
+                    remaining_nodes
+                } else {
+                    remaining_nodes.div_ceil(2).max(1)
+                };
+                remaining_nodes = remaining_nodes.saturating_sub(budget);
                 let Some(raw_pts) = region.find_path_with_edge_filter_server(
                     from_s,
                     cand_to,
                     self.min_walk_clearance,
-                    max_nodes as usize,
+                    budget,
                     |a, b| !edge_blocked(a, b),
                 ) else {
                     continue;
@@ -1254,7 +1474,7 @@ impl L2g2Backend {
                     .into_iter()
                     .map(|p| (p[0].round() as i32, p[1].round() as i32, p[2].round() as i32))
                     .collect();
-                if validate_segments(&out) {
+                if validate_segments(&out) && all_waypoints_walkable(&out) {
                     return Some(out);
                 }
             }
@@ -1277,7 +1497,7 @@ impl L2g2Backend {
                 );
                 if self.walk_straight_end(from, cand_i, dynamic_world, barriers).0 {
                     let out = vec![from, cand_i];
-                    if validate_segments(&out) {
+                    if validate_segments(&out) && all_waypoints_walkable(&out) {
                         return Some(out);
                     }
                 }
@@ -1289,17 +1509,16 @@ impl L2g2Backend {
         let mut calls_left = MAX_MULTI_REGION_STITCH_CALLS;
         for chain in chains {
             for &cand_to in &goal_candidates {
-                if calls_left == 0 {
+                if calls_left == 0 || remaining_nodes == 0 {
                     return None;
                 }
-                let per_region_budget = (max_nodes as usize / chain.len().max(1)).max(1);
                 let mut stitched: Vec<[f32; 3]> = Vec::new();
                 if self.stitch_region_chain(
                     &chain,
                     0,
                     from_s,
                     cand_to,
-                    per_region_budget,
+                    &mut remaining_nodes,
                     &mut calls_left,
                     dynamic_world,
                     barriers,
@@ -1310,7 +1529,7 @@ impl L2g2Backend {
                         .map(|p| (p[0].round() as i32, p[1].round() as i32, p[2].round() as i32))
                         .collect();
                     out.dedup();
-                    if validate_segments(&out) {
+                    if validate_segments(&out) && all_waypoints_walkable(&out) {
                         return Some(out);
                     }
                 }
@@ -1371,7 +1590,7 @@ impl L2g2Backend {
             }
         }
         // Only fall back to searching nearby polygons when caller allows a positive radius.
-        if eff_radius > 0.0 || !out.is_empty() {
+        if eff_radius > 0.0 {
             let search_r = eff_radius.max(16.0);
             for (_pid, pt_raw, tag, _score) in nm.collect_polys_in_radius(to_raw, search_r) {
                 if out.len() >= 8 {
@@ -1596,16 +1815,16 @@ impl L2g2Backend {
                 };
                 (along, y0, along, y1)
             };
-            let Some((z0, tag0)) = r0.floor_z_server(p0_x, p0_y, z_guess, 64.0) else {
+            let Some((z0, tag0)) = r0.floor_z_server(p0_x, p0_y, z_guess, L2G2_FLOOR_PROBE_UP) else {
                 continue;
             };
             if !tag0.is_walkable() {
                 continue;
             }
-            let Some((z1, tag1)) = r1.floor_z_server(p1_x, p1_y, z0, 64.0) else {
+            let Some((z1, tag1)) = r1.floor_z_server(p1_x, p1_y, z0, L2G2_FLOOR_PROBE_UP) else {
                 continue;
             };
-            if !tag1.is_walkable() || (z1 - z0).abs() > 64.0 {
+            if !tag1.is_walkable() || (z1 - z0).abs() > L2G2_FLOOR_PROBE_UP * 2.0 {
                 continue;
             }
             let p0 = [p0_x, p0_y, z0];
@@ -1614,14 +1833,22 @@ impl L2g2Backend {
                 continue;
             }
             // Reject static border walls, thin seam lips, or unwalkable drops
-            // across the `32u` crossing between `p0` and `p1`.
-            let z_mid = (z0 + z1) * 0.5;
+            // across the `32u` crossing between `p0` and `p1`, using each side's
+            // own floor height rather than a shared `z_mid`.
             let d = if max_edge_0 { 0.5_f32 } else { -0.5_f32 };
-            let (edge0, edge1) = if axis == 0 {
-                ([border_w - d, along, z_mid], [border_w + d, along, z_mid])
+            let (edge0_x, edge0_y, edge1_x, edge1_y) = if axis == 0 {
+                (border_w - d, along, border_w + d, along)
             } else {
-                ([along, border_w - d, z_mid], [along, border_w + d, z_mid])
+                (along, border_w - d, along, border_w + d)
             };
+            let edge0_z = r0
+                .floor_z_server(edge0_x, edge0_y, z0, L2G2_FLOOR_PROBE_UP)
+                .map_or(z0, |(z, _)| z);
+            let edge1_z = r1
+                .floor_z_server(edge1_x, edge1_y, z1, L2G2_FLOOR_PROBE_UP)
+                .map_or(z1, |(z, _)| z);
+            let edge0 = [edge0_x, edge0_y, edge0_z];
+            let edge1 = [edge1_x, edge1_y, edge1_z];
             if !r0
                 .walk_straight_end_server(p0, edge0, self.min_walk_clearance)
                 .0
@@ -1661,13 +1888,13 @@ impl L2g2Backend {
         idx: usize,
         cur_pt: [f32; 3],
         goal_pt: [f32; 3],
-        per_region_budget: usize,
+        remaining_nodes: &mut usize,
         calls_left: &mut usize,
         dynamic_world: &GeodataWorld,
         barriers: DynamicBarriers<'_>,
         out: &mut Vec<[f32; 3]>,
     ) -> bool {
-        if *calls_left == 0 {
+        if *calls_left == 0 || *remaining_nodes == 0 {
             return false;
         }
         let k0 = chain[idx];
@@ -1691,13 +1918,16 @@ impl L2g2Backend {
                 f64::from(b[1]),
             )
         };
+        let hops_left = (chain.len() - idx).max(1);
         if idx + 1 == chain.len() {
             *calls_left -= 1;
+            let budget = *remaining_nodes;
+            *remaining_nodes = 0;
             if let Some(seg) = r0.find_path_with_edge_filter_server(
                 cur_pt,
                 goal_pt,
                 self.min_walk_clearance,
-                per_region_budget,
+                budget,
                 |a, b| !edge_blocked(a, b),
             ) {
                 out.extend(seg);
@@ -1714,15 +1944,17 @@ impl L2g2Backend {
             self.seam_portals_between(k0, r0, k1, r1, cur_pt, goal_pt, dynamic_world, barriers);
         let saved_len = out.len();
         for (p_a, p_b) in portals {
-            if *calls_left == 0 {
+            if *calls_left == 0 || *remaining_nodes == 0 {
                 break;
             }
             *calls_left -= 1;
+            let budget = (*remaining_nodes / hops_left.saturating_add(1)).max(1);
+            *remaining_nodes = remaining_nodes.saturating_sub(budget);
             let Some(seg) = r0.find_path_with_edge_filter_server(
                 cur_pt,
                 p_a,
                 self.min_walk_clearance,
-                per_region_budget,
+                budget,
                 |a, b| !edge_blocked(a, b),
             ) else {
                 continue;
@@ -1733,7 +1965,7 @@ impl L2g2Backend {
                 idx + 1,
                 p_b,
                 goal_pt,
-                per_region_budget,
+                remaining_nodes,
                 calls_left,
                 dynamic_world,
                 barriers,
@@ -1800,6 +2032,25 @@ impl GeodataBackend for L2g2WithBarriers<'_> {
     ) -> bool {
         self.backend
             .has_line_of_sight(from, to, self.dynamic_world, barriers)
+    }
+
+    #[inline]
+    fn has_line_of_sight_with_eye_offsets(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        from_eye: f32,
+        to_eye: f32,
+        barriers: DynamicBarriers<'_>,
+    ) -> bool {
+        self.backend.has_line_of_sight_with_eye_offsets(
+            from,
+            to,
+            from_eye,
+            to_eye,
+            self.dynamic_world,
+            barriers,
+        )
     }
 
     #[inline]
@@ -1957,5 +2208,241 @@ mod tests {
             backend.walk_straight_floating_end((50, 100, 100), (150, 100, 100), None, &world, closed_barriers),
             (false, (50, 100, 100))
         );
+    }
+
+    fn make_synthetic_bvh_region(
+        rx: u8,
+        ry: u8,
+        origin_min: [f32; 3],
+        aabb_max: [f32; 3],
+        verts: Vec<[f32; 3]>,
+        indices: Vec<[u32; 3]>,
+        extra_sections: Vec<(u16, u16, Vec<u8>)>,
+    ) -> Arc<L2g2Region> {
+        let (scale, inv_scale) = BvhData::compute_region_scaling(origin_min, aabb_max);
+        let raw_vertex_count = indices.len() * 3;
+        let bvh = BvhData {
+            origin_min,
+            aabb_max,
+            scale,
+            inv_scale,
+            max_quant_error_ue2: 0.0,
+            max_depth: 0,
+            nodes: BvhNodes::F32(vec![BvhNodeF32 {
+                min: origin_min,
+                max: aabb_max,
+                first_or_right: 0,
+                count: indices.len() as u32,
+            }]),
+            vertices: BvhVertices::F32(verts),
+            indices,
+            tri_meta: None,
+            raw_vertex_count,
+        };
+        let mut bvh_bytes = Vec::new();
+        bvh.encode_payload(&mut bvh_bytes);
+        let mut sections = vec![(SECTION_KIND_STATIC_LOS_BVH, SEC_FLAG_REQUIRED, bvh_bytes)];
+        sections.extend(extra_sections);
+        let bytes = encode_container(
+            EncodeHeaderParams {
+                schema_major: L2G2_SCHEMA_MAJOR,
+                schema_minor: L2G2_SCHEMA_MINOR,
+                rx,
+                ry,
+                z_frame: ZFrame::RawUe2,
+                cs: 8,
+                ch: 2,
+                max_slope_deg_x100: 4557,
+                min_clearance_u: 46,
+                z_origin_raw: origin_min[2] as i32,
+                z_span_raw: (aabb_max[2] - origin_min[2]).max(1.0) as u32,
+            },
+            &sections,
+        );
+        Arc::new(L2g2Region::from_bytes(&bytes).expect("decode synthetic l2g2"))
+    }
+
+    #[test]
+    fn los_eye_offset_for_size_clamps_and_falls_back() {
+        assert_eq!(los_eye_offset_for_size(0.0), L2G2_LOS_EYE_OFFSET);
+        assert_eq!(los_eye_offset_for_size(-10.0), L2G2_LOS_EYE_OFFSET);
+        assert_eq!(los_eye_offset_for_size(f64::NAN), L2G2_LOS_EYE_OFFSET);
+        assert_eq!(los_eye_offset_for_size(f64::INFINITY), L2G2_LOS_EYE_OFFSET);
+        assert_eq!(los_eye_offset_for_size(2.0), 8.0);
+        assert_eq!(los_eye_offset_for_size(18.0), 36.0);
+        assert_eq!(los_eye_offset_for_size(28.0), 56.0);
+        assert_eq!(los_eye_offset_for_size(335.0), 200.0);
+    }
+
+    #[test]
+    fn collect_crossed_regions_keeps_exact_border_endpoints_in_order() {
+        let east = collect_crossed_regions(-65_537.0, 240_000.0, -65_536.0, 240_000.0);
+        assert_eq!(east.first().map(|e| (e.0, e.1)), Some((17, 25)));
+        assert_eq!(east.last().map(|e| (e.0, e.1)), Some((18, 25)));
+        assert_eq!(east.len(), 2);
+
+        let rev = collect_crossed_regions(-65_536.0, 240_000.0, -65_537.0, 240_000.0);
+        assert_eq!(rev.first().map(|e| (e.0, e.1)), Some((18, 25)));
+        assert_eq!(rev.last().map(|e| (e.0, e.1)), Some((17, 25)));
+        assert_eq!(rev.len(), 2);
+
+        let west = collect_crossed_regions(-98_304.0, 240_000.0, -98_305.0, 240_000.0);
+        assert_eq!(west.first().map(|e| (e.0, e.1)), Some((17, 25)));
+        assert_eq!(west.last().map(|e| (e.0, e.1)), Some((16, 25)));
+        assert_eq!(west.len(), 2);
+    }
+
+    #[test]
+    fn l2g2_has_line_of_sight_with_eye_offsets_and_same_cell_wall() {
+        // Low fence at x=200 from z=0..40 raw (server z=26..66), plus a thin wall
+        // inside the same 16u cell at x=104 (floor 0..200).
+        let verts = vec![
+            [0.0, 0.0, 0.0],
+            [512.0, 0.0, 0.0],
+            [512.0, 512.0, 0.0],
+            [0.0, 512.0, 0.0],
+            [200.0, 0.0, 0.0],
+            [200.0, 512.0, 0.0],
+            [200.0, 512.0, 40.0],
+            [200.0, 0.0, 40.0],
+            [104.0, 0.0, 0.0],
+            [104.0, 512.0, 0.0],
+            [104.0, 512.0, 200.0],
+            [104.0, 0.0, 200.0],
+        ];
+        let indices = vec![
+            [0, 1, 2],
+            [0, 2, 3],
+            [4, 5, 6],
+            [4, 6, 7],
+            [8, 9, 10],
+            [8, 10, 11],
+        ];
+        let region = make_synthetic_bvh_region(
+            20,
+            18,
+            [0.0, 0.0, -50.0],
+            [512.0, 512.0, 250.0],
+            verts,
+            indices,
+            Vec::new(),
+        );
+        let mut backend = L2g2Backend::new();
+        backend.register_shared_region(20, 18, region);
+        let world = GeodataWorld::new();
+        let barriers = DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+        // Fence blocks Dwarf (36u) but clears Orc (56u) / default (48u).
+        assert!(!backend.has_line_of_sight_with_eye_offsets(
+            (150, 100, 26),
+            (250, 100, 26),
+            36.0,
+            36.0,
+            &world,
+            barriers,
+        ));
+        assert!(backend.has_line_of_sight_with_eye_offsets(
+            (150, 100, 26),
+            (250, 100, 26),
+            56.0,
+            56.0,
+            &world,
+            barriers,
+        ));
+        // Thin wall inside one 16u cell (x=96..111) still blocks LOS.
+        assert!(!backend.has_line_of_sight_with_eye_offsets(
+            (98, 100, 26),
+            (110, 100, 26),
+            48.0,
+            48.0,
+            &world,
+            barriers,
+        ));
+    }
+
+    #[test]
+    fn l2g2_stand_point_walkable_rejects_below_seabed_in_rwv1_water() {
+        let mut rwv1 = Vec::new();
+        rwv1.extend_from_slice(b"RWV1");
+        rwv1.extend_from_slice(&[1u8, 20, 18, 0]);
+        rwv1.extend_from_slice(&1u32.to_le_bytes());
+        rwv1.extend_from_slice(&0u32.to_le_bytes());
+        for v in [0.0f32, 0.0, -500.0, 512.0, 512.0, 200.0] {
+            rwv1.extend_from_slice(&v.to_le_bytes());
+        }
+        rwv1.extend_from_slice(&[0u8, 0, 0, 0]);
+        rwv1.extend_from_slice(&200.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&4u32.to_le_bytes());
+        for [px, py] in [[0.0f32, 0.0], [512.0, 0.0], [512.0, 512.0], [0.0, 512.0]] {
+            rwv1.extend_from_slice(&px.to_le_bytes());
+            rwv1.extend_from_slice(&py.to_le_bytes());
+        }
+        // Seabed slab at raw z = 0 (server z = 26).
+        let verts = vec![
+            [0.0, 0.0, 0.0],
+            [512.0, 0.0, 0.0],
+            [512.0, 512.0, 0.0],
+            [0.0, 512.0, 0.0],
+        ];
+        let indices = vec![[0, 1, 2], [0, 2, 3]];
+        let region = make_synthetic_bvh_region(
+            20,
+            18,
+            [0.0, 0.0, -500.0],
+            [512.0, 512.0, 250.0],
+            verts,
+            indices,
+            vec![(0x0004, 0, rwv1)],
+        );
+        let mut backend = L2g2Backend::new();
+        backend.register_shared_region(20, 18, region);
+        let world = GeodataWorld::new();
+        assert_eq!(
+            backend.stand_point_walkable(256, 256, 100, u32::MAX, &world),
+            Some(true),
+            "swimming above seabed inside RWV1 must remain allowed"
+        );
+        assert_eq!(
+            backend.stand_point_walkable(256, 256, 6, u32::MAX, &world),
+            Some(false),
+            "point strictly below seabed inside RWV1 must be rejected"
+        );
+    }
+
+    #[test]
+    fn l2g2_trace_floating_rejects_dry_shore_climb_above_surface() {
+        // Gentle ramp from raw z=0 at x=0 to raw z=100 at x=512 (server z=26..126).
+        let verts = vec![
+            [0.0, 0.0, 0.0],
+            [512.0, 0.0, 100.0],
+            [512.0, 512.0, 100.0],
+            [0.0, 512.0, 0.0],
+        ];
+        let indices = vec![[0, 1, 2], [0, 2, 3]];
+        let region = make_synthetic_bvh_region(
+            20,
+            18,
+            [0.0, 0.0, -50.0],
+            [512.0, 512.0, 150.0],
+            verts,
+            indices,
+            Vec::new(),
+        );
+        // Swim at server z=40 under surface_height=50 toward x=450 where floor is ~114 (> 50).
+        let stop = L2g2Backend::trace_floating_region_server(
+            &region,
+            [32.0, 256.0, 40.0],
+            [450.0, 256.0, 40.0],
+            Some(50.0),
+            12.0,
+        );
+        assert!(stop.is_some(), "dry-shore climb above water surface must stop");
+        let s = stop.unwrap();
+        assert!(s.2 <= 50, "last_ok Z must stay at or below surface, got {s:?}");
     }
 }

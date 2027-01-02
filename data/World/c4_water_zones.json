@@ -192,6 +192,10 @@
     {"id":15185,"shape":"NPoly","minX":69635,"maxX":76003,"minY":-47328,"maxY":-39776,"minZ":-3504,"maxZ":-3248},
     {"id":15186,"shape":"NPoly","minX":87187,"maxX":89235,"minY":-58301,"maxY":-56541,"minZ":-2608,"maxZ":-2352},
     {"id":15187,"shape":"NPoly","minX":65536,"maxX":76800,"minY":-32768,"maxY":0,"minZ":-4780,"maxZ":-3780},
-    {"id":15188,"shape":"NPoly","minX":76800,"maxX":98304,"minY":-32768,"maxY":-18432,"minZ":-4780,"maxZ":-3780}
+    {"id":15188,"shape":"NPoly","minX":76800,"maxX":98304,"minY":-32768,"maxY":-18432,"minZ":-4780,"maxZ":-3780},
+    {"id":15189,"shape":"NPoly","minX":-98304,"maxX":-65536,"minY":262144,"maxY":294912,"minZ":-4780,"maxZ":-3780},
+    {"id":15190,"shape":"NPoly","minX":-131072,"maxX":-123008,"minY":229376,"maxY":237205,"minZ":-4780,"maxZ":-3780},
+    {"id":15191,"shape":"NPoly","minX":-123008,"maxX":-121728,"minY":229376,"maxY":235008,"minZ":-4780,"maxZ":-3780},
+    {"id":15192,"shape":"NPoly","minX":-121728,"maxX":-120832,"minY":229376,"maxY":231424,"minZ":-4780,"maxZ":-3780}
   ]
 }

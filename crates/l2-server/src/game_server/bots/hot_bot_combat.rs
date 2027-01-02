@@ -565,6 +565,14 @@ fn mob_attacking_bot_party_mate(state: &WorldState, npc_id: u32, bot_id: i64) ->
 }
 
 #[allow(clippy::too_many_arguments)]
+fn bot_los_eye_offset(world_data: &LoadedWorldData, class_id: u32, sex: i32) -> f32 {
+    let size = world_data
+        .class_motion
+        .get(&class_id)
+        .map_or(24.0, |m| m.collision_for_sex(sex).1);
+    crate::game_server::geodata::los_eye_offset_for_size(size)
+}
+
 fn step_bot_party_follow(
     state: &mut WorldState,
     bot_id: i64,
@@ -595,6 +603,7 @@ fn step_bot_party_follow(
                 let head = compute_l2_heading(dx, dy, 0);
                 clear_bot_leg_and_stop(state, bot_id, cur.0, cur.1, cur.2, head, epoch_now, true, outbound);
                 state.sim.living.bot_visibility.companion_next_path_ms.remove(&bot_id);
+                state.sim.living.companion_path_fails.remove(&bot_id);
             }
             return;
         }
@@ -615,6 +624,7 @@ fn step_bot_party_follow(
             let head = state.sim.living.bot_visibility.tracked_head(bot_id);
             clear_bot_leg_and_stop(state, bot_id, cur.0, cur.1, cur.2, head, epoch_now, true, outbound);
             state.sim.living.bot_visibility.companion_next_path_ms.remove(&bot_id);
+            state.sim.living.companion_path_fails.remove(&bot_id);
         }
         return;
     }
@@ -633,6 +643,7 @@ fn step_bot_party_follow(
             let head = compute_l2_heading(dx, dy, 0);
             clear_bot_leg_and_stop(state, bot_id, cur.0, cur.1, cur.2, head, epoch_now, true, outbound);
             state.sim.living.bot_visibility.companion_next_path_ms.remove(&bot_id);
+            state.sim.living.companion_path_fails.remove(&bot_id);
         }
         return;
     }
@@ -643,9 +654,21 @@ fn step_bot_party_follow(
         .geodata
         .floor_z(goal_x, goal_y, cur.2)
         .unwrap_or(anchor_z);
+    let direct_nx = cur.0.saturating_add((dx / dist * step).round() as i32);
+    let direct_ny = cur.1.saturating_add((dy / dist * step).round() as i32);
+    let direct_nz = state
+        .geodata
+        .floor_z(direct_nx, direct_ny, cur.2)
+        .unwrap_or(goal_z);
+    let direct_full_clear = state.geodata.can_walk_straight(cur, (goal_x, goal_y, goal_z));
+    let direct_step_clear = if (direct_nx, direct_ny, direct_nz) == (goal_x, goal_y, goal_z) {
+        direct_full_clear
+    } else {
+        direct_full_clear && state.geodata.can_walk_straight(cur, (direct_nx, direct_ny, direct_nz))
+    };
 
     let (next_pos, active_goal, head) =
-        if state.geodata.can_walk_straight(cur, (goal_x, goal_y, goal_z)) {
+        if direct_step_clear {
             state.sim.living.bots[idx].route.clear();
             state
                 .sim
@@ -653,15 +676,13 @@ fn step_bot_party_follow(
                 .bot_visibility
                 .companion_next_path_ms
                 .remove(&bot_id);
-            let nx = cur.0.saturating_add((dx / dist * step).round() as i32);
-            let ny = cur.1.saturating_add((dy / dist * step).round() as i32);
-            let nz = state.geodata.floor_z(nx, ny, cur.2).unwrap_or(goal_z);
+            state.sim.living.companion_path_fails.remove(&bot_id);
             let head = compute_l2_heading(
                 f64::from(goal_x) - f64::from(cur.0),
                 f64::from(goal_y) - f64::from(cur.1),
                 0,
             );
-            ((nx, ny, nz), (goal_x, goal_y, goal_z), head)
+            ((direct_nx, direct_ny, direct_nz), (goal_x, goal_y, goal_z), head)
         } else {
             while let Some(wp) = state.sim.living.bots[idx].route.first().copied() {
                 let wdist = distance_2d(
@@ -676,6 +697,8 @@ fn step_bot_party_follow(
                     break;
                 }
             }
+            let goal_pt = (goal_x, goal_y, goal_z);
+            let mut attempted_path = false;
             if state.sim.living.bots[idx].route.is_empty() {
                 let next_path_ms = state
                     .sim
@@ -685,16 +708,37 @@ fn step_bot_party_follow(
                     .get(&bot_id)
                     .copied()
                     .unwrap_or(0);
-                if (epoch_now as i64) < next_path_ms || budget.paths_remaining == 0 {
-                    if budget.paths_remaining == 0 && (epoch_now as i64) >= next_path_ms {
+                let goal_bucket = super::living_world::companion_goal_bucket(goal_pt);
+                let goal_changed_since_fail = state
+                    .sim
+                    .living
+                    .companion_path_fails
+                    .get(&bot_id)
+                    .is_some_and(|&(prev_key, _)| prev_key != goal_bucket);
+                let can_retry_time = goal_changed_since_fail || (epoch_now as i64) >= next_path_ms;
+                if !can_retry_time
+                    || state
+                        .sim
+                        .living
+                        .companion_path_retries_exhausted(bot_id, goal_pt)
+                    || budget.paths_remaining == 0
+                {
+                    if budget.paths_remaining == 0
+                        && can_retry_time
+                        && !state
+                            .sim
+                            .living
+                            .companion_path_retries_exhausted(bot_id, goal_pt)
+                    {
                         budget.deferred = true;
                     }
                     return;
                 }
+                attempted_path = true;
                 budget.paths_remaining -= 1;
                 let path = state.geodata.find_path_with_options(
                     cur,
-                    (goal_x, goal_y, goal_z),
+                    goal_pt,
                     PVE_FIND_PATH_MAX_NODES,
                     48.0,
                     128.0,
@@ -713,6 +757,10 @@ fn step_bot_party_follow(
                         state.sim.living.bots[idx].route = pts;
                     }
                     _ => {
+                        state
+                            .sim
+                            .living
+                            .record_companion_path_fail(bot_id, goal_pt, epoch_now as i64);
                         if owns_hot_move_leg(state, bot_id) {
                             let head = compute_l2_heading(dx, dy, 0);
                             clear_bot_leg_and_stop(
@@ -732,6 +780,12 @@ fn step_bot_party_follow(
                 }
             }
             let Some(wp) = state.sim.living.bots[idx].route.first().copied() else {
+                if attempted_path {
+                    state
+                        .sim
+                        .living
+                        .record_companion_path_fail(bot_id, goal_pt, epoch_now as i64);
+                }
                 return;
             };
             let wdx = f64::from(wp.0) - f64::from(cur.0);
@@ -741,8 +795,36 @@ fn step_bot_party_follow(
             let wnx = cur.0.saturating_add((wdx / wdist * wstep).round() as i32);
             let wny = cur.1.saturating_add((wdy / wdist * wstep).round() as i32);
             let wnz = state.geodata.floor_z(wnx, wny, cur.2).unwrap_or(wp.2);
+            if !state.geodata.can_walk_straight(cur, (wnx, wny, wnz)) {
+                state.sim.living.bots[idx].route.clear();
+                state
+                    .sim
+                    .living
+                    .record_companion_path_fail(bot_id, goal_pt, epoch_now as i64);
+                if owns_hot_move_leg(state, bot_id) {
+                    let head = compute_l2_heading(dx, dy, 0);
+                    clear_bot_leg_and_stop(
+                        state,
+                        bot_id,
+                        cur.0,
+                        cur.1,
+                        cur.2,
+                        head,
+                        epoch_now,
+                        true,
+                        outbound,
+                    );
+                }
+                return;
+            }
+            state.sim.living.companion_path_fails.remove(&bot_id);
+            let wp_target = if (wnx, wny, wnz) == wp || state.geodata.can_walk_straight(cur, wp) {
+                wp
+            } else {
+                (wnx, wny, wnz)
+            };
             let head = compute_l2_heading(wdx, wdy, 0);
-            ((wnx, wny, wnz), wp, head)
+            ((wnx, wny, wnz), wp_target, head)
         };
 
     {
@@ -1226,7 +1308,7 @@ fn select_mob_target(
 
     for radius in [PVE_SEARCH_RADIUS_PRIMARY, PVE_SEARCH_RADIUS_FALLBACK] {
         let candidates = state.hot_world.query_npcs_in_radius(bx, by, radius);
-        let mut scored: Vec<(u32, f64, (i32, i32, i32))> = Vec::new();
+        let mut scored: Vec<(u32, f64, (i32, i32, i32), f64)> = Vec::new();
         for npc_id in candidates {
             let blacklisted = state
                 .sim
@@ -1313,6 +1395,7 @@ fn select_mob_target(
                 npc_id,
                 base_score,
                 (nx.round() as i32, ny.round() as i32, nz.round() as i32),
+                npc.template.size,
             ));
         }
         if scored.is_empty() {
@@ -1322,10 +1405,26 @@ fn select_mob_target(
         // geodata raycasts to the top-K candidates so tick cost stays O(1) in dense zones.
         scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         scored.truncate(PVE_MAX_RAYCAST_CANDIDATES);
+        let bot_pos = (bot.loc_x, bot.loc_y, bot.loc_z);
+        let bot_sex = state
+            .sim
+            .living
+            .by_id
+            .get(&bot_id)
+            .and_then(|&i| state.sim.living.bots.get(i))
+            .map_or(0, |b| b.sex);
+        let bot_eye = bot_los_eye_offset(world_data, cached.class_id, bot_sex);
         let mut best: Option<(u32, f64)> = None;
-        for (npc_id, base_score, npos) in scored {
+        for (npc_id, base_score, npos, npc_size) in scored {
+            let npc_eye = crate::game_server::geodata::los_eye_offset_for_size(npc_size);
+            if !state
+                .geodata
+                .has_line_of_sight_with_eye_offsets(bot_pos, npos, bot_eye, npc_eye)
+            {
+                continue;
+            }
             let mut score = base_score;
-            if state.geodata.can_walk_straight((bot.loc_x, bot.loc_y, bot.loc_z), npos) {
+            if state.geodata.can_walk_straight(bot_pos, npos) {
                 score += 400.0;
             }
             if best.is_none_or(|(best_id, best_score)| {
@@ -2384,15 +2483,44 @@ fn resolve_bot_pve_pending_skill(
             return None;
         }
         let (base_exp, base_sp, _) = npc_strong_type_rewards_and_max_hp(&n.template);
-        Some((n.template.self_id, n.template.level, base_exp, base_sp))
+        Some((
+            n.template.self_id,
+            n.template.level,
+            base_exp,
+            base_sp,
+            n.template.size,
+            (s.x.round() as i32, s.y.round() as i32, s.z.round() as i32),
+        ))
     });
-    let Some((mob_self_id, mob_level, mob_exp, mob_sp)) = mob_info else {
+    let Some((mob_self_id, mob_level, mob_exp, mob_sp, mob_size, mob_pos)) = mob_info else {
         if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
             pve.clear_target();
             pve.next_action_ms = epoch_now.saturating_add(PVE_RECHECK_MS);
         }
         return;
     };
+    let bot_los_ok = state.hot_world.get_entity(entity).is_none_or(|bs| {
+        let bot_pos = (bs.x.round() as i32, bs.y.round() as i32, bs.z.round() as i32);
+        let bot_sex = state
+            .sim
+            .living
+            .by_id
+            .get(&bot_id)
+            .and_then(|&i| state.sim.living.bots.get(i))
+            .map_or(0, |b| b.sex);
+        let bot_eye = bot_los_eye_offset(world_data, cached.class_id, bot_sex);
+        let mob_eye = crate::game_server::geodata::los_eye_offset_for_size(mob_size);
+        state
+            .geodata
+            .has_line_of_sight_with_eye_offsets(bot_pos, mob_pos, bot_eye, mob_eye)
+    });
+    if !bot_los_ok {
+        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+            pve.pending_skill = None;
+            pve.next_action_ms = epoch_now.saturating_add(PVE_RECHECK_MS);
+        }
+        return;
+    }
 
     let modifier = if let (Some(mods), Some(target_terms)) = (
         state.sim.living.bot_visibility.view_damage_modifiers(bot_id),
@@ -3288,7 +3416,7 @@ fn tick_single_bot_pve(
     let Some(mob_snap) = state.hot_world.get_entity(target_npc_id) else {
         return;
     };
-    let Some((mob_self_id, mob_level, mob_exp, mob_sp, mob_p_def, mob_m_def, mob_evasion, mob_dex, mob_radius, mob_max_hp, mob_head)) =
+    let Some((mob_self_id, mob_level, mob_exp, mob_sp, mob_p_def, mob_m_def, mob_evasion, mob_dex, mob_radius, mob_size, mob_max_hp, mob_head)) =
         state.npc_world.npcs.get(&target_npc_id).map(|n| {
             let (base_exp, base_sp, effective_max_hp) =
                 npc_strong_type_rewards_and_max_hp(&n.template);
@@ -3302,6 +3430,7 @@ fn tick_single_bot_pve(
                 n.template.evasion,
                 n.template.base_dex,
                 n.template.radius,
+                n.template.size,
                 effective_max_hp,
                 n.head,
             )
@@ -3324,7 +3453,7 @@ fn tick_single_bot_pve(
     } else {
         cached.radius + mob_radius + cached.attack_range.max(40.0)
     };
-    let in_range = if usable_magic_skill.is_some() || is_bow {
+    let range_ok = if usable_magic_skill.is_some() || is_bow {
         dist <= engage_range + 1.0
     } else {
         is_within_range(
@@ -3336,6 +3465,24 @@ fn tick_single_bot_pve(
             mob_radius,
             cached.attack_range.max(40.0),
         )
+    };
+    let dz_limit = if usable_magic_skill.is_some() || is_bow {
+        400.0
+    } else {
+        128.0
+    };
+    let dz_ok = (bz - tz).abs() <= dz_limit;
+    let in_range = if range_ok && dz_ok {
+        let bot_pos = (bx.round() as i32, by.round() as i32, bz.round() as i32);
+        let mob_pos = (tx.round() as i32, ty.round() as i32, tz.round() as i32);
+        let bot_sex = state.sim.living.bots.get(idx).map_or(0, |b| b.sex);
+        let bot_eye = bot_los_eye_offset(world_data, cached.class_id, bot_sex);
+        let mob_eye = crate::game_server::geodata::los_eye_offset_for_size(mob_size);
+        state
+            .geodata
+            .has_line_of_sight_with_eye_offsets(bot_pos, mob_pos, bot_eye, mob_eye)
+    } else {
+        false
     };
 
     // 4. Approach mob along wall-safe geodata path when out of engage range.
@@ -3428,6 +3575,26 @@ fn tick_single_bot_pve(
             }
             (dest_x, dest_y, dest_z)
         } else {
+            let route_stale = state
+                .sim
+                .living
+                .bot_visibility
+                .pve
+                .get(&bot_id)
+                .and_then(|p| p.route.last().copied())
+                .is_some_and(|(lx, ly, lz)| {
+                    let rdx = f64::from(dest_x - lx);
+                    let rdy = f64::from(dest_y - ly);
+                    rdx * rdx + rdy * rdy > (96.0 * 96.0)
+                        || (i64::from(dest_z) - i64::from(lz)).abs() > 64
+                });
+            if route_stale {
+                if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+                    pve.route.clear();
+                    pve.route_cursor = 0;
+                }
+                pve_route_empty = true;
+            }
             let need_repath = pve_route_empty && epoch_now >= pve_next_path_ms;
             if need_repath {
                 if budget.paths_remaining == 0 {
@@ -3566,16 +3733,44 @@ fn tick_single_bot_pve(
             .geodata
             .floor_z(nx, ny, bot_loc.loc_z)
             .unwrap_or(active_target.2);
+        let cur_pos = (bot_loc.loc_x, bot_loc.loc_y, bot_loc.loc_z);
+        if (nx, ny, nz) != cur_pos && !state.geodata.can_walk_straight(cur_pos, (nx, ny, nz)) {
+            if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+                pve.clear_route_and_move_target();
+                pve.next_path_ms = epoch_now.saturating_add(PVE_PATH_THROTTLE_MS);
+            }
+            if owns_hot_move_leg(state, bot_id) {
+                let head = state.sim.living.bot_visibility.tracked_head(bot_id);
+                emit_stop_move_if_moving(
+                    state,
+                    bot_id,
+                    bot_loc.loc_x,
+                    bot_loc.loc_y,
+                    bot_loc.loc_z,
+                    head,
+                    epoch_now,
+                    outbound,
+                );
+            }
+            return;
+        }
+        let emitted_target = if active_target == (nx, ny, nz)
+            || state.geodata.can_walk_straight(cur_pos, active_target)
+        {
+            active_target
+        } else {
+            (nx, ny, nz)
+        };
         let rem_dist = distance_2d(
             f64::from(nx),
             f64::from(ny),
-            f64::from(active_target.0),
-            f64::from(active_target.1),
+            f64::from(emitted_target.0),
+            f64::from(emitted_target.1),
         );
         let run_ms = (rem_dist / speed * 1_000.0).ceil().clamp(1.0, i64::MAX as f64) as i64;
         let head = compute_l2_heading(
-            f64::from(active_target.0) - bx,
-            f64::from(active_target.1) - by,
+            f64::from(emitted_target.0) - bx,
+            f64::from(emitted_target.1) - by,
             0,
         );
 
@@ -3583,9 +3778,9 @@ fn tick_single_bot_pve(
             bot.loc_x = nx;
             bot.loc_y = ny;
             bot.loc_z = nz;
-            bot.target_x = active_target.0;
-            bot.target_y = active_target.1;
-            bot.target_z = active_target.2;
+            bot.target_x = emitted_target.0;
+            bot.target_y = emitted_target.1;
+            bot.target_z = emitted_target.2;
             bot.move_from = (nx, ny, nz);
             bot.move_started_ms = epoch_now as i64;
             bot.move_ends_ms = (epoch_now as i64).saturating_add(run_ms);
@@ -3599,7 +3794,7 @@ fn tick_single_bot_pve(
             .upsert(entity, f64::from(nx), f64::from(ny));
         if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
             pve.last_move_step_ms = epoch_now;
-            pve.last_move_target = Some(active_target);
+            pve.last_move_target = Some(emitted_target);
         }
         let was_following = state
             .sim
@@ -3626,9 +3821,9 @@ fn tick_single_bot_pve(
             };
             let move_pkt = encode_move_to_location(
                 bot_id as i32,
-                active_target.0,
-                active_target.1,
-                active_target.2,
+                emitted_target.0,
+                emitted_target.1,
+                emitted_target.2,
                 orig_x,
                 orig_y,
                 orig_z,
@@ -3637,7 +3832,7 @@ fn tick_single_bot_pve(
             state.sim.living.bot_visibility.set_tracked_pos_and_target(
                 bot_id,
                 (nx, ny, nz),
-                Some(active_target),
+                Some(emitted_target),
                 head,
             );
         } else {
@@ -5916,18 +6111,22 @@ mod tests {
         let (geo_idx, geo_bytes) =
             crate::game_server::geodata::NativeGeodata::test_region_with_wall_block(
                 bz as i16,
-                (bz + 500) as i16,
+                (bz - 120) as i16,
                 bx + 200,
                 by,
             );
         state
             .geodata
             .register_test_region(rx, ry, geo_idx, geo_bytes)
-            .expect("register wall region");
+            .expect("register non-walkable trench region");
         let mob_b_pos = (bx + 400, by, bz);
         assert!(
+            state.geodata.has_line_of_sight((bx, by, bz), mob_b_pos),
+            "precondition: LOS must remain clear across a low trench"
+        );
+        assert!(
             !state.geodata.can_walk_straight((bx, by, bz), mob_b_pos),
-            "precondition: wall block must block straight-line approach to mob B"
+            "precondition: trench block must block straight-line approach to mob B"
         );
 
         let mut bot = super::super::living_world::make_bot(
@@ -8279,6 +8478,247 @@ mod tests {
         assert!(
             !is_huntable_mob(&runtime.world_data, &state, bot_entity, artifact_oid),
             "Holy Artifact must not be huntable even with an attackable Monster template"
+        );
+    }
+
+    #[test]
+    fn companion_follow_caps_target_and_backs_off_with_budget() {
+        let (_temp, runtime) = super::super::super::teleport::tests::setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let mut geo = crate::game_server::geodata::NativeGeodata::new(
+            std::path::PathBuf::from("/nonexistent-geodata-dir"),
+        );
+        let (idx_map, bytes) =
+            crate::game_server::geodata::NativeGeodata::test_region_with_wall_block(
+                -200,
+                300,
+                1_200,
+                1_000,
+            );
+        geo.register_test_region(20, 18, idx_map, bytes)
+            .expect("register wall region");
+        state.geodata = geo;
+
+        let mut bot = super::super::living_world::make_bot(
+            &runtime.world_data,
+            &[],
+            &runtime.store,
+            9_101,
+            "Giran",
+            0,
+            Some(20),
+            10_000,
+            78,
+        )
+        .expect("make_bot");
+        let bot_id = bot.id;
+        bot.activity = "party_companion".to_string();
+        bot.phase = "hot".to_string();
+        bot.loc_x = 1_000;
+        bot.loc_y = 1_000;
+        bot.loc_z = -200;
+        let bidx = state.sim.living.bots.len();
+        state.sim.living.by_id.insert(bot_id, bidx);
+        state.sim.living.bots.push(bot);
+
+        // BA-06: short step clear (1_000 -> 1_050), full stop_target blocked by wall at 1_200.
+        let ws: &mut WorldState = &mut state;
+        let outcome = super::super::tick_party_companion_follow(
+            &mut ws.sim.living,
+            &mut ws.geodata,
+            bot_id,
+            1_000,
+            100,
+            1_400.0,
+            1_000.0,
+            -200.0,
+            50.0,
+        )
+        .expect("follow outcome");
+        match outcome.move_event {
+            super::super::CompanionMoveEvent::Move { target, pos, .. } => {
+                assert_eq!(
+                    target, pos,
+                    "BA-06: MoveToLocation target must be capped to verified step when stop point is behind wall"
+                );
+            }
+            other => panic!("expected capped Move event, got {other:?}"),
+        }
+
+        // BA-07: repeated unreachable failures apply exponential backoff and cap retries per goal cell.
+        let mut t = 2_000i64;
+        state.sim.living.companion_path_fails.clear();
+        state
+            .sim
+            .living
+            .bot_visibility
+            .companion_next_path_ms
+            .clear();
+        let goal = (1_220, 1_020, -200);
+        for fail_idx in 1..=super::super::living_world::COMPANION_PATH_MAX_RETRIES {
+            state
+                .sim
+                .living
+                .record_companion_path_fail(bot_id, goal, t);
+            let next_ms = state
+                .sim
+                .living
+                .bot_visibility
+                .companion_next_path_ms[&bot_id];
+            let expected = super::super::living_world::companion_backoff_ms(fail_idx);
+            assert_eq!(next_ms - t, expected);
+            t = next_ms;
+        }
+        assert!(state
+            .sim
+            .living
+            .companion_path_retries_exhausted(bot_id, goal));
+        assert!(
+            !state
+                .sim
+                .living
+                .companion_path_retries_exhausted(bot_id, (1_500, 1_020, -200)),
+            "BA-07: moving to a different 64u goal cell must allow retrying"
+        );
+        // Shared per-tick budget allows exactly COMPANION_MAX_PATHS_PER_TICK calls per 50ms bucket.
+        let mut granted = 0usize;
+        for _ in 0..8 {
+            if state.sim.living.take_companion_path_budget(50_000) {
+                granted += 1;
+            }
+        }
+        assert_eq!(granted, super::super::living_world::COMPANION_MAX_PATHS_PER_TICK);
+    }
+
+    #[test]
+    fn select_mob_target_rejects_target_behind_solid_wall() {
+        let (_temp, runtime) = super::super::super::teleport::tests::setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let (bx, by, bz) = (120_000, 120_000, -3_000);
+        let rx = l2_geodata_core::region_x_of(bx);
+        let ry = l2_geodata_core::region_y_of(by);
+        let (geo_idx, geo_bytes) =
+            crate::game_server::geodata::NativeGeodata::test_region_with_wall_block(
+                bz as i16,
+                (bz + 500) as i16,
+                bx + 200,
+                by,
+            );
+        state
+            .geodata
+            .register_test_region(rx, ry, geo_idx, geo_bytes)
+            .expect("register wall region");
+
+        let mut bot = super::super::living_world::make_bot(
+            &runtime.world_data,
+            &[],
+            &runtime.store,
+            9_202,
+            "Giran",
+            0,
+            Some(20),
+            10_000,
+            78,
+        )
+        .expect("make_bot");
+        let bot_id = bot.id;
+        let entity = bot_id as u32;
+        bot.loc_x = bx;
+        bot.loc_y = by;
+        bot.loc_z = bz;
+        let view =
+            super::super::bot_visibility::build_bot_view_no_store(&bot, &runtime.world_data);
+        let bidx = state.sim.living.bots.len();
+        state.sim.living.by_id.insert(bot_id, bidx);
+        state.sim.living.bots.push(bot);
+        state.sim.living.bot_visibility.insert_test_view(bot_id, view);
+        let cached = state
+            .sim
+            .living
+            .bot_visibility
+            .view_pve_snapshot(bot_id)
+            .expect("bot pve snapshot");
+
+        let monster_tmpl = runtime
+            .world_data
+            .npc_templates
+            .values()
+            .find(|t| {
+                t.kind == "Monster"
+                    && t.level >= 15
+                    && t.level <= 25
+                    && t.is_attackable()
+                    && t.is_killable()
+                    && !t.raid_boss
+                    && !is_town_guard(&t.kind, &t.name, None)
+            })
+            .cloned()
+            .expect("monster template");
+        let mob_pos = (bx + 400, by, bz);
+        let mob_id = 1_009_901u32;
+        state.npc_world.npcs.insert(
+            mob_id,
+            crate::game_server::npc_world::NpcInstance {
+                id: mob_id,
+                template: monster_tmpl,
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: false,
+                state_attack: false,
+                show_summon_animation: false,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: mob_pos.0,
+                home_y: mob_pos.1,
+                home_z: mob_pos.2,
+            },
+        );
+        let _ = state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: mob_id,
+            flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+            hp: 500.0,
+            max_hp: 500.0,
+            mp: 50.0,
+            max_mp: 50.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: mob_pos.0 as f32,
+            y: mob_pos.1 as f32,
+            z: mob_pos.2 as f32,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        state
+            .aoi_grid
+            .upsert(mob_id, f64::from(mob_pos.0), f64::from(mob_pos.1));
+        let loc = BotPveLocSnap {
+            loc_x: bx,
+            loc_y: by,
+            loc_z: bz,
+            level: 20,
+            max_hp: 500.0,
+        };
+        assert_eq!(
+            select_mob_target(
+                &runtime.world_data,
+                &mut state,
+                bot_id,
+                entity,
+                loc,
+                &cached,
+                10_000,
+                None,
+                None,
+            ),
+            None,
+            "BA-09: select_mob_target must reject mobs behind a solid wall"
         );
     }
 }

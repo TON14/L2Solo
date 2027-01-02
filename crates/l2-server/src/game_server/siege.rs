@@ -5748,13 +5748,14 @@ pub(super) fn on_player_died(
 
 /// Clears active Wyvern mount state on player death, persisting any `Relocate` or
 /// `Deny` town-restart coordinates to SQLite when `store` is supplied.
+/// Returns the player's resulting `(x, y, z)` coordinates if dismounted.
 pub(super) fn on_player_died_with_store(
     store: Option<&Arc<Mutex<WorldStore>>>,
     state: &mut WorldState,
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
-) {
-    let _ = super::summon::force_dismount_if_mounted_with_store(store, state, conn_id, outbound);
+) -> Option<(i32, i32, i32)> {
+    super::summon::force_dismount_if_mounted_with_store(store, state, conn_id, outbound)
 }
 
 /// Dismounts an active Wyvern after checking `safe_dismount_landing`, broadcasts
@@ -6848,7 +6849,11 @@ pub(super) fn chamberlain_bypass(
                 let mut repaired = Vec::new();
                 for oid in to_repair {
                     if let Some(door) = state.npc_world.siege_runtime.doors.get_mut(&oid) {
+                        let was_destroyed = door.hp == 0;
                         door.hp = door.max_hp;
+                        if was_destroyed {
+                            door.open = false;
+                        }
                         repaired.push(door.clone());
                     }
                 }
@@ -10545,6 +10550,25 @@ pub(super) mod tests {
         assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].hp, upgraded_hp);
         assert_eq!(state.sim.sieges[0].treasury, 7_000_000);
 
+        // Destroyed (breached & open) door repaired -> restores HP, closes door, and re-syncs barrier mask.
+        {
+            let door = state.npc_world.siege_runtime.doors.get_mut(&door_oid).unwrap();
+            door.hp = 0;
+            door.open = true;
+        }
+        sync_castle_door_geodata_mask(&mut state, 1);
+        let open_mask = castle_door_geodata_mask(&state.npc_world.siege_runtime, 1);
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "door_repair", "19210001"], &mut out);
+        let repaired_door = &state.npc_world.siege_runtime.doors[&door_oid];
+        assert_eq!(repaired_door.hp, upgraded_hp);
+        assert!(!repaired_door.open, "repairing a destroyed door/wall must close it");
+        assert_ne!(
+            castle_door_geodata_mask(&state.npc_world.siege_runtime, 1),
+            open_mask,
+            "repairing a destroyed door/wall must re-sync siege geodata barrier mask"
+        );
+        assert_eq!(state.sim.sieges[0].treasury, 6_000_000);
+
         // Banish outsiders ejects non-owner inside castle grounds, leaves owner clan member inside.
         let g = castle_grounds_zone(1).expect("Gludio grounds zone");
         let (gx, gy, gz) = (
@@ -10563,7 +10587,7 @@ pub(super) mod tests {
         // During active siege: chamberlain management rejected and siege door skills validate doors only.
         state.sim.sieges[0].active = true;
         chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "vault", "withdraw", "100"], &mut out);
-        assert_eq!(state.sim.sieges[0].treasury, 7_000_000);
+        assert_eq!(state.sim.sieges[0].treasury, 6_000_000);
         // Move attacker inside Gludio battlefield for siege skill validation.
         let bf = battlefield_for_castle(1).expect("Gludio battlefield");
         let (bx, by, bz) = (
@@ -12157,12 +12181,15 @@ pub(super) mod tests {
         // 4. Death Allow: airborne over open ground -> snaps corpse to floor via ValidateLocation(0x61), no teleport.
         mount_player(&mut state, 512.0, 512.0, 120.0);
         out.clear();
-        assert!(super::super::summon::force_dismount_if_mounted_with_store(
-            Some(&runtime.store),
-            &mut state,
-            1,
-            &mut out,
-        ));
+        assert_eq!(
+            super::super::summon::force_dismount_if_mounted_with_store(
+                Some(&runtime.store),
+                &mut state,
+                1,
+                &mut out,
+            ),
+            Some((512, 512, 26))
+        );
         assert_eq!(state.sessions[&1].mount_npc_id, 0);
         let ops = extract_opcodes(&out, 1);
         assert!(ops.contains(&0x86));
@@ -12194,7 +12221,8 @@ pub(super) mod tests {
             &mut state,
             1,
             &mut out,
-        ));
+        )
+        .is_some());
         assert_eq!(state.sessions[&1].mount_npc_id, 0);
         let ops = extract_opcodes(&out, 1);
         assert!(ops.contains(&0x86));
@@ -12214,7 +12242,10 @@ pub(super) mod tests {
         mount_player(&mut state, 256.0, 33_024.0, 400.0);
         let expected_town = l2_world_data::restart::respawn_coords(256, 33_024, Some(400));
         out.clear();
-        on_player_died_with_store(Some(&runtime.store), &mut state, 1, &mut out);
+        assert_eq!(
+            on_player_died_with_store(Some(&runtime.store), &mut state, 1, &mut out),
+            Some((expected_town.loc_x, expected_town.loc_y, expected_town.loc_z))
+        );
         assert_eq!(state.sessions[&1].mount_npc_id, 0);
         let ops = extract_opcodes(&out, 1);
         assert!(ops.contains(&0x86));

@@ -967,11 +967,14 @@ pub(super) fn on_use_pet_control_item(
     tmpl_val.corpse_time_ms = state.sim.config.general.pet_corpse_vanish_ms;
     let tmpl = Arc::new(tmpl_val);
 
-    let angle = (f64::from(owner_head) / 65535.0) * std::f64::consts::PI * 2.0;
-    let offset = owner_radius.max(40.0);
-    let sx = (f64::from(owner_snap.x) + angle.cos() * offset).round() as i32;
-    let sy = (f64::from(owner_snap.y) + angle.sin() * offset).round() as i32;
-    let sz = f64::from(owner_snap.z).round() as i32;
+    let (sx, sy, sz) = resolve_summon_spawn_coords(
+        state,
+        f64::from(owner_snap.x),
+        f64::from(owner_snap.y),
+        f64::from(owner_snap.z),
+        owner_head,
+        owner_radius,
+    );
 
     let npc_id = state.npc_world.allocate_id();
     let max_hp = tmpl.max_hp.max(1.0) as f32;
@@ -1273,11 +1276,14 @@ pub(super) fn place_summon(
         .map(|a| (a.name.clone(), a.head, a.radius))?;
     let owner_snap = state.hot_world.get_entity(char_id as u32)?;
 
-    let angle = (f64::from(owner_head) / 65535.0) * std::f64::consts::PI * 2.0;
-    let offset = owner_radius.max(40.0);
-    let sx = (f64::from(owner_snap.x) + angle.cos() * offset).round() as i32;
-    let sy = (f64::from(owner_snap.y) + angle.sin() * offset).round() as i32;
-    let sz = f64::from(owner_snap.z).round() as i32;
+    let (sx, sy, sz) = resolve_summon_spawn_coords(
+        state,
+        f64::from(owner_snap.x),
+        f64::from(owner_snap.y),
+        f64::from(owner_snap.z),
+        owner_head,
+        owner_radius,
+    );
 
     let mut tmpl_val: NpcTemplate = (**base_tmpl).clone();
     tmpl_val.kind = "Summon".to_string();
@@ -1979,11 +1985,14 @@ pub(super) fn finish_summon_travel(
         .get(&owner_conn_id)
         .and_then(|s| s.actor.as_ref())
         .map_or(9.0, |a| a.radius);
-    let angle = (f64::from(head) / 65535.0) * std::f64::consts::PI * 2.0;
-    let offset = owner_radius.max(40.0);
-    let sx = (f64::from(loc_x) + angle.cos() * offset).round() as i32;
-    let sy = (f64::from(loc_y) + angle.sin() * offset).round() as i32;
-    let sz = loc_z;
+    let (sx, sy, sz) = resolve_summon_spawn_coords(
+        state,
+        f64::from(loc_x),
+        f64::from(loc_y),
+        f64::from(loc_z),
+        head,
+        owner_radius,
+    );
 
     let spec = EntitySpec {
         entity_id: moved.npc_id,
@@ -2197,7 +2206,7 @@ pub(super) fn force_dismount_if_mounted(
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
-    force_dismount_if_mounted_with_store(None, state, conn_id, outbound)
+    force_dismount_if_mounted_with_store(None, state, conn_id, outbound).is_some()
 }
 
 /// Clears mount state, optionally persisting any Wyvern landing relocation to SQLite.
@@ -2207,20 +2216,26 @@ pub(super) fn force_dismount_if_mounted(
 /// on `Relocate`, and falls back to the nearest town respawn point via
 /// `TeleportToLocation(0x28)` on `Deny` so death never leaves a corpse stranded on a roof
 /// (and immediate reconnect/restart stays at the persisted town/ground coordinates).
+/// Returns the resulting `(x, y, z)` coordinates when the player was mounted.
 pub(super) fn force_dismount_if_mounted_with_store(
     store: Option<&Arc<Mutex<WorldStore>>>,
     state: &mut WorldState,
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
-) -> bool {
-    let Some((char_id, mount_npc_id)) = state.sessions.get(&conn_id).and_then(|s| {
+) -> Option<(i32, i32, i32)> {
+    let (char_id, mount_npc_id) = state.sessions.get(&conn_id).and_then(|s| {
         if s.mount_npc_id == 0 {
             return None;
         }
         Some((s.actor.as_ref()?.char_id, s.mount_npc_id))
-    }) else {
-        return false;
-    };
+    })?;
+    let fallback_pos = state.hot_world.get_entity(char_id as u32).map(|snap| {
+        (
+            f64_to_i32(f64::from(snap.x)),
+            f64_to_i32(f64::from(snap.y)),
+            f64_to_i32(f64::from(snap.z)),
+        )
+    });
     let wyvern_plan = if mount_npc_id == l2_siege_core::rules::WYVERN_NPC_ID {
         super::siege::resolve_wyvern_dismount_landing(state, conn_id)
     } else {
@@ -2235,6 +2250,7 @@ pub(super) fn force_dismount_if_mounted_with_store(
     }
     let ride_pkt = encode_ride(char_id as i32, false, 0);
     broadcast_to_player_and_viewers(state, conn_id, &ride_pkt, outbound);
+    let mut final_pos = fallback_pos.unwrap_or((0, 0, 0));
     if let Some(plan) = wyvern_plan {
         match plan.outcome {
             super::geodata::DismountOutcome::Allow { z, .. } => {
@@ -2252,6 +2268,9 @@ pub(super) fn force_dismount_if_mounted_with_store(
                         let val_pkt =
                             encode_validate_location(plan.char_id as i32, px, py, gz, plan.head);
                         broadcast_to_player_and_viewers(state, conn_id, &val_pkt, outbound);
+                        final_pos = (px, py, gz);
+                    } else {
+                        final_pos = (px, py, pz);
                     }
                 }
             }
@@ -2269,6 +2288,7 @@ pub(super) fn force_dismount_if_mounted_with_store(
                 );
                 let val_pkt = encode_validate_location(plan.char_id as i32, rx, ry, rz, plan.head);
                 broadcast_to_player_and_viewers(state, conn_id, &val_pkt, outbound);
+                final_pos = (rx, ry, rz);
             }
             super::geodata::DismountOutcome::Deny => {
                 if let Some((px, py, pz)) = plan.pos {
@@ -2292,11 +2312,12 @@ pub(super) fn force_dismount_if_mounted_with_store(
                         false,
                         outbound,
                     );
+                    final_pos = (dest.loc_x, dest.loc_y, dest.loc_z);
                 }
             }
         }
     }
-    true
+    Some(final_pos)
 }
 
 /// ActionUse 0x26 (38): toggles riding an active Strider (`12526..=12528`).
@@ -3706,6 +3727,20 @@ pub(super) fn on_action_use_with_store(
                 true,
             ) * hungry_mul)
                 .max(1.0) as f32;
+            let from_pt = (
+                f64_to_i32(f64::from(ssnap.x)),
+                f64_to_i32(f64::from(ssnap.y)),
+                f64_to_i32(f64::from(ssnap.z)),
+            );
+            let to_pt = (
+                f64_to_i32(f64::from(tsnap.x)),
+                f64_to_i32(f64::from(tsnap.y)),
+                f64_to_i32(f64::from(tsnap.z)),
+            );
+            let Some((dx, dy, dz)) = clamp_summon_move_dest(state, from_pt, to_pt, false) else {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
+            };
             if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
                 s.control_mode = SummonControlMode::Move;
                 s.follow_owner = false;
@@ -3716,20 +3751,16 @@ pub(super) fn on_action_use_with_store(
             if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
                 n.state_attack = false;
             }
-            let _ = state.hot_world.set_destination(
-                npc_id,
-                tsnap.x,
-                tsnap.y,
-                tsnap.z,
-                run_spd,
-            );
+            let _ = state
+                .hot_world
+                .set_destination(npc_id, dx as f32, dy as f32, dz as f32, run_spd);
             let pkt = encode_move_to_pawn(
                 npc_id as i32,
                 target_u32 as i32,
                 0,
-                f64_to_i32(f64::from(ssnap.x)),
-                f64_to_i32(f64::from(ssnap.y)),
-                f64_to_i32(f64::from(ssnap.z)),
+                from_pt.0,
+                from_pt.1,
+                from_pt.2,
             );
             broadcast_to_npc_viewers(state, npc_id, Some(char_id as u32), &pkt, outbound);
         }
@@ -3950,18 +3981,26 @@ pub(super) fn on_action_use_with_store(
                     atk_radius,
                     false,
                 );
-                let _ = state
-                    .hot_world
-                    .set_destination(npc_id, dx as f32, dy as f32, dz as f32, run_spd);
-                let pkt = encode_move_to_pawn(
-                    npc_id as i32,
-                    target_u32 as i32,
-                    atk_radius.round() as i32,
+                let from_pt = (
                     f64_to_i32(f64::from(ssnap.x)),
                     f64_to_i32(f64::from(ssnap.y)),
                     f64_to_i32(f64::from(ssnap.z)),
                 );
-                broadcast_to_npc_viewers(state, npc_id, Some(owner_id), &pkt, outbound);
+                let to_pt = (dx, dy, dz);
+                if let Some((cx, cy, cz)) = clamp_summon_move_dest(state, from_pt, to_pt, false) {
+                    let _ = state
+                        .hot_world
+                        .set_destination(npc_id, cx as f32, cy as f32, cz as f32, run_spd);
+                    let pkt = encode_move_to_pawn(
+                        npc_id as i32,
+                        target_u32 as i32,
+                        atk_radius.round() as i32,
+                        from_pt.0,
+                        from_pt.1,
+                        from_pt.2,
+                    );
+                    broadcast_to_npc_viewers(state, npc_id, Some(owner_id), &pkt, outbound);
+                }
             }
         }
         0x12 => {
@@ -4107,6 +4146,113 @@ enum ServitorSupportKind {
     SacrificeHeal,
 }
 
+/// Validates a summon/pet spawn position next to its owner against loaded
+/// geodata (`LOS`, `!virtual_obstacle`, walkable floor Z), falling back to the
+/// owner's position when blocked or off-mesh.
+fn resolve_summon_spawn_coords(
+    state: &mut WorldState,
+    owner_x: f64,
+    owner_y: f64,
+    owner_z: f64,
+    owner_head: i32,
+    owner_radius: f64,
+) -> (i32, i32, i32) {
+    let angle = (f64::from(owner_head) / 65535.0) * std::f64::consts::PI * 2.0;
+    let offset = owner_radius.max(40.0);
+    let ox = owner_x.round() as i32;
+    let oy = owner_y.round() as i32;
+    let oz = owner_z.round() as i32;
+    let sx = (owner_x + angle.cos() * offset).round() as i32;
+    let sy = (owner_y + angle.sin() * offset).round() as i32;
+    let sz = oz;
+    if state.geodata.is_in_virtual_obstacle(sx, sy) {
+        return (ox, oy, oz);
+    }
+    if state.geodata.has_region_for(ox, oy) || state.geodata.has_region_for(sx, sy) {
+        let gz = state.geodata.floor_z(sx, sy, sz).unwrap_or(sz);
+        if !state.geodata.is_walkable_stand_point(sx, sy, gz)
+            || !state.geodata.has_line_of_sight((ox, oy, oz), (sx, sy, gz))
+        {
+            return (ox, oy, oz);
+        }
+        return (sx, sy, gz);
+    }
+    (sx, sy, sz)
+}
+
+/// Checks LOS between a summon and a target using collision-height eye offsets
+/// when geodata is loaded (exempting castle door centers when `target_is_door`).
+fn summon_has_los_to(
+    state: &mut WorldState,
+    summon_id: u32,
+    target_id: u32,
+    from: (i32, i32, i32),
+    to: (i32, i32, i32),
+    target_is_door: bool,
+) -> bool {
+    if target_is_door {
+        return true;
+    }
+    if !state.geodata.has_region_for(from.0, from.1) && !state.geodata.has_region_for(to.0, to.1) {
+        return true;
+    }
+    let from_size = state
+        .npc_world
+        .npcs
+        .get(&summon_id)
+        .map_or(24.0, |n| n.template.size);
+    let to_size = state
+        .npc_world
+        .npcs
+        .get(&target_id)
+        .map(|n| n.template.size)
+        .or_else(|| {
+            state
+                .char_to_conn
+                .get(&i64::from(target_id))
+                .and_then(|c| state.sessions.get(c))
+                .and_then(|s| s.actor.as_ref().map(|a| a.size))
+        })
+        .unwrap_or(24.0);
+    let from_eye = super::geodata::los_eye_offset_for_size(from_size);
+    let to_eye = super::geodata::los_eye_offset_for_size(to_size);
+    state
+        .geodata
+        .has_line_of_sight_with_eye_offsets(from, to, from_eye, to_eye)
+}
+
+/// Clamps a summon movement leg via loaded geodata and snaps Z to local floor.
+/// Returns `None` when blocked immediately (`<16u`) or landing in a virtual obstacle.
+fn clamp_summon_move_dest(
+    state: &mut WorldState,
+    from: (i32, i32, i32),
+    to: (i32, i32, i32),
+    keep_from_z: bool,
+) -> Option<(i32, i32, i32)> {
+    if state.geodata.has_region_for(from.0, from.1) {
+        let to_z = if keep_from_z { from.2 } else { to.2 };
+        let (ok, end) = state.geodata.walk_straight_end(from, (to.0, to.1, to_z));
+        if state.geodata.is_in_virtual_obstacle(end.0, end.1) {
+            return None;
+        }
+        let step = distance_2d(
+            f64::from(from.0),
+            f64::from(from.1),
+            f64::from(end.0),
+            f64::from(end.1),
+        );
+        if !ok && step < 16.0 {
+            return None;
+        }
+        let gz = state.geodata.floor_z(end.0, end.1, end.2).unwrap_or(end.2);
+        return Some((end.0, end.1, gz));
+    }
+    if state.geodata.is_in_virtual_obstacle(to.0, to.1) {
+        return None;
+    }
+    Some((to.0, to.1, if keep_from_z { from.2 } else { to.2 }))
+}
+
 /// Handles `ActionUse` `18` (Pet Pickup) and `PetGetItem` (`0x8f`).
 pub(super) fn on_pet_pickup_item(
     world_data: &LoadedWorldData,
@@ -4207,12 +4353,21 @@ pub(super) fn on_pet_pickup_item(
         f64::from(gy),
     );
     let dz = (f64::from(psnap.z) - f64::from(gz)).abs();
+    let from_pt = (
+        f64_to_i32(f64::from(psnap.x)),
+        f64_to_i32(f64::from(psnap.y)),
+        f64_to_i32(f64::from(psnap.z)),
+    );
     if dist > PET_PICKUP_REACH || dz > PET_PICKUP_MAX_DZ {
         let imp = super::effects::npc_impairments(state, pet_oid, now_ms);
         if !can_move(&imp) {
             queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
             return;
         }
+        let Some((cx, cy, cz)) = clamp_summon_move_dest(state, from_pt, (gx, gy, gz), false) else {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        };
         let run_spd = state
             .npc_world
             .npcs
@@ -4225,17 +4380,34 @@ pub(super) fn on_pet_pickup_item(
         }
         let _ = state
             .hot_world
-            .set_destination(pet_oid, gx as f32, gy as f32, gz as f32, run_spd);
+            .set_destination(pet_oid, cx as f32, cy as f32, cz as f32, run_spd);
         let pkt = encode_move_to_pawn(
             pet_oid as i32,
             ground_id as i32,
             0,
-            f64_to_i32(f64::from(psnap.x)),
-            f64_to_i32(f64::from(psnap.y)),
-            f64_to_i32(f64::from(psnap.z)),
+            from_pt.0,
+            from_pt.1,
+            from_pt.2,
         );
         broadcast_to_npc_viewers(state, pet_oid, Some(char_id as u32), &pkt, outbound);
         return;
+    }
+    if state.geodata.has_region_for(from_pt.0, from_pt.1)
+        || state.geodata.has_region_for(gx, gy)
+    {
+        let pet_size = state
+            .npc_world
+            .npcs
+            .get(&pet_oid)
+            .map_or(20.0, |n| n.template.size);
+        let pet_eye = super::geodata::los_eye_offset_for_size(pet_size);
+        if !state
+            .geodata
+            .has_line_of_sight_with_eye_offsets(from_pt, (gx, gy, gz), pet_eye, 8.0)
+        {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        }
     }
     let Some(item_ref) = state.ground_items.get(ground_id) else {
         queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
@@ -5107,6 +5279,16 @@ fn handle_servitor_offensive_skill(
         f64::from(tsnap.x),
         f64::from(tsnap.y),
     );
+    let from_pt = (
+        f64_to_i32(f64::from(ssnap.x)),
+        f64_to_i32(f64::from(ssnap.y)),
+        f64_to_i32(f64::from(ssnap.z)),
+    );
+    let to_pt = (
+        f64_to_i32(f64::from(tsnap.x)),
+        f64_to_i32(f64::from(tsnap.y)),
+        f64_to_i32(f64::from(tsnap.z)),
+    );
     if dist > cast_range {
         if !can_move(&imp) {
             let fail = encode_action_failed();
@@ -5136,22 +5318,31 @@ fn handle_servitor_offensive_skill(
             cast_range,
             false,
         );
+        let stop_pt = (dx, dy, dz);
+        let Some((cx, cy, cz)) = clamp_summon_move_dest(state, from_pt, stop_pt, false) else {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        };
         if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
             s.control_mode = SummonControlMode::Move;
             s.follow_owner = false;
         }
         let _ = state
             .hot_world
-            .set_destination(npc_id, dx as f32, dy as f32, dz as f32, run_spd);
+            .set_destination(npc_id, cx as f32, cy as f32, cz as f32, run_spd);
         let pkt = encode_move_to_pawn(
             npc_id as i32,
             target_u32 as i32,
             cast_range.round() as i32,
-            f64_to_i32(f64::from(ssnap.x)),
-            f64_to_i32(f64::from(ssnap.y)),
-            f64_to_i32(f64::from(ssnap.z)),
+            from_pt.0,
+            from_pt.1,
+            from_pt.2,
         );
         broadcast_to_npc_viewers(state, npc_id, Some(owner_char_id as u32), &pkt, outbound);
+        return;
+    }
+    if !summon_has_los_to(state, npc_id, target_u32, from_pt, to_pt, false) {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
         return;
     }
 
@@ -5780,6 +5971,7 @@ pub(super) fn tick_summons(
             }
             let imp = super::effects::npc_impairments(state, npc_id, now_ms);
             let atk_radius = f64::from(npc.template.atk_radius.max(40));
+            let npc_run_spd = f64::from(npc.template.run_spd);
             let target_radius = door_radius
                 .or_else(|| {
                     state
@@ -5807,6 +5999,12 @@ pub(super) fn tick_summons(
             } else {
                 1.0
             };
+            let from_pt = (
+                f64_to_i32(f64::from(ssnap.x)),
+                f64_to_i32(f64::from(ssnap.y)),
+                f64_to_i32(f64::from(ssnap.z)),
+            );
+            let to_pt = (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz));
             if dist > atk_radius + target_radius + 10.0 {
                 if !can_move(&imp) {
                     if (ssnap.flags & FLAG_MOVING) != 0 {
@@ -5815,7 +6013,7 @@ pub(super) fn tick_summons(
                     continue;
                 }
                 if (ssnap.flags & FLAG_MOVING) == 0 {
-                    let run_spd = (npc.template.run_spd as f64 * hungry_mul).max(1.0) as f32;
+                    let run_spd = (npc_run_spd * hungry_mul).max(1.0) as f32;
                     let (dx, dy, dz) = action_stop_coords(
                         f64::from(ssnap.x),
                         f64::from(ssnap.y),
@@ -5826,18 +6024,29 @@ pub(super) fn tick_summons(
                         atk_radius,
                         false,
                     );
-                    let _ = state
-                        .hot_world
-                        .set_destination(npc_id, dx as f32, dy as f32, dz as f32, run_spd);
-                    let pkt = encode_move_to_pawn(
-                        npc_id as i32,
-                        target_id as i32,
-                        atk_radius.round() as i32,
-                        f64_to_i32(f64::from(ssnap.x)),
-                        f64_to_i32(f64::from(ssnap.y)),
-                        f64_to_i32(f64::from(ssnap.z)),
-                    );
-                    broadcast_to_npc_viewers(state, npc_id, Some(owner_id), &pkt, outbound);
+                    let stop_pt = (dx, dy, dz);
+                    if let Some((cx, cy, cz)) =
+                        clamp_summon_move_dest(state, from_pt, stop_pt, false)
+                    {
+                        let _ = state
+                            .hot_world
+                            .set_destination(npc_id, cx as f32, cy as f32, cz as f32, run_spd);
+                        let pkt = encode_move_to_pawn(
+                            npc_id as i32,
+                            target_id as i32,
+                            atk_radius.round() as i32,
+                            from_pt.0,
+                            from_pt.1,
+                            from_pt.2,
+                        );
+                        broadcast_to_npc_viewers(state, npc_id, Some(owner_id), &pkt, outbound);
+                    }
+                }
+                continue;
+            }
+            if !summon_has_los_to(state, npc_id, target_id, from_pt, to_pt, target_is_door) {
+                if (ssnap.flags & FLAG_MOVING) != 0 {
+                    let _ = state.hot_world.stop_movement(npc_id);
                 }
                 continue;
             }
@@ -5990,13 +6199,16 @@ pub(super) fn tick_summons(
                 .and_then(|sess| {
                     let a = sess.actor.as_ref()?;
                     let osnap = state.hot_world.get_entity(owner_char_id as u32)?;
+                    let owner_flying =
+                        sess.mount_npc_id == l2_siege_core::rules::WYVERN_NPC_ID;
                     Some((
                         (osnap.flags & FLAG_ALIVE) != 0,
                         a.radius,
+                        owner_flying,
                         osnap,
                     ))
                 });
-            let Some((owner_alive, owner_radius, osnap)) = owner_info else {
+            let Some((owner_alive, owner_radius, owner_flying, osnap)) = owner_info else {
                 stop_summon(state, npc_id, outbound);
                 continue;
             };
@@ -6029,6 +6241,16 @@ pub(super) fn tick_summons(
                 SUMMON_FOLLOW_DISTANCE,
                 true,
             );
+            let from_pt = (
+                f64_to_i32(f64::from(ssnap.x)),
+                f64_to_i32(f64::from(ssnap.y)),
+                f64_to_i32(f64::from(ssnap.z)),
+            );
+            let stop_pt = (stop_x, stop_y, stop_z);
+            let Some((cx, cy, cz)) = clamp_summon_move_dest(state, from_pt, stop_pt, owner_flying)
+            else {
+                continue;
+            };
             let run_spd = state
                 .npc_world
                 .npcs
@@ -6055,20 +6277,16 @@ pub(super) fn tick_summons(
                         .max(1.0) as f32
                 })
                 .unwrap_or(120.0);
-            let _ = state.hot_world.set_destination(
-                npc_id,
-                stop_x as f32,
-                stop_y as f32,
-                stop_z as f32,
-                run_spd,
-            );
+            let _ = state
+                .hot_world
+                .set_destination(npc_id, cx as f32, cy as f32, cz as f32, run_spd);
             let move_pkt = encode_move_to_pawn(
                 npc_id as i32,
                 owner_char_id as i32,
                 SUMMON_FOLLOW_DISTANCE as i32,
-                f64_to_i32(f64::from(ssnap.x)),
-                f64_to_i32(f64::from(ssnap.y)),
-                f64_to_i32(f64::from(ssnap.z)),
+                from_pt.0,
+                from_pt.1,
+                from_pt.2,
             );
             broadcast_to_npc_viewers(state, npc_id, None, &move_pkt, outbound);
         }

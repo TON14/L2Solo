@@ -64,14 +64,34 @@ fn maybe_spawn_fishing_monster(
     outbound: &mut Vec<OutboundCmd>,
 ) -> Option<u32> {
     let monster_template_id = roll_fishing_monster_spawn(fish_level, roll)?;
+    let (mut sx, mut sy, mut sz) = (x.saturating_add(40), y, z);
+    if state.geodata.is_in_virtual_obstacle(sx, sy) || state.geodata.has_region_for(sx, sy) {
+        let gz = state.geodata.floor_z(sx, sy, sz).unwrap_or(sz);
+        if state.geodata.is_in_virtual_obstacle(sx, sy)
+            || state.geodata.is_in_static_water(sx, sy, gz)
+            || !state.geodata.is_walkable_stand_point(sx, sy, gz)
+        {
+            if let Some((nx, ny, nz)) = state.geodata.nearest_walkable_point(sx, sy, gz) {
+                sx = nx;
+                sy = ny;
+                sz = nz;
+            } else {
+                sx = x;
+                sy = y;
+                sz = state.geodata.floor_z(x, y, z).unwrap_or(z);
+            }
+        } else {
+            sz = gz;
+        }
+    }
     let npc_id = super::npc_world::spawn_public_ambush_npc(
         world_data,
         state,
         FISHING_MONSTER_SPAWN_TAG,
         monster_template_id,
-        x.saturating_add(40),
-        y,
-        z,
+        sx,
+        sy,
+        sz,
         FISHING_MONSTER_DESPAWN_MS,
         outbound,
     )?;
@@ -235,8 +255,8 @@ fn owned_lure_id(
     }
 }
 
-/// Checks whether `(x, y, z)` lies inside a C4 water zone or within cast range
-/// of one along the player's facing direction or cardinal offsets.
+/// Checks whether `(x, y, z)` stands on dry shore within cast range and
+/// forward heading cone of a C4 water zone (rejecting submerged casters).
 pub(super) fn is_near_water_zone(
     world_data: &LoadedWorldData,
     x: i32,
@@ -246,27 +266,85 @@ pub(super) fn is_near_water_zone(
 ) -> bool {
     let zones = &world_data.water_zones;
     if point_in_water_zones(zones, x, y, z) {
-        return true;
+        return false;
     }
-    let angle = (f64::from(head) / 65_536.0) * std::f64::consts::TAU;
-    let probes = [
-        (
-            x + (angle.cos() * WATER_CAST_PROBE_DIST).round() as i32,
-            y + (angle.sin() * WATER_CAST_PROBE_DIST).round() as i32,
-        ),
-        (x + WATER_CAST_PROBE_DIST as i32, y),
-        (x - WATER_CAST_PROBE_DIST as i32, y),
-        (x, y + WATER_CAST_PROBE_DIST as i32),
-        (x, y - WATER_CAST_PROBE_DIST as i32),
-    ];
-    for (px, py) in probes {
-        if point_in_water_zones(zones, px, py, z)
-            || point_in_water_zones(zones, px, py, z - 64)
-        {
-            return true;
+    let base_angle = (f64::from(head) / 65_536.0) * std::f64::consts::TAU;
+    for delta_deg in [0.0_f64, -30.0, 30.0] {
+        let angle = base_angle + delta_deg.to_radians();
+        for dist in [WATER_CAST_PROBE_DIST, WATER_CAST_PROBE_DIST * 0.5] {
+            let px = x + (angle.cos() * dist).round() as i32;
+            let py = y + (angle.sin() * dist).round() as i32;
+            for dz in [0, -64, -96, -128, -160] {
+                if point_in_water_zones(zones, px, py, z.saturating_add(dz)) {
+                    return true;
+                }
+            }
         }
     }
     false
+}
+
+/// Resolves a fishing cast point `(px, py, water_surface_z)` ahead of the angler
+/// across both `.l2g2` `RWV1` water volumes and `c4_water_zones`, rejecting
+/// submerged casters, backward casts, and obstructed lines of sight.
+fn resolve_fishing_cast_point(
+    world_data: &LoadedWorldData,
+    geo: &mut super::geodata::NativeGeodata,
+    x: i32,
+    y: i32,
+    z: i32,
+    head: i32,
+) -> Option<(i32, i32, i32)> {
+    let zones = &world_data.water_zones;
+    let origin_loaded = geo.has_region_for(x, y);
+    let caster_submerged = if geo.has_l2g2_water_volumes(x, y) {
+        geo.l2g2_water_surface_height_with_band(x, y, z, 0.0)
+            .is_some()
+    } else {
+        point_in_water_zones(zones, x, y, z) || geo.is_in_static_water(x, y, z)
+    };
+    if caster_submerged {
+        return None;
+    }
+
+    let base_angle = (f64::from(head) / 65_536.0) * std::f64::consts::TAU;
+    for dist in [WATER_CAST_PROBE_DIST, WATER_CAST_PROBE_DIST * 0.5] {
+        for delta_deg in [0.0_f64, -30.0, 30.0] {
+            let angle = base_angle + delta_deg.to_radians();
+            let px = x + (angle.cos() * dist).round() as i32;
+            let py = y + (angle.sin() * dist).round() as i32;
+            let probe_loaded = geo.has_region_for(px, py);
+            let mut found_surface: Option<i32> = None;
+            for dz in [0, -64, -96, -128, -160] {
+                let zp = z.saturating_add(dz);
+                if geo.has_l2g2_water_volumes(px, py) {
+                    if let Some(sh) = geo.l2g2_water_surface_height_with_band(px, py, zp, 0.0) {
+                        found_surface = Some(sh.floor() as i32);
+                        break;
+                    }
+                } else if let Some(sh) =
+                    l2_world_data::zones::water_zone_surface_with_band(zones, px, py, zp, 0)
+                {
+                    found_surface = Some(sh);
+                    break;
+                }
+            }
+            if let Some(surf_z) = found_surface {
+                if (origin_loaded || probe_loaded)
+                    && !geo.has_line_of_sight((x, y, z), (px, py, surf_z.max(z)))
+                {
+                    continue;
+                }
+                return Some((px, py, surf_z));
+            }
+        }
+    }
+    if !origin_loaded && is_near_water_zone(world_data, x, y, z, head) {
+        let px = x + (base_angle.cos() * WATER_CAST_PROBE_DIST).round() as i32;
+        let py = y + (base_angle.sin() * WATER_CAST_PROBE_DIST).round() as i32;
+        return Some((px, py, z));
+    }
+    None
 }
 
 /// Handles `UseItem` for fishing lures (`6519..=6528`, `7610..=7613`, `7807..=7809`)
@@ -531,7 +609,8 @@ fn handle_cast_fishing(
             )
         })
         .unwrap_or((0, 0, 0));
-    let in_water = is_near_water_zone(world_data, x, y, z, head);
+    let cast_point = resolve_fishing_cast_point(world_data, &mut state.geodata, x, y, z, head);
+    let in_water = cast_point.is_some();
 
     let rod_grade = match validate_fishing_start(FishingStartInput {
         is_alive,
@@ -619,7 +698,8 @@ fn handle_cast_fishing(
     super::items::refresh_actor_equipment_and_stats(
         world_data, store, state, conn_id, true, false, true, outbound,
     );
-    let start_pkt = encode_ex_fishing_start(player_id as i32, 0, x, y, z);
+    let (cast_x, cast_y, cast_z) = cast_point.unwrap_or((x, y, z));
+    let start_pkt = encode_ex_fishing_start(player_id as i32, 0, cast_x, cast_y, cast_z);
     broadcast_to_player_and_viewers(state, conn_id, &start_pkt, outbound);
     send_fishing_msg(
         state,
@@ -689,7 +769,8 @@ pub(super) fn handle_fight_action(
             )
         })
         .unwrap_or((0, 0, 0));
-    let in_water = is_near_water_zone(world_data, x, y, z, head);
+    let in_water =
+        resolve_fishing_cast_point(world_data, &mut state.geodata, x, y, z, head).is_some();
     if let Err(err) = validate_fishing_start(FishingStartInput {
         is_alive,
         is_busy,
@@ -1540,14 +1621,23 @@ mod tests {
     fn move_to_water(runtime: &GameRuntime, char_id: i64) -> (i32, i32, i32) {
         let z = runtime.world_data.water_zones[0];
         let (x, y, zz) = (
-            (z.min_x + z.max_x) / 2,
+            z.min_x.saturating_sub(60),
             (z.min_y + z.max_y) / 2,
-            (z.min_z + z.max_z) / 2,
+            z.max_z.saturating_add(10),
         );
         let mut state = runtime.state.lock().unwrap();
         let _ = state
             .hot_world
             .set_position(char_id as u32, x as f32, y as f32, zz as f32);
+        if let Some(actor) = state
+            .char_to_conn
+            .get(&char_id)
+            .copied()
+            .and_then(|cid| state.sessions.get_mut(&cid))
+            .and_then(|s| s.actor.as_mut())
+        {
+            actor.head = 0; // face +X toward water zone
+        }
         (x, y, zz)
     }
 
@@ -1869,10 +1959,13 @@ mod tests {
             let z = runtime.world_data.water_zones[0];
             let _ = state.hot_world.set_position(
                 char_id as u32,
-                ((z.min_x + z.max_x) / 2) as f32,
+                z.min_x.saturating_sub(60) as f32,
                 ((z.min_y + z.max_y) / 2) as f32,
-                ((z.min_z + z.max_z) / 2) as f32,
+                z.max_z.saturating_add(10) as f32,
             );
+            if let Some(a) = state.sessions.get_mut(&conn_id).unwrap().actor.as_mut() {
+                a.head = 0;
+            }
             let _ = pos;
             runtime
                 .store
@@ -2398,5 +2491,55 @@ mod tests {
             assert_eq!(item_sum(&runtime3, char3, 7614), 1, "special bait lure 7610 must award chest 7614");
         }
         let _ = std::fs::remove_dir_all(&dir3);
+    }
+
+    #[test]
+    fn fishing_rejects_submerged_and_backward_casts() {
+        let (dir, runtime, conn_id, char_id) = setup_fishing_runtime("submerged_cone");
+        let z = runtime.world_data.water_zones[0];
+        let (mid_x, mid_y, mid_z) = (
+            (z.min_x + z.max_x) / 2,
+            (z.min_y + z.max_y) / 2,
+            (z.min_z + z.max_z) / 2,
+        );
+        assert!(
+            !is_near_water_zone(&runtime.world_data, mid_x, mid_y, mid_z, 0),
+            "submerged caster inside water zone must be rejected"
+        );
+        assert!(
+            !is_near_water_zone(&runtime.world_data, z.min_x - 60, mid_y, z.max_z + 10, 32_768),
+            "facing away from water must be rejected"
+        );
+        assert!(
+            is_near_water_zone(&runtime.world_data, z.min_x - 60, mid_y, z.max_z + 10, 0),
+            "dry shoreline facing water must be accepted"
+        );
+        {
+            let mut state = runtime.state.lock().unwrap();
+            assert_eq!(
+                resolve_fishing_cast_point(
+                    &runtime.world_data,
+                    &mut state.geodata,
+                    mid_x,
+                    mid_y,
+                    mid_z,
+                    0,
+                ),
+                None
+            );
+            let cast = resolve_fishing_cast_point(
+                &runtime.world_data,
+                &mut state.geodata,
+                z.min_x - 60,
+                mid_y,
+                z.max_z + 10,
+                0,
+            )
+            .expect("shoreline facing water must resolve a cast point");
+            assert!(cast.0 > z.min_x, "cast point must lie over the water zone");
+            assert_eq!(cast.2, z.max_z, "cast Z must match water surface");
+            let _ = (conn_id, char_id);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

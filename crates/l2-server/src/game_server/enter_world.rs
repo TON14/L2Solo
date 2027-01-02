@@ -290,6 +290,65 @@ impl GameRuntime {
             None
         };
 
+        let is_dead = ch.hp <= 0.0;
+        let on_boat = state.sim.vehicles.boat_id_for_char(ch.id) != 0;
+        let in_water = state.geodata.is_in_static_water_lazy(ch.loc_x, ch.loc_y, ch.loc_z)
+            || l2_world_data::zones::point_in_water_zones(
+                &self.world_data.water_zones,
+                ch.loc_x,
+                ch.loc_y,
+                ch.loc_z,
+            );
+        if !is_dead && !on_boat && !in_water {
+            let in_virtual = state.geodata.is_in_virtual_obstacle(ch.loc_x, ch.loc_y);
+            let loaded = state.geodata.has_region_for(ch.loc_x, ch.loc_y);
+            if in_virtual || loaded {
+                let gz = if loaded {
+                    state.geodata.floor_z(ch.loc_x, ch.loc_y, ch.loc_z)
+                } else {
+                    None
+                };
+                if in_virtual {
+                    if let Some((nx, ny, nz)) = state.geodata.nearest_walkable_point(
+                        ch.loc_x,
+                        ch.loc_y,
+                        gz.unwrap_or(ch.loc_z),
+                    ) {
+                        ch.loc_x = nx;
+                        ch.loc_y = ny;
+                        ch.loc_z = nz;
+                    }
+                } else if let Some(fz) = gz {
+                    if (fz - ch.loc_z).abs() <= 128 {
+                        if state.geodata.is_walkable_stand_point(ch.loc_x, ch.loc_y, fz) {
+                            ch.loc_z = fz;
+                        } else if let Some((nx, ny, nz)) =
+                            state.geodata.nearest_walkable_point(ch.loc_x, ch.loc_y, fz)
+                        {
+                            ch.loc_x = nx;
+                            ch.loc_y = ny;
+                            ch.loc_z = nz;
+                        }
+                    } else if ch.loc_z < fz
+                        || !state.geodata.is_walkable_stand_point_with_z_diff(
+                            ch.loc_x,
+                            ch.loc_y,
+                            ch.loc_z,
+                            u32::MAX,
+                        )
+                    {
+                        if let Some((nx, ny, nz)) =
+                            state.geodata.nearest_walkable_point(ch.loc_x, ch.loc_y, fz)
+                        {
+                            ch.loc_x = nx;
+                            ch.loc_y = ny;
+                            ch.loc_z = nz;
+                        }
+                    }
+                }
+            }
+        }
+
         let (user_info_pre_pkt, _) =
             build_user_info_and_view_with_stats(&ch, &self.world_data, expand_inv_level, false);
         super::olympiad::sync_char_caches_from_store(&self.store, state, ch.id);

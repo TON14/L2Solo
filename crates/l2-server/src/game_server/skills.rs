@@ -57,6 +57,24 @@ const SYSMSG_RESURRECTION_PET_ALREADY_PROPOSED: i32 = 1514;
 const SYSMSG_RESURRECTION_OWNER_ALREADY_PROPOSED: i32 = 1515;
 /// C4 `SystemMessageId::CANT_SEE_TARGET` ("Cannot see target.").
 const SYSMSG_CANT_SEE_TARGET: i32 = 181;
+/// Vertical height bound for AoE, party, and mass-resurrect target collection.
+const AOE_MAX_DZ: f64 = 400.0;
+
+#[inline]
+fn entity_los_eye_offset(state: &WorldState, entity_id: u32) -> f32 {
+    let size = if let Some(&conn_id) = state.char_to_conn.get(&i64::from(entity_id)) {
+        state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref().map(|a| a.size))
+            .unwrap_or(24.0)
+    } else if let Some(npc) = state.npc_world.npcs.get(&entity_id) {
+        npc.template.size
+    } else {
+        24.0
+    };
+    super::geodata::los_eye_offset_for_size(size)
+}
 const MAGIC_LAUNCH_LEAD_THRESHOLD_MS: u64 = 420;
 const MAGIC_LAUNCH_LEAD_MS: u64 = 400;
 
@@ -875,13 +893,54 @@ fn begin_skill_approach(
     let pz_i = f64_to_i32(pz);
     let mut clamped_to_wall = false;
     if state.geodata.has_region_for(px_i, py_i) {
-        let scz = state.geodata.floor_z(px_i, py_i, pz_i).unwrap_or(pz_i);
-        let dcz = state.geodata.floor_z(stop_x, stop_y, stop_z).unwrap_or(stop_z);
+        let tx_i = f64_to_i32(tx);
+        let ty_i = f64_to_i32(ty);
+        let tz_i = f64_to_i32(tz);
+        let caster_in_water = state
+            .sessions
+            .get(&conn_id)
+            .is_some_and(|s| s.in_water);
+        let target_in_water = state
+            .char_to_conn
+            .get(&i64::from(target_id))
+            .and_then(|tc| state.sessions.get(tc))
+            .is_some_and(|s| s.in_water);
+        let scz = if caster_in_water {
+            pz_i
+        } else {
+            state.geodata.floor_z(px_i, py_i, pz_i).unwrap_or(pz_i)
+        };
+        let dcz = if caster_in_water {
+            stop_z
+        } else {
+            state.geodata.floor_z(stop_x, stop_y, stop_z).unwrap_or(stop_z)
+        };
+        let tcz = if target_in_water {
+            tz_i
+        } else {
+            state.geodata.floor_z(tx_i, ty_i, tz_i).unwrap_or(tz_i)
+        };
         let (reached, (cx, cy, cz)) =
             state.geodata.walk_straight_end((px_i, py_i, scz), (stop_x, stop_y, dcz));
-        if !reached {
+        let needs_los = target_id != player_id
+            && !super::siege::is_castle_door_id(state, target_id)
+            && !u32::try_from(skill_id)
+                .is_ok_and(|sid| super::siege::is_siege_skill(sid) && !matches!(sid, 4079 | 4230));
+        let stop_has_los = if !needs_los {
+            true
+        } else {
+            let from_eye = entity_los_eye_offset(state, player_id);
+            let to_eye = entity_los_eye_offset(state, target_id);
+            state.geodata.has_line_of_sight_with_eye_offsets(
+                (stop_x, stop_y, dcz),
+                (tx_i, ty_i, tcz),
+                from_eye,
+                to_eye,
+            )
+        };
+        if !reached || !stop_has_los {
             let step_dist = (f64::from(cx) - px).hypot(f64::from(cy) - py);
-            if step_dist < 16.0 || state.geodata.is_in_virtual_obstacle(cx, cy) {
+            if !stop_has_los || step_dist < 16.0 || state.geodata.is_in_virtual_obstacle(cx, cy) {
                 if let Some(session) = state.sessions.get_mut(&conn_id) {
                     session.skill_approach = None;
                 }
@@ -2217,7 +2276,12 @@ pub(super) fn handle_skill_use_request(
                 f64_to_i32(f64::from(psnap.z)),
             );
             let to_pos = (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz));
-            if !state.geodata.has_line_of_sight(from_pos, to_pos) {
+            let from_eye = entity_los_eye_offset(state, player_id);
+            let to_eye = entity_los_eye_offset(state, target_u32);
+            if !state
+                .geodata
+                .has_line_of_sight_with_eye_offsets(from_pos, to_pos, from_eye, to_eye)
+            {
                 let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
                 let fail = encode_action_failed();
                 queue_send(&mut state.sessions, conn_id, &msg, outbound);
@@ -2356,7 +2420,12 @@ pub(super) fn handle_resurrection_item_use(
             f64_to_i32(f64::from(psnap.z)),
         );
         let to_pos = (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz));
-        if !state.geodata.has_line_of_sight(from_pos, to_pos) {
+        let from_eye = entity_los_eye_offset(state, player_id);
+        let to_eye = entity_los_eye_offset(state, target_u32);
+        if !state
+            .geodata
+            .has_line_of_sight_with_eye_offsets(from_pos, to_pos, from_eye, to_eye)
+        {
             let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
             queue_send(&mut state.sessions, conn_id, &msg, outbound);
             queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
@@ -2702,7 +2771,12 @@ pub(super) fn tick_player_skill_approach(
                 f64_to_i32(f64::from(psnap.z)),
             );
             let to_pos = (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz));
-            if !state.geodata.has_line_of_sight(from_pos, to_pos) {
+            let from_eye = entity_los_eye_offset(state, player_id);
+            let to_eye = entity_los_eye_offset(state, approach.target_id);
+            if !state
+                .geodata
+                .has_line_of_sight_with_eye_offsets(from_pos, to_pos, from_eye, to_eye)
+            {
                 let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
                 let fail = encode_action_failed();
                 queue_send(&mut state.sessions, conn_id, &msg, outbound);
@@ -2918,6 +2992,44 @@ pub(super) fn tick_player_skill_cast(
                 broadcast_to_player_and_viewers(state, conn_id, &cancel, outbound);
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
+            }
+
+            // Re-check LOS at landing for non-self, non-aura, non-exempt targeted skills
+            // so a target stepping behind a solid wall mid-cast aborts cleanly before costs.
+            let needs_landing_los = !cast.is_aura
+                && cast.target_id != player_id
+                && !super::siege::is_siege_skill(cast.skill_id)
+                && !super::siege::is_castle_door_id(state, cast.target_id);
+            if needs_landing_los
+                && let Some(ts) = state.hot_world.get_entity(cast.target_id)
+            {
+                let from_pos = (
+                    f64_to_i32(f64::from(psnap.x)),
+                    f64_to_i32(f64::from(psnap.y)),
+                    f64_to_i32(f64::from(psnap.z)),
+                );
+                let to_pos = (
+                    f64_to_i32(f64::from(ts.x)),
+                    f64_to_i32(f64::from(ts.y)),
+                    f64_to_i32(f64::from(ts.z)),
+                );
+                let from_eye = entity_los_eye_offset(state, player_id);
+                let to_eye = entity_los_eye_offset(state, cast.target_id);
+                if !state
+                    .geodata
+                    .has_line_of_sight_with_eye_offsets(from_pos, to_pos, from_eye, to_eye)
+                {
+                    if let Some(s) = state.sessions.get_mut(&conn_id) {
+                        s.combat.active_cast = None;
+                    }
+                    let cancel = encode_magic_skill_canceld(player_id as i32);
+                    let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
+                    let fail = encode_action_failed();
+                    broadcast_to_player_and_viewers(state, conn_id, &cancel, outbound);
+                    queue_send(&mut state.sessions, conn_id, &msg, outbound);
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                }
             }
 
             // A resurrection cast must land on a connected player corpse (or,
@@ -3663,9 +3775,23 @@ pub(super) fn tick_player_skill_cast(
                                 } else {
                                     (player_id, tid)
                                 };
-                                if kb_src != kb_dst {
-                                    let _ = apply_fly_away_knockback(
+                                if kb_src != kb_dst
+                                    && apply_fly_away_knockback(
                                         state, kb_src, kb_dst, 250.0, outbound,
+                                    )
+                                    && let Some(&kconn) =
+                                        state.char_to_conn.get(&i64::from(kb_dst))
+                                    && let Some(ksnap) = state.hot_world.get_entity(kb_dst)
+                                {
+                                    super::movement::sync_water_state(
+                                        world_data,
+                                        state,
+                                        kconn,
+                                        f64_to_i32(f64::from(ksnap.x)),
+                                        f64_to_i32(f64::from(ksnap.y)),
+                                        f64_to_i32(f64::from(ksnap.z)),
+                                        now_ms,
+                                        outbound,
                                     );
                                 }
                             }
@@ -3747,9 +3873,22 @@ pub(super) fn tick_player_skill_cast(
                             } else {
                                 (player_id, cast.target_id)
                             };
-                            if kb_src != kb_dst {
-                                let _ = apply_fly_away_knockback(
+                            if kb_src != kb_dst
+                                && apply_fly_away_knockback(
                                     state, kb_src, kb_dst, 250.0, outbound,
+                                )
+                                && let Some(&kconn) = state.char_to_conn.get(&i64::from(kb_dst))
+                                && let Some(ksnap) = state.hot_world.get_entity(kb_dst)
+                            {
+                                super::movement::sync_water_state(
+                                    world_data,
+                                    state,
+                                    kconn,
+                                    f64_to_i32(f64::from(ksnap.x)),
+                                    f64_to_i32(f64::from(ksnap.y)),
+                                    f64_to_i32(f64::from(ksnap.z)),
+                                    now_ms,
+                                    outbound,
                                 );
                             }
                         }
@@ -3769,7 +3908,7 @@ pub(super) fn tick_player_skill_cast(
                     } else {
                         1000.0
                     };
-                    for (tid, _) in party_member_targets(state, conn_id, player_id, radius) {
+                    for (tid, _) in party_member_targets_in_los(state, conn_id, player_id, radius) {
                         if tid == cast.target_id || (reflected_to_caster && tid == player_id) {
                             continue;
                         }
@@ -5353,7 +5492,7 @@ fn apply_target_me_player_retarget(
 #[allow(clippy::too_many_arguments)]
 fn collect_hostile_aoe_targets(
     world_data: &LoadedWorldData,
-    state: &WorldState,
+    state: &mut WorldState,
     caster_id: u32,
     origin_id: u32,
     radius: f64,
@@ -5549,6 +5688,30 @@ fn collect_hostile_aoe_targets(
     }
     ids.sort_unstable();
     ids.dedup();
+    let origin_pt = (
+        f64_to_i32(origin_pos.0),
+        f64_to_i32(origin_pos.1),
+        f64_to_i32(origin_pos.2),
+    );
+    let origin_eye = entity_los_eye_offset(state, origin_id);
+    ids.retain(|&tid| {
+        let Some(tsnap) = state.hot_world.get_entity(tid) else {
+            return false;
+        };
+        let tz = f64::from(tsnap.z);
+        if (origin_pos.2 - tz).abs() > AOE_MAX_DZ {
+            return false;
+        }
+        let target_pt = (
+            f64_to_i32(f64::from(tsnap.x)),
+            f64_to_i32(f64::from(tsnap.y)),
+            f64_to_i32(tz),
+        );
+        let target_eye = entity_los_eye_offset(state, tid);
+        state
+            .geodata
+            .has_line_of_sight_with_eye_offsets(origin_pt, target_pt, origin_eye, target_eye)
+    });
     ids
 }
 
@@ -6968,7 +7131,7 @@ pub(super) fn revive_connected_player_for_test(
     revive_connected_player(world_data, store, state, target_id, restore_percent, outbound);
 }
 
-fn party_member_targets(
+fn party_member_targets_unfiltered(
     state: &WorldState,
     conn_id: u64,
     player_id: u32,
@@ -7030,6 +7193,63 @@ fn party_member_targets(
     targets
 }
 
+fn party_member_targets(
+    state: &WorldState,
+    conn_id: u64,
+    player_id: u32,
+    radius: f64,
+) -> Vec<(u32, u64)> {
+    let mut targets = party_member_targets_unfiltered(state, conn_id, player_id, radius);
+    let Some(psnap) = state.hot_world.get_entity(player_id) else {
+        return targets;
+    };
+    let pz = f64::from(psnap.z);
+    targets.retain(|&(mid, _)| {
+        mid == player_id
+            || state
+                .hot_world
+                .get_entity(mid)
+                .is_some_and(|msnap| (f64::from(msnap.z) - pz).abs() <= AOE_MAX_DZ)
+    });
+    targets
+}
+
+fn party_member_targets_in_los(
+    state: &mut WorldState,
+    conn_id: u64,
+    player_id: u32,
+    radius: f64,
+) -> Vec<(u32, u64)> {
+    let mut targets = party_member_targets(state, conn_id, player_id, radius);
+    let Some(psnap) = state.hot_world.get_entity(player_id) else {
+        return targets;
+    };
+    let caster_pt = (
+        f64_to_i32(f64::from(psnap.x)),
+        f64_to_i32(f64::from(psnap.y)),
+        f64_to_i32(f64::from(psnap.z)),
+    );
+    let caster_eye = entity_los_eye_offset(state, player_id);
+    targets.retain(|&(mid, _)| {
+        if mid == player_id {
+            return true;
+        }
+        let Some(msnap) = state.hot_world.get_entity(mid) else {
+            return false;
+        };
+        let member_pt = (
+            f64_to_i32(f64::from(msnap.x)),
+            f64_to_i32(f64::from(msnap.y)),
+            f64_to_i32(f64::from(msnap.z)),
+        );
+        let member_eye = entity_los_eye_offset(state, mid);
+        state
+            .geodata
+            .has_line_of_sight_with_eye_offsets(caster_pt, member_pt, caster_eye, member_eye)
+    });
+    targets
+}
+
 fn castle_defender_restart(castle_id: u32) -> Option<RestartDestination> {
     let pos = if GLUDIO_DEF.id == castle_id {
         GLUDIO_DEF.defender_restart
@@ -7083,7 +7303,7 @@ fn apply_combat_point_heal(
         } else {
             400.0
         };
-        party_member_targets(state, conn_id, player_id, radius)
+        party_member_targets_in_los(state, conn_id, player_id, radius)
     } else if let Some(&tconn) = state.char_to_conn.get(&i64::from(cast.target_id)) {
         vec![(cast.target_id, tconn)]
     } else {
@@ -7336,7 +7556,7 @@ fn apply_balance_life(
     } else {
         1000.0
     };
-    let targets = party_member_targets(state, conn_id, player_id, radius);
+    let targets = party_member_targets_in_los(state, conn_id, player_id, radius);
     let mut inputs = Vec::with_capacity(targets.len());
     let mut conn_by_id = Vec::with_capacity(targets.len());
     for (tid, tconn) in targets {
@@ -7417,7 +7637,7 @@ fn apply_mana_restore(
         } else {
             1000.0
         };
-        party_member_targets(state, conn_id, player_id, radius)
+        party_member_targets_in_los(state, conn_id, player_id, radius)
     } else if let Some(&tconn) = state.char_to_conn.get(&i64::from(cast.target_id)) {
         vec![(cast.target_id, tconn)]
     } else {
@@ -7503,7 +7723,7 @@ fn apply_skill_heal(
         } else {
             1000.0
         };
-        party_member_targets(state, conn_id, player_id, radius)
+        party_member_targets_in_los(state, conn_id, player_id, radius)
             .into_iter()
             .map(|(tid, tconn)| (tid, Some(tconn)))
             .collect()
@@ -7680,7 +7900,7 @@ fn apply_skill_recall(
         } else {
             1000.0
         };
-        party_member_targets(state, conn_id, player_id, radius)
+        party_member_targets_unfiltered(state, conn_id, player_id, radius)
     } else {
         vec![(player_id, conn_id)]
     };
@@ -8004,7 +8224,7 @@ fn apply_resurrection_skill(
         cast.resurrect_percent,
     );
     if cast.skill_id == 1254 {
-        let targets = collect_mass_resurrect_targets(
+        let targets = collect_mass_resurrect_targets_in_los(
             state,
             player_id,
             l2_cold_world_core::resurrect::MASS_RESURRECTION_RADIUS,
@@ -8126,6 +8346,9 @@ fn collect_mass_resurrect_targets(
             let actor = s.actor.as_ref()?;
             let id = u32::try_from(actor.char_id).ok()?;
             let snap = state.hot_world.get_entity(id)?;
+            if (f64::from(snap.z) - f64::from(caster_snap.z)).abs() > AOE_MAX_DZ {
+                return None;
+            }
             Some(l2_cold_world_core::resurrect::MassResurrectCandidate {
                 id,
                 clan_id: actor.clan_id,
@@ -8142,6 +8365,41 @@ fn collect_mass_resurrect_targets(
         .collect();
     candidates.sort_by_key(|c| c.id);
     l2_cold_world_core::resurrect::mass_resurrect_targets(caster, &candidates, radius)
+}
+
+fn collect_mass_resurrect_targets_in_los(
+    state: &mut WorldState,
+    player_id: u32,
+    radius: f64,
+) -> Vec<u32> {
+    let mut targets = collect_mass_resurrect_targets(state, player_id, radius);
+    let Some(caster_snap) = state.hot_world.get_entity(player_id) else {
+        return targets;
+    };
+    let caster_pt = (
+        f64_to_i32(f64::from(caster_snap.x)),
+        f64_to_i32(f64::from(caster_snap.y)),
+        f64_to_i32(f64::from(caster_snap.z)),
+    );
+    let caster_eye = entity_los_eye_offset(state, player_id);
+    targets.retain(|&tid| {
+        if tid == player_id {
+            return true;
+        }
+        let Some(tsnap) = state.hot_world.get_entity(tid) else {
+            return false;
+        };
+        let target_pt = (
+            f64_to_i32(f64::from(tsnap.x)),
+            f64_to_i32(f64::from(tsnap.y)),
+            f64_to_i32(f64::from(tsnap.z)),
+        );
+        let target_eye = entity_los_eye_offset(state, tid);
+        state
+            .geodata
+            .has_line_of_sight_with_eye_offsets(caster_pt, target_pt, caster_eye, target_eye)
+    });
+    targets
 }
 
 fn offer_resurrection_confirm_dlg(
@@ -8363,6 +8621,9 @@ pub(super) fn apply_fly_away_knockback(
     if (tsnap.flags & FLAG_ALIVE) == 0 || target_id == caster_id {
         return false;
     }
+    if state.sim.vehicles.boat_id_for_char(i64::from(target_id)) != 0 {
+        return false;
+    }
     let Some((raw_dx, raw_dy, raw_dz)) = l2_skills_core::lifecycle::compute_fly_away_destination(
         f64::from(csnap.x),
         f64::from(csnap.y),
@@ -8378,9 +8639,34 @@ pub(super) fn apply_fly_away_knockback(
         f64_to_i32(f64::from(tsnap.y)),
         f64_to_i32(f64::from(tsnap.z)),
     );
-    let (_, (dx, dy, dz)) = state
+    let (reached, (dx, dy, mut dz)) = state
         .geodata
         .walk_straight_end((start_x, start_y, start_z), (raw_dx, raw_dy, raw_dz));
+    let step_x = i64::from(dx) - i64::from(start_x);
+    let step_y = i64::from(dy) - i64::from(start_y);
+    let wish_x = i64::from(raw_dx) - i64::from(start_x);
+    let wish_y = i64::from(raw_dy) - i64::from(start_y);
+    let retrograde = step_x * wish_x + step_y * wish_y <= 0;
+    if (dx == start_x && dy == start_y)
+        || (!reached && (step_x * step_x + step_y * step_y < 16 * 16 || retrograde))
+    {
+        return false;
+    }
+    if state.geodata.has_region_for(dx, dy) {
+        let target_in_water = state
+            .char_to_conn
+            .get(&i64::from(target_id))
+            .and_then(|tc| state.sessions.get(tc))
+            .is_some_and(|s| s.in_water);
+        if !target_in_water {
+            dz = state.geodata.floor_z(dx, dy, dz).unwrap_or(dz);
+        }
+        if state.geodata.is_in_virtual_obstacle(dx, dy)
+            || !state.geodata.is_walkable_stand_point(dx, dy, dz)
+        {
+            return false;
+        }
+    }
     if !state
         .hot_world
         .set_position(target_id, dx as f32, dy as f32, dz as f32)
@@ -8389,6 +8675,10 @@ pub(super) fn apply_fly_away_knockback(
     }
     state.aoi_grid.upsert(target_id, f64::from(dx), f64::from(dy));
     let _ = state.hot_world.stop_movement(target_id);
+    if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id)) {
+        cancel_player_attack_and_approach(state, tconn);
+        let _ = interrupt_player_cast(state, tconn, outbound);
+    }
     let pkt = l2_c4_protocol::s2c_world_responses::encode_fly_to_location(
         target_id as i32,
         dx,
@@ -11567,38 +11857,38 @@ mod tests {
         // Unflagged white bystander is excluded unless force=true on explicit primary target.
         state.sessions.get_mut(&ally_conn).unwrap().pvp_flag_until_ms = 0;
         assert!(
-            !collect_hostile_aoe_targets(&world_data, &state, player_id, ally, 150.0, false, Some(ally), now).contains(&ally),
+            !collect_hostile_aoe_targets(&world_data, &mut state, player_id, ally, 150.0, false, Some(ally), now).contains(&ally),
             "unflagged white player must not be hit by non-forced AoE"
         );
         assert!(
-            !collect_hostile_aoe_targets(&world_data, &state, player_id, ally, 150.0, true, None, now).contains(&ally),
+            !collect_hostile_aoe_targets(&world_data, &mut state, player_id, ally, 150.0, true, None, now).contains(&ally),
             "unflagged white bystander must not be splashed even with force=true on another target"
         );
         assert!(
-            collect_hostile_aoe_targets(&world_data, &state, player_id, ally, 150.0, true, Some(ally), now).contains(&ally),
+            collect_hostile_aoe_targets(&world_data, &mut state, player_id, ally, 150.0, true, Some(ally), now).contains(&ally),
             "forced explicit primary target must be included"
         );
         // Self-centered aura (origin_id == caster_id) with force=true recovers session.target_id.
         let _ = state.hot_world.set_position(ally, 100_040.0, 100_000.0, -3500.0);
         state.sessions.get_mut(&1).unwrap().target_id = Some(ally as i32);
         assert!(
-            !collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now).contains(&ally),
+            !collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now).contains(&ally),
             "non-forced aura must NOT hit unflagged selected target"
         );
         assert!(
-            collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, true, None, now).contains(&ally),
+            collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, true, None, now).contains(&ally),
             "forced aura must hit unflagged selected target via session.target_id"
         );
         state.sessions.get_mut(&1).unwrap().target_id = None;
         let _ = state.hot_world.set_position(ally, 100_600.0, 100_000.0, -3500.0);
         // Flagged hostile target: excluded outside aura radius, included at ranged area origin (361).
         state.sessions.get_mut(&ally_conn).unwrap().pvp_flag_until_ms = now + 20_000;
-        assert!(!collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now).contains(&ally));
-        assert!(collect_hostile_aoe_targets(&world_data, &state, player_id, ally, 150.0, false, Some(ally), now).contains(&ally));
+        assert!(!collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now).contains(&ally));
+        assert!(collect_hostile_aoe_targets(&world_data, &mut state, player_id, ally, 150.0, false, Some(ally), now).contains(&ally));
         // Party protection excludes party member even when flagged at origin.
         state.sessions.get_mut(&1).unwrap().party_id = Some(77);
         state.sessions.get_mut(&ally_conn).unwrap().party_id = Some(77);
-        assert!(!collect_hostile_aoe_targets(&world_data, &state, player_id, ally, 150.0, true, Some(ally), now).contains(&ally));
+        assert!(!collect_hostile_aoe_targets(&world_data, &mut state, player_id, ally, 150.0, true, Some(ally), now).contains(&ally));
         state.sessions.get_mut(&1).unwrap().party_id = None;
         state.sessions.get_mut(&ally_conn).unwrap().party_id = None;
         // Enemy player summon is included when owner is hostile; caster's own summon is excluded.
@@ -11625,12 +11915,12 @@ mod tests {
         };
         state.npc_world.summons.insert(summon_id, mk_summon(i64::from(ally)));
         assert!(
-            collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now).contains(&summon_id),
+            collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now).contains(&summon_id),
             "hostile player's summon must be included in hostile AoE targets"
         );
         state.npc_world.summons.insert(summon_id, mk_summon(i64::from(player_id)));
         assert!(
-            !collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, true, Some(summon_id), now).contains(&summon_id),
+            !collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, true, Some(summon_id), now).contains(&summon_id),
             "caster's own summon must never be targeted by hostile AoE"
         );
         state.npc_world.summons.remove(&summon_id);
@@ -11678,7 +11968,7 @@ mod tests {
             return_pos: None,
         });
         assert!(
-            collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now).contains(&opp_id),
+            collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now).contains(&opp_id),
             "entered Giran Arena duel opponent must be included in hostile AoE targets"
         );
         state.arena_duel = None;
@@ -11717,7 +12007,7 @@ mod tests {
         let _ = state.hot_world.set_position(ally, 73_000.0, 142_660.0, -3_700.0);
         let _ = state.hot_world.set_position(summon_id, 73_000.0, 142_660.0, -3_700.0);
         state.npc_world.summons.insert(summon_id, mk_summon(i64::from(ally)));
-        let arena_targets = collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now);
+        let arena_targets = collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now);
         assert!(arena_targets.contains(&ally), "open Giran Arena white opponent must be hit by non-forced AoE");
         assert!(arena_targets.contains(&summon_id), "open Giran Arena white opponent summon must be hit by non-forced AoE");
         // Mutual clan war includes unflagged white opponent & summon; one-sided war excludes them.
@@ -11730,11 +12020,11 @@ mod tests {
         state.sessions.get_mut(&ally_conn).unwrap().actor.as_mut().unwrap().clan_id = 9102;
         state.sim.player_clan_wars.insert((9101, 9102));
         assert!(
-            !collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now).contains(&ally),
+            !collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now).contains(&ally),
             "one-sided clan war must NOT make white opponent auto-targetable by non-forced AoE"
         );
         state.sim.player_clan_wars.insert((9102, 9101));
-        let war_targets = collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now);
+        let war_targets = collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now);
         assert!(war_targets.contains(&ally), "mutual clan war opponent must be hit by non-forced AoE");
         assert!(war_targets.contains(&summon_id), "mutual clan war opponent summon must be hit by non-forced AoE");
         state.sim.player_clan_wars.remove(&(9101, 9102));
@@ -11763,7 +12053,7 @@ mod tests {
             last_vitals_a: (0, 0, 0, 0),
             last_vitals_b: (0, 0, 0, 0),
         });
-        let oly_targets = collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now);
+        let oly_targets = collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now);
         assert!(oly_targets.contains(&ally), "active Olympiad opponent must be hit by non-forced AoE");
         assert!(oly_targets.contains(&summon_id), "active Olympiad opponent summon must be hit using owner_id");
         // Same-clan/same-ally opponents (and their summons) remain targetable in active Olympiad
@@ -11773,7 +12063,7 @@ mod tests {
         state.sessions.get_mut(&ally_conn).unwrap().actor.as_mut().unwrap().clan_id = 9201;
         state.sessions.get_mut(&1).unwrap().party_id = Some(88);
         state.sessions.get_mut(&ally_conn).unwrap().party_id = Some(88);
-        let oly_same_clan_targets = collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now);
+        let oly_same_clan_targets = collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now);
         assert!(oly_same_clan_targets.contains(&ally), "active Olympiad must allow hitting same-clan/same-party opponent");
         assert!(oly_same_clan_targets.contains(&summon_id), "active Olympiad must allow hitting same-clan/same-party opponent summon");
         state.sim.olympiad.matches.retain(|m| m.id != 777);
@@ -11782,19 +12072,19 @@ mod tests {
         let _ = state.hot_world.set_position(ally, 73_000.0, 142_660.0, -3_700.0);
         let _ = state.hot_world.set_position(summon_id, 73_000.0, 142_660.0, -3_700.0);
         assert!(
-            !collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now).contains(&ally),
+            !collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now).contains(&ally),
             "open Giran Arena must still protect same-party member"
         );
         state.sessions.get_mut(&1).unwrap().party_id = None;
         state.sessions.get_mut(&ally_conn).unwrap().party_id = None;
-        let arena_same_clan = collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now);
+        let arena_same_clan = collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now);
         assert!(arena_same_clan.contains(&ally), "open Giran Arena must allow hitting same-clan opponent");
         assert!(arena_same_clan.contains(&summon_id), "open Giran Arena must allow hitting same-clan opponent summon");
         state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = 9201;
         state.sessions.get_mut(&ally_conn).unwrap().actor.as_mut().unwrap().clan_id = 9202;
         state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_ally_id = 555;
         state.sessions.get_mut(&ally_conn).unwrap().actor.as_mut().unwrap().clan_ally_id = 555;
-        let arena_same_ally = collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now);
+        let arena_same_ally = collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now);
         assert!(arena_same_ally.contains(&ally), "open Giran Arena must allow hitting same-ally opponent");
         assert!(arena_same_ally.contains(&summon_id), "open Giran Arena must allow hitting same-ally opponent summon");
         // Wilderness: same-ally flagged player is excluded from non-forced AoE and forced splash,
@@ -11804,15 +12094,15 @@ mod tests {
         let _ = state.hot_world.set_position(summon_id, 100_040.0, 100_000.0, -3500.0);
         state.sessions.get_mut(&ally_conn).unwrap().pvp_flag_until_ms = now + 20_000;
         assert!(
-            !collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now).contains(&ally),
+            !collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now).contains(&ally),
             "wilderness non-forced AoE must protect flagged same-ally member"
         );
         assert!(
-            !collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, true, None, now).contains(&ally),
+            !collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, true, None, now).contains(&ally),
             "wilderness forced splash must protect flagged same-ally member"
         );
         assert!(
-            collect_hostile_aoe_targets(&world_data, &state, player_id, ally, 150.0, true, Some(ally), now).contains(&ally),
+            collect_hostile_aoe_targets(&world_data, &mut state, player_id, ally, 150.0, true, Some(ally), now).contains(&ally),
             "wilderness explicit Ctrl-forced primary same-ally target must be included"
         );
         state.sessions.get_mut(&ally_conn).unwrap().pvp_flag_until_ms = 0;
@@ -11824,7 +12114,7 @@ mod tests {
         // Peace zone excludes bystander.
         let _ = state.hot_world.set_position(player_id, 83400.0, 147943.0, -3404.0);
         let _ = state.hot_world.set_position(ally, 83440.0, 147943.0, -3404.0);
-        assert!(!collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, false, None, now).contains(&ally));
+        assert!(!collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, false, None, now).contains(&ally));
 
         // 10. apply_skill_dispel reads player actor.combat.cancel_vuln_mul (passive/gear, even with empty buff vuln).
         let _ = state.hot_world.set_position(player_id, 100_000.0, 100_000.0, -3500.0);
@@ -12205,10 +12495,10 @@ mod tests {
         assert!(state.sim.parties.add_party_to_command_channel(i64::from(player_id), i64::from(ally)).is_ok());
         assert!(super::pvp::actors_in_same_command_channel(&state, i64::from(player_id), i64::from(ally)));
         // Forced self-centered aura with CC mate selected -> MUST exclude CC mate.
-        let cc_aura = collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, true, None, now);
+        let cc_aura = collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, true, None, now);
         assert!(!cc_aura.contains(&ally), "forced aura must NOT hit same-CC mate");
         // Forced ranged AoE targeting CC mate summon -> MUST exclude CC mate summon.
-        let cc_summon = collect_hostile_aoe_targets(&world_data, &state, player_id, summon_id, 150.0, true, Some(summon_id), now);
+        let cc_summon = collect_hostile_aoe_targets(&world_data, &mut state, player_id, summon_id, 150.0, true, Some(summon_id), now);
         assert!(!cc_summon.contains(&summon_id), "forced ranged AoE must NOT hit same-CC mate summon");
         // Direct enemy skill cast on CC mate summon -> refused immediately with no 0x48.
         state.sessions.get_mut(&1).unwrap().target_id = Some(summon_id as i32);
@@ -12218,9 +12508,9 @@ mod tests {
         // Positive control: once Command Channel is cleared, both CC mate and summon are hit.
         state.sim.parties = super::party::PartyRegistry::default();
         state.sessions.get_mut(&1).unwrap().target_id = Some(ally as i32);
-        let non_cc_aura = collect_hostile_aoe_targets(&world_data, &state, player_id, player_id, 150.0, true, None, now);
+        let non_cc_aura = collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 150.0, true, None, now);
         assert!(non_cc_aura.contains(&ally), "positive control: flagged non-CC player must be hit");
-        let non_cc_summon = collect_hostile_aoe_targets(&world_data, &state, player_id, summon_id, 150.0, true, Some(summon_id), now);
+        let non_cc_summon = collect_hostile_aoe_targets(&world_data, &mut state, player_id, summon_id, 150.0, true, Some(summon_id), now);
         assert!(non_cc_summon.contains(&summon_id), "positive control: flagged non-CC player summon must be hit");
     }
 
@@ -17254,5 +17544,102 @@ mod tests {
             state.npc_world.npcs[&hq_oid].combat.is_none(),
             "passive Siege HQ must not enter combat when debuffed by on-cast SA"
         );
+    }
+
+    #[test]
+    fn t11_aoe_party_mass_res_landing_los_and_fly_away_guards() {
+        let (world_data, store, mut state, player_id, _npc_id) = mystic_test_world(1000.0, 50);
+        let ally = add_second_player(&mut state, &store, &world_data, 2, "LosAlly", 500.0, 0.0);
+        let ally_conn = *state.char_to_conn.get(&i64::from(ally)).unwrap();
+        let (idx, bytes) =
+            super::geodata::NativeGeodata::test_region_with_wall_block(-200, 200, 300, 100);
+        state.geodata.register_test_region(20, 18, idx, bytes).unwrap();
+        let now = state.wall_clock.now_ms();
+        let pid = state.sim.parties.insert_test_party(
+            i64::from(player_id),
+            0,
+            &[
+                (i64::from(player_id), "Caster"),
+                (i64::from(ally), "LosAlly"),
+            ],
+        );
+        state.sessions.get_mut(&1).unwrap().party_id = Some(pid);
+        state.sessions.get_mut(&ally_conn).unwrap().party_id = Some(pid);
+
+        // T11-02: party_member_targets_in_los excludes wall-blocked and |dz| > 400 members while keeping self.
+        let _ = state.hot_world.set_position(player_id, 100.0, 100.0, -200.0);
+        let _ = state.hot_world.set_position(ally, 500.0, 100.0, -200.0);
+        assert_eq!(party_member_targets_in_los(&mut state, 1, player_id, 600.0), vec![(player_id, 1)]);
+        let _ = state.hot_world.set_position(player_id, 100.0, 400.0, -200.0);
+        let _ = state.hot_world.set_position(ally, 500.0, 400.0, -200.0);
+        assert_eq!(party_member_targets_in_los(&mut state, 1, player_id, 600.0).len(), 2);
+        let _ = state.hot_world.set_position(ally, 500.0, 400.0, 300.0);
+        assert_eq!(party_member_targets_in_los(&mut state, 1, player_id, 600.0), vec![(player_id, 1)]);
+
+        // T11-02: collect_mass_resurrect_targets_in_los excludes wall-blocked and |dz| > 400 corpses.
+        // Note: MASS_RESURRECTION_RADIUS is 200u, so span wall x in [256, 384) at dx=190.
+        let aflags = state.hot_world.get_entity(ally).unwrap().flags;
+        let _ = state.hot_world.set_flags(ally, aflags & !FLAG_ALIVE);
+        let _ = state.hot_world.set_position(player_id, 200.0, 100.0, -200.0);
+        let _ = state.hot_world.set_position(ally, 390.0, 100.0, -200.0);
+        assert!(collect_mass_resurrect_targets_in_los(&mut state, player_id, 600.0).is_empty());
+        let _ = state.hot_world.set_position(player_id, 200.0, 400.0, -200.0);
+        let _ = state.hot_world.set_position(ally, 390.0, 400.0, -200.0);
+        assert_eq!(collect_mass_resurrect_targets_in_los(&mut state, player_id, 600.0), vec![ally]);
+        let _ = state.hot_world.set_position(ally, 390.0, 400.0, 300.0);
+        assert!(collect_mass_resurrect_targets_in_los(&mut state, player_id, 600.0).is_empty());
+
+        // T11-02: collect_hostile_aoe_targets excludes wall-blocked and |dz| > 400 hostile players.
+        let _ = state.hot_world.set_flags(ally, aflags | FLAG_ALIVE);
+        state.sessions.get_mut(&1).unwrap().party_id = None;
+        state.sessions.get_mut(&ally_conn).unwrap().party_id = None;
+        state.sim.parties = super::party::PartyRegistry::default();
+        state.sessions.get_mut(&ally_conn).unwrap().pvp_flag_until_ms = now + 20_000;
+        let _ = state.hot_world.set_position(player_id, 100.0, 100.0, -200.0);
+        let _ = state.hot_world.set_position(ally, 500.0, 100.0, -200.0);
+        assert!(!collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 600.0, false, None, now).contains(&ally));
+        let _ = state.hot_world.set_position(player_id, 100.0, 400.0, -200.0);
+        let _ = state.hot_world.set_position(ally, 500.0, 400.0, -200.0);
+        assert!(collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 600.0, false, None, now).contains(&ally));
+        let _ = state.hot_world.set_position(ally, 500.0, 400.0, 300.0);
+        assert!(!collect_hostile_aoe_targets(&world_data, &mut state, player_id, player_id, 600.0, false, None, now).contains(&ally));
+
+        // T11-07: targeted skill landing aborts with Cancel (0x49) + SysMsg 181 (0x64) + ActionFailed (0x25) without spending MP.
+        let _ = state.hot_world.set_position(player_id, 100.0, 100.0, -200.0);
+        let _ = state.hot_world.set_position(ally, 500.0, 100.0, -200.0);
+        let _ = state.hot_world.set_vitals(player_id, 500.0, 500.0, 400.0, 400.0, 0.0, 0.0);
+        let mut cast = base_test_cast(ally, CastLandingKind::Heal, 100.0);
+        cast.mp_cost = 50.0;
+        cast.land_at_ms = now;
+        cast.launch_at_ms = None;
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(cast);
+        let mut out = Vec::new();
+        tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now + 10, &mut out);
+        let ops: Vec<u8> = out
+            .iter()
+            .filter_map(|c| match c {
+                OutboundCmd::Send(_, f) => l2_c4_protocol::unframe_body(f).ok().and_then(|b| b.first().copied()),
+                _ => None,
+            })
+            .collect();
+        assert!(ops.contains(&0x49) && ops.contains(&0x64) && ops.contains(&0x25), "got {ops:?}");
+        assert!(state.sessions[&1].combat.active_cast.is_none());
+        assert!((state.hot_world.get_entity(player_id).unwrap().mp - 400.0).abs() < 0.01);
+
+        // [CSN-10]: fly-away knockback refuses wall-blocked displacement and cancels target approach/cast when moved.
+        let _ = state.hot_world.set_position(player_id, 150.0, 100.0, -200.0);
+        let _ = state.hot_world.set_position(ally, 255.0, 100.0, -200.0);
+        out.clear();
+        assert!(!apply_fly_away_knockback(&mut state, player_id, ally, 200.0, &mut out));
+        let _ = state.hot_world.set_position(player_id, 100.0, 400.0, -200.0);
+        let _ = state.hot_world.set_position(ally, 200.0, 400.0, -200.0);
+        let mut ally_cast = base_test_cast(player_id, CastLandingKind::Heal, 10.0);
+        ally_cast.land_at_ms = now + 5_000;
+        state.sessions.get_mut(&ally_conn).unwrap().combat.active_cast = Some(ally_cast);
+        state.sessions.get_mut(&ally_conn).unwrap().pickup_approach = Some(1234);
+        out.clear();
+        assert!(apply_fly_away_knockback(&mut state, player_id, ally, 200.0, &mut out));
+        assert!(state.sessions[&ally_conn].combat.active_cast.is_none());
+        assert!(state.sessions[&ally_conn].pickup_approach.is_none());
     }
 }

@@ -31,6 +31,51 @@ const GROUND_ITEM_TTL_SWEEP_INTERVAL_MS: u64 = 1000;
 
 const PICKUP_BASE_REACH: f64 = 36.0;
 const PICKUP_APPROACH_SHORT_STOP: f64 = 20.0;
+const PICKUP_MAX_DZ: f64 = 128.0;
+/// Ground-item target eye height for pickup LOS rays (clears gentle slopes, blocks counters/walls).
+const GROUND_ITEM_LOS_TARGET_HEIGHT: f32 = 24.0;
+const SYSMSG_CANT_SEE_TARGET: i32 = 181;
+
+#[inline]
+fn player_los_eye_offset(state: &WorldState, char_id: i64) -> f32 {
+    let size = state
+        .char_to_conn
+        .get(&char_id)
+        .and_then(|cid| state.sessions.get(cid))
+        .and_then(|s| s.actor.as_ref().map(|a| a.size))
+        .unwrap_or(24.0);
+    super::geodata::los_eye_offset_for_size(size)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pickup_can_reach(
+    state: &mut WorldState,
+    char_id: i64,
+    px: f64,
+    py: f64,
+    pz: f64,
+    reach: f64,
+    gx: i32,
+    gy: i32,
+    gz: i32,
+) -> bool {
+    let dx = f64::from(gx) - px;
+    let dy = f64::from(gy) - py;
+    if (dx * dx + dy * dy).sqrt() > reach {
+        return false;
+    }
+    if (f64::from(gz) - pz).abs() > PICKUP_MAX_DZ {
+        return false;
+    }
+    let from_pt = (f64_to_i32(px), f64_to_i32(py), f64_to_i32(pz));
+    let from_eye = player_los_eye_offset(state, char_id);
+    state.geodata.has_line_of_sight_with_eye_offsets(
+        from_pt,
+        (gx, gy, gz),
+        from_eye,
+        GROUND_ITEM_LOS_TARGET_HEIGHT,
+    )
+}
 
 const CONSOLE_PICKUP_ADENA_AMOUNT: i32 = 28;
 const CONSOLE_PICKUP_AMOUNT_OF: i32 = 29;
@@ -827,7 +872,7 @@ impl GameRuntime {
         loc_z: i32,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        let Some((char_id, is_alive, actor_x, actor_y, actor_z)) = state
+        let Some((char_id, is_alive, actor_x, actor_y, actor_z, actor_size, in_water)) = state
             .sessions
             .get(&conn_id)
             .filter(|s| s.phase == ConnPhase::InWorld)
@@ -840,6 +885,8 @@ impl GameRuntime {
                     f64::from(snap.x),
                     f64::from(snap.y),
                     f64::from(snap.z),
+                    actor.size,
+                    s.in_water,
                 ))
             })
         else {
@@ -856,9 +903,46 @@ impl GameRuntime {
             return;
         }
 
-        let dx = f64::from(loc_x) - actor_x;
-        let dy = f64::from(loc_y) - actor_y;
-        let dz = f64::from(loc_z) - actor_z;
+        let (mut drop_x, mut drop_y, mut drop_z) = (loc_x, loc_y, loc_z);
+        let (ax_i, ay_i, az_i) = (
+            f64_to_i32(actor_x),
+            f64_to_i32(actor_y),
+            f64_to_i32(actor_z),
+        );
+        if state.geodata.has_region_for(ax_i, ay_i) || state.geodata.has_region_for(loc_x, loc_y) {
+            let start_z = if in_water {
+                az_i
+            } else {
+                state.geodata.floor_z(ax_i, ay_i, az_i).unwrap_or(az_i)
+            };
+            let target_z = state
+                .geodata
+                .floor_z(loc_x, loc_y, loc_z)
+                .unwrap_or(loc_z);
+            let (reached, (cx, cy, cz)) = state
+                .geodata
+                .walk_straight_end((ax_i, ay_i, start_z), (loc_x, loc_y, target_z));
+            let actor_eye = super::geodata::los_eye_offset_for_size(actor_size);
+            let los_ok = state.geodata.has_line_of_sight_with_eye_offsets(
+                (ax_i, ay_i, start_z),
+                (cx, cy, cz),
+                actor_eye,
+                GROUND_ITEM_LOS_TARGET_HEIGHT,
+            );
+            let final_z = state.geodata.floor_z(cx, cy, cz).unwrap_or(cz);
+            if !reached || !los_ok || state.geodata.is_in_virtual_obstacle(cx, cy) {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            drop_x = cx;
+            drop_y = cy;
+            drop_z = final_z;
+        }
+
+        let dx = f64::from(drop_x) - actor_x;
+        let dy = f64::from(drop_y) - actor_y;
+        let dz = f64::from(drop_z) - actor_z;
 
         let dropped_info: (u32, String, i16, bool, f64, bool, Option<crate::persistence::PetDataRecord>) = {
             let Ok(mut st) = self.store.lock() else {
@@ -948,9 +1032,9 @@ impl GameRuntime {
             enchant,
             stackable,
             mass,
-            loc_x,
-            loc_y,
-            loc_z,
+            drop_x,
+            drop_y,
+            drop_z,
             saved_pet,
             outbound,
         );
@@ -974,6 +1058,7 @@ impl GameRuntime {
             is_alive,
             is_blocked,
             already_picking,
+            in_water,
         )) = state
             .sessions
             .get(&conn_id)
@@ -992,6 +1077,7 @@ impl GameRuntime {
                     (snap.flags & FLAG_ALIVE) != 0,
                     blocked,
                     s.pickup_approach == Some(ground_id),
+                    s.in_water,
                 ))
             })
         else {
@@ -1041,13 +1127,62 @@ impl GameRuntime {
         let reach = PICKUP_BASE_REACH + player_radius.max(0.0);
 
         if dist <= reach {
-            execute_pickup_now(&self.world_data, &self.store, state, conn_id, ground_id, outbound);
+            if pickup_can_reach(state, char_id, px, py, pz, reach, ix, iy, iz) {
+                execute_pickup_now(
+                    &self.world_data,
+                    &self.store,
+                    state,
+                    conn_id,
+                    ground_id,
+                    outbound,
+                );
+            } else {
+                let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &msg, outbound);
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            }
             return;
         }
 
         let ratio = (dist - PICKUP_APPROACH_SHORT_STOP).max(0.0) / dist;
-        let stop_x = (px + dx * ratio).round() as i32;
-        let stop_y = (py + dy * ratio).round() as i32;
+        let mut stop_x = (px + dx * ratio).round() as i32;
+        let mut stop_y = (py + dy * ratio).round() as i32;
+        let mut stop_z = iz;
+        let px_i = f64_to_i32(px);
+        let py_i = f64_to_i32(py);
+        let pz_i = f64_to_i32(pz);
+        if state.geodata.has_region_for(px_i, py_i) {
+            let scz = if in_water {
+                pz_i
+            } else {
+                state.geodata.floor_z(px_i, py_i, pz_i).unwrap_or(pz_i)
+            };
+            let dcz = if in_water {
+                iz
+            } else {
+                state.geodata.floor_z(stop_x, stop_y, iz).unwrap_or(iz)
+            };
+            let (_reached, (cx, cy, cz)) =
+                state
+                    .geodata
+                    .walk_straight_end((px_i, py_i, scz), (stop_x, stop_y, dcz));
+            let step_dist = (f64::from(cx - px_i)).hypot(f64::from(cy - py_i));
+            if step_dist < 16.0 || state.geodata.is_in_virtual_obstacle(cx, cy) {
+                let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &msg, outbound);
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            stop_x = cx;
+            stop_y = cy;
+            stop_z = if in_water {
+                cz
+            } else {
+                state.geodata.floor_z(cx, cy, cz).unwrap_or(cz)
+            };
+        }
         let new_head = compute_l2_heading(dx, dy, prev_head);
 
         if let Some(session) = state.sessions.get_mut(&conn_id) {
@@ -1061,17 +1196,17 @@ impl GameRuntime {
             player_id,
             stop_x as f32,
             stop_y as f32,
-            iz as f32,
+            stop_z as f32,
             if walking { walk_speed } else { run_speed } as f32,
         );
         let move_pkt = encode_move_to_location(
             char_id as i32,
             stop_x,
             stop_y,
-            iz,
-            f64_to_i32(px),
-            f64_to_i32(py),
-            f64_to_i32(pz),
+            stop_z,
+            px_i,
+            py_i,
+            pz_i,
         );
         broadcast_to_player_and_viewers(state, conn_id, &move_pkt, outbound);
     }
@@ -1116,7 +1251,8 @@ pub(super) fn tick_ground_pickups(
             }
             continue;
         }
-        let Some((ix, iy)) = state.ground_items.get(ground_id).map(|g| (g.x, g.y)) else {
+        let Some((ix, iy, iz)) = state.ground_items.get(ground_id).map(|g| (g.x, g.y, g.z))
+        else {
             if let Some(s) = state.sessions.get_mut(&conn_id) {
                 s.pickup_approach = None;
                 s.known_ground_items.remove(&ground_id);
@@ -1127,24 +1263,33 @@ pub(super) fn tick_ground_pickups(
             queue_send(&mut state.sessions, conn_id, &del, outbound);
             continue;
         };
-        let Some(player_id) = state
+        let Some(char_id) = state
             .sessions
             .get(&conn_id)
-            .and_then(|s| s.actor.as_ref().map(|a| a.char_id as u32))
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
         else {
             continue;
         };
+        let player_id = char_id as u32;
         let Some(psnap) = state.hot_world.get_entity(player_id) else {
             continue;
         };
-        let dx = f64::from(ix) - f64::from(psnap.x);
-        let dy = f64::from(iy) - f64::from(psnap.y);
-        if (dx * dx + dy * dy).sqrt() <= reach || arrived_set.contains(&player_id) {
+        let px = f64::from(psnap.x);
+        let py = f64::from(psnap.y);
+        let pz = f64::from(psnap.z);
+        if pickup_can_reach(state, char_id, px, py, pz, reach, ix, iy, iz) {
             if let Some(s) = state.sessions.get_mut(&conn_id) {
                 s.pickup_approach = None;
             }
             let _ = state.hot_world.stop_movement(player_id);
             execute_pickup_now(world_data, store, state, conn_id, ground_id, outbound);
+        } else if arrived_set.contains(&player_id) {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.pickup_approach = None;
+            }
+            let _ = state.hot_world.stop_movement(player_id);
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
         }
     }
 }
@@ -1157,7 +1302,7 @@ fn execute_pickup_now(
     ground_id: u32,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let Some((char_id, race, head, expand_inv_level, max_load)) = state
+    let Some((char_id, race, head, expand_inv_level, max_load, player_radius)) = state
         .sessions
         .get(&conn_id)
         .filter(|s| s.phase == ConnPhase::InWorld)
@@ -1169,6 +1314,7 @@ fn execute_pickup_now(
                     a.head,
                     a.expand_inventory_level,
                     a.max_load,
+                    a.radius,
                 )
             })
         })
@@ -1209,6 +1355,24 @@ fn execute_pickup_now(
         }
         return;
     };
+    let reach = PICKUP_BASE_REACH + player_radius.max(0.0);
+    if !pickup_can_reach(
+        state,
+        char_id,
+        f64::from(psnap.x),
+        f64::from(psnap.y),
+        f64::from(psnap.z),
+        reach,
+        gx,
+        gy,
+        gz,
+    ) {
+        let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &msg, outbound);
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
 
     // Resolve party loot recipient (`party.loot_allocation`) before claiming the
     // item so full/overweight members are skipped cleanly in random/turn modes
@@ -2910,5 +3074,99 @@ mod tests {
             .unwrap()
             .amount;
         assert_eq!(amount, 7);
+    }
+
+    #[test]
+    fn geodata_guards_drop_pickup_and_removes_blind_arrival_bypass() {
+        let (_dir, store, rt, mut state, ch1_id, _ch2_id, _x, _y, _z) =
+            setup_drop_world("geo_drop_pickup");
+        let (idx, bytes) =
+            geodata::NativeGeodata::test_region_with_wall_block(-200, 200, 300, 100);
+        state.geodata.register_test_region(20, 18, idx, bytes).unwrap();
+        let player_id = ch1_id as u32;
+        let _ = state.hot_world.set_position(player_id, 240.0, 100.0, -200.0);
+        let potion_id = store
+            .lock()
+            .unwrap()
+            .character_by_id(ch1_id)
+            .unwrap()
+            .items
+            .iter()
+            .find(|i| i.self_id == 1060)
+            .unwrap()
+            .id;
+
+        // Drop behind wall (240 -> 300) is rejected without consuming the item.
+        let mut out = Vec::new();
+        rt.on_drop_item(&mut state, 1, potion_id as i32, 1, 300, 100, -200, &mut out);
+        assert!(packets_for(&out).iter().any(|(c, op, _)| *c == 1 && *op == 0x25));
+        let qty_after = store
+            .lock()
+            .unwrap()
+            .character_by_id(ch1_id)
+            .unwrap()
+            .items
+            .iter()
+            .find(|i| i.self_id == 1060)
+            .unwrap()
+            .amount;
+        assert_eq!(qty_after, 5);
+        assert_eq!(state.ground_items.len(), 0);
+
+        // Item placed behind the wall within 2D reach (dist=30 <= reach) must fail LOS check.
+        let (wall_gid, _) = state.ground_items.spawn(
+            1060,
+            "Blocked Potion".to_string(),
+            1,
+            0,
+            true,
+            5.0,
+            270,
+            100,
+            -200,
+        );
+        out.clear();
+        rt.on_pickup_request(&mut state, 1, wall_gid, &mut out);
+        let pkts = packets_for(&out);
+        assert!(pkts.iter().any(|(c, op, _)| *c == 1 && *op == 0x64));
+        assert!(pkts.iter().any(|(c, op, _)| *c == 1 && *op == 0x25));
+        assert!(state.ground_items.contains(wall_gid));
+
+        // Direct execute_pickup_now with |dz| > PICKUP_MAX_DZ refuses without removing item.
+        let (high_gid, _) = state.ground_items.spawn(
+            1060,
+            "High Potion".to_string(),
+            1,
+            0,
+            true,
+            5.0,
+            245,
+            100,
+            0,
+        );
+        out.clear();
+        execute_pickup_now(&rt.world_data, &store, &mut state, 1, high_gid, &mut out);
+        assert!(state.ground_items.contains(high_gid));
+
+        // arrived_set must NOT trigger remote pickup when still outside reach.
+        let (far_gid, _) = state.ground_items.spawn(
+            1060,
+            "Far Potion".to_string(),
+            1,
+            0,
+            true,
+            5.0,
+            400,
+            400,
+            -200,
+        );
+        state.sessions.get_mut(&1).unwrap().pickup_approach = Some(far_gid);
+        let mut arrived = HashSet::new();
+        arrived.insert(player_id);
+        out.clear();
+        tick_ground_pickups(&rt.world_data, &store, &mut state, &arrived, &mut out);
+        assert!(state.ground_items.contains(far_gid));
+        assert_eq!(state.sessions[&1].pickup_approach, None);
+        assert!(packets_for(&out).iter().any(|(c, op, _)| *c == 1 && *op == 0x25));
     }
 }

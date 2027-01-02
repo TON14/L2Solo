@@ -732,6 +732,33 @@ pub(super) const MOVE_STALL_SAMPLES: u8 = 3;
 const INITIAL_WAYPOINT_SKIP_DISTANCE: f64 = 24.0;
 const GEODATA_QUEUE_CAP: usize = 256;
 const GEODATA_RETRY_BACKOFF_MS: i64 = 15_000;
+const SNAP_RETRY_BASE_MS: i64 = 1_000;
+const SNAP_RETRY_MAX_MS: i64 = 30_000;
+const SNAP_MAX_RETRIES_BEFORE_TOWN: u32 = 3;
+pub(super) const COMPANION_PATH_THROTTLE_MS: i64 = 600;
+pub(super) const COMPANION_PATH_MAX_BACKOFF_MS: i64 = 15_000;
+pub(super) const COMPANION_PATH_MAX_RETRIES: u32 = 6;
+pub(super) const COMPANION_MAX_PATHS_PER_TICK: usize = 4;
+
+#[inline]
+pub(super) fn companion_goal_bucket(goal: (i32, i32, i32)) -> (i32, i32, i32) {
+    (goal.0 >> 6, goal.1 >> 6, goal.2 >> 6)
+}
+
+#[inline]
+pub(super) fn companion_backoff_ms(fails: u32) -> i64 {
+    let shift = fails.min(5);
+    COMPANION_PATH_THROTTLE_MS
+        .saturating_mul(1i64 << shift)
+        .min(COMPANION_PATH_MAX_BACKOFF_MS)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapOutcome {
+    AlreadyValid,
+    Snapped,
+    Failed,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SegmentCheck {
@@ -907,12 +934,22 @@ fn snap_bot_to_walkable_stand_point(
     snap_bot_to_walkable_stand_point_with_l2g2(bot, gw, None, loaded_regions)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn snap_bot_to_walkable_stand_point_with_l2g2(
     bot: &mut BotState,
     gw: &l2_geodata_core::GeodataWorld,
     l2g2: Option<&l2_geodata_core::L2g2Backend>,
     loaded_regions: &HashSet<(i32, i32)>,
 ) -> bool {
+    snap_bot_to_walkable_stand_point_outcome(bot, gw, l2g2, loaded_regions) == SnapOutcome::Snapped
+}
+
+fn snap_bot_to_walkable_stand_point_outcome(
+    bot: &mut BotState,
+    gw: &l2_geodata_core::GeodataWorld,
+    l2g2: Option<&l2_geodata_core::L2g2Backend>,
+    loaded_regions: &HashSet<(i32, i32)>,
+) -> SnapOutcome {
     let key = (
         l2_geodata_core::region_x_of(bot.loc_x),
         l2_geodata_core::region_y_of(bot.loc_y),
@@ -920,7 +957,7 @@ fn snap_bot_to_walkable_stand_point_with_l2g2(
     let in_virtual = gw.is_in_virtual_obstacle(bot.loc_x, bot.loc_y);
     let region_loaded = loaded_regions.contains(&key);
     if !in_virtual && !region_loaded {
-        return false;
+        return SnapOutcome::AlreadyValid;
     }
     let reg_l2g2 = l2g2.filter(|b| b.has_loaded_region(bot.loc_x, bot.loc_y));
     let walkable = if let Some(b) = reg_l2g2 {
@@ -939,24 +976,23 @@ fn snap_bot_to_walkable_stand_point_with_l2g2(
         {
             bot.loc_z = fz;
             bot.move_from.2 = fz;
-            return true;
+            return SnapOutcome::Snapped;
         }
-        return false;
+        return SnapOutcome::AlreadyValid;
     }
     if let Some(b) = reg_l2g2
         && region_loaded
-    {
-        if let Some((cx, cy, cz)) =
+        && let Some((cx, cy, cz)) =
             b.nearest_walkable_point(bot.loc_x, bot.loc_y, bot.loc_z, 288.0, gw)
-        {
-            bot.loc_x = cx;
-            bot.loc_y = cy;
-            bot.loc_z = cz;
-            bot.move_from = (cx, cy, cz);
-            return true;
-        }
-        return false;
+    {
+        bot.loc_x = cx;
+        bot.loc_y = cy;
+        bot.loc_z = cz;
+        bot.move_from = (cx, cy, cz);
+        return SnapOutcome::Snapped;
     }
+    // Search across hybrid (.l2g2 <-> .l2j) neighbor regions when the local region
+    // has no walkable point inside 288u (or when outside virtual obstacles in an unloaded cell).
     const DIRS: [(i32, i32); 8] = [
         (1, 0),
         (-1, 0),
@@ -983,21 +1019,33 @@ fn snap_bot_to_walkable_stand_point_with_l2g2(
                     bot.loc_x = cx;
                     bot.loc_y = cy;
                     bot.move_from = (cx, cy, bot.loc_z);
-                    return true;
+                    return SnapOutcome::Snapped;
                 }
                 continue;
             }
-            if gw.stand_point_walkable(cx, cy, bot.loc_z, 128) == Some(true) {
-                let cz = gw.floor_z(cx, cy, bot.loc_z).unwrap_or(bot.loc_z);
-                bot.loc_x = cx;
-                bot.loc_y = cy;
-                bot.loc_z = cz;
-                bot.move_from = (cx, cy, cz);
-                return true;
+            let cand_l2g2 = l2g2.filter(|b| b.has_loaded_region(cx, cy));
+            let cand_walkable = if let Some(cb) = cand_l2g2 {
+                cb.stand_point_walkable(cx, cy, bot.loc_z, 128, gw)
+            } else {
+                gw.stand_point_walkable(cx, cy, bot.loc_z, 128)
+            };
+            if cand_walkable == Some(true) {
+                let floor_z = if let Some(cb) = cand_l2g2 {
+                    cb.floor_z(cx, cy, bot.loc_z)
+                } else {
+                    gw.floor_z(cx, cy, bot.loc_z)
+                };
+                if let Some(cz) = floor_z {
+                    bot.loc_x = cx;
+                    bot.loc_y = cy;
+                    bot.loc_z = cz;
+                    bot.move_from = (cx, cy, cz);
+                    return SnapOutcome::Snapped;
+                }
             }
         }
     }
-    false
+    SnapOutcome::Failed
 }
 
 /// Picks a short bounded ambient stroll point inside the bot's town plaza
@@ -1395,11 +1443,27 @@ fn check_bot_segment_with_world_and_l2g2(
             {
                 return SegmentCheck::Blocked;
             }
+            let clamp_to_region = |v: f64, r: i32, offset: i32| -> i32 {
+                let min_c = (r - offset) << 15;
+                let max_c = min_c.saturating_add(32_767);
+                (v.floor() as i32).clamp(min_c, max_c)
+            };
+            let check_l2j_seam_cell = |rx_j: i32, ry_j: i32, sx: f64, sy: f64, ref_z: f32| -> Option<f32> {
+                let sx_i = clamp_to_region(sx, rx_j, l2_geodata_core::REGION_OFFSET_X);
+                let sy_i = clamp_to_region(sy, ry_j, l2_geodata_core::REGION_OFFSET_Y);
+                let gz = geo_world.floor_z(sx_i, sy_i, ref_z.round() as i32)?;
+                if (gz as f32 - ref_z).abs() > 64.0
+                    || geo_world.stand_point_walkable(sx_i, sy_i, gz, u32::MAX) == Some(false)
+                {
+                    return None;
+                }
+                Some(gz as f32)
+            };
             let seg_len = (tx - fx).hypot(ty - fy).max(1.0);
             let min_clearance = b.min_walk_clearance();
             let mut cur_z = fz;
             for (idx, &(rx, ry, t0, t1)) in crossed.iter().enumerate() {
-                let eps_t = (1.0 / seg_len).min((t1 - t0) * 0.25);
+                let eps_t = (0.5 / seg_len).min((t1 - t0) * 0.25);
                 let a_t = if idx > 0 { t0 + eps_t } else { t0 };
                 let b_t = if idx + 1 < crossed.len() {
                     t1 - eps_t
@@ -1424,28 +1488,58 @@ fn check_bot_segment_with_world_and_l2g2(
                     } else {
                         cur_z as f32
                     };
-                    let z1 = region
-                        .floor_z_server(x1 as f32, y1 as f32, z1_hint as f32, 64.0)
-                        .map_or(z1_hint as f32, |(gz1, _)| gz1);
-                    if !region
-                        .walk_straight_end_server(
-                            [x0 as f32, y0 as f32, z0],
-                            [x1 as f32, y1 as f32, z1],
-                            min_clearance,
-                        )
-                        .0
-                    {
+                    let z1 = match region.floor_z_server(x1 as f32, y1 as f32, z1_hint as f32, 64.0) {
+                        Some((gz1, tag1))
+                            if tag1.is_walkable() && (gz1 - z1_hint as f32).abs() <= 64.0 =>
+                        {
+                            gz1
+                        }
+                        _ => return SegmentCheck::Blocked,
+                    };
+                    if (x1 - x0).hypot(y1 - y0) >= 1e-2 {
+                        if !region
+                            .walk_straight_end_server(
+                                [x0 as f32, y0 as f32, z0],
+                                [x1 as f32, y1 as f32, z1],
+                                min_clearance,
+                            )
+                            .0
+                        {
+                            return SegmentCheck::Blocked;
+                        }
+                    } else if (z1 - z0).abs() > 64.0 {
                         return SegmentCheck::Blocked;
                     }
                     let probe_h = (min_clearance * 0.5).clamp(4.0, 24.0);
                     let pad_t = (1.5 / seg_len).min(0.25);
                     if idx + 1 < crossed.len() {
+                        let (nrx, nry, _, _) = crossed[idx + 1];
+                        let seam_x = fx + (tx - fx) * t1;
+                        let seam_y = fy + (ty - fy) * t1;
+                        let probe_z1 = if b.get_region(nrx, nry).is_none()
+                            && loaded_regions.contains(&(nrx, nry))
+                        {
+                            let Some(next_sz) = check_l2j_seam_cell(nrx, nry, seam_x, seam_y, z1) else {
+                                return SegmentCheck::Blocked;
+                            };
+                            z1.max(next_sz) + probe_h
+                        } else {
+                            z1 + probe_h
+                        };
                         let s0 = (t1 - pad_t).max(0.0);
                         let s1 = (t1 + pad_t).min(1.0);
                         if region
                             .raycast_server(
-                                [(fx + (tx - fx) * s0) as f32, (fy + (ty - fy) * s0) as f32, z1 + probe_h],
-                                [(fx + (tx - fx) * s1) as f32, (fy + (ty - fy) * s1) as f32, z1 + probe_h],
+                                [
+                                    (fx + (tx - fx) * s0) as f32,
+                                    (fy + (ty - fy) * s0) as f32,
+                                    z1 + probe_h,
+                                ],
+                                [
+                                    (fx + (tx - fx) * s1) as f32,
+                                    (fy + (ty - fy) * s1) as f32,
+                                    probe_z1,
+                                ],
                             )
                             .is_some()
                         {
@@ -1453,12 +1547,33 @@ fn check_bot_segment_with_world_and_l2g2(
                         }
                     }
                     if idx > 0 {
+                        let (prx, pry, _, _) = crossed[idx - 1];
+                        let seam_x = fx + (tx - fx) * t0;
+                        let seam_y = fy + (ty - fy) * t0;
+                        let probe_z0 = if b.get_region(prx, pry).is_none()
+                            && loaded_regions.contains(&(prx, pry))
+                        {
+                            let Some(prev_sz) = check_l2j_seam_cell(prx, pry, seam_x, seam_y, z0) else {
+                                return SegmentCheck::Blocked;
+                            };
+                            z0.max(prev_sz) + probe_h
+                        } else {
+                            (cur_z as f32).max(z0) + probe_h
+                        };
                         let s0 = (t0 - pad_t).max(0.0);
                         let s1 = (t0 + pad_t).min(1.0);
                         if region
                             .raycast_server(
-                                [(fx + (tx - fx) * s0) as f32, (fy + (ty - fy) * s0) as f32, z0 + probe_h],
-                                [(fx + (tx - fx) * s1) as f32, (fy + (ty - fy) * s1) as f32, z0 + probe_h],
+                                [
+                                    (fx + (tx - fx) * s0) as f32,
+                                    (fy + (ty - fy) * s0) as f32,
+                                    probe_z0,
+                                ],
+                                [
+                                    (fx + (tx - fx) * s1) as f32,
+                                    (fy + (ty - fy) * s1) as f32,
+                                    z0 + probe_h,
+                                ],
                             )
                             .is_some()
                         {
@@ -1467,8 +1582,45 @@ fn check_bot_segment_with_world_and_l2g2(
                     }
                     cur_z = f64::from(z1);
                 } else if loaded_regions.contains(&(rx, ry)) {
-                    let x0_i = x0.floor() as i32;
-                    let y0_i = y0.floor() as i32;
+                    let bx0 = if idx == 0 {
+                        fx
+                    } else {
+                        f64::from(clamp_to_region(
+                            fx + (tx - fx) * t0,
+                            rx,
+                            l2_geodata_core::REGION_OFFSET_X,
+                        )) + 0.5
+                    };
+                    let by0 = if idx == 0 {
+                        fy
+                    } else {
+                        f64::from(clamp_to_region(
+                            fy + (ty - fy) * t0,
+                            ry,
+                            l2_geodata_core::REGION_OFFSET_Y,
+                        )) + 0.5
+                    };
+                    let bx1 = if idx + 1 == crossed.len() {
+                        tx
+                    } else {
+                        f64::from(clamp_to_region(
+                            fx + (tx - fx) * t1,
+                            rx,
+                            l2_geodata_core::REGION_OFFSET_X,
+                        )) + 0.5
+                    };
+                    let by1 = if idx + 1 == crossed.len() {
+                        ty
+                    } else {
+                        f64::from(clamp_to_region(
+                            fy + (ty - fy) * t1,
+                            ry,
+                            l2_geodata_core::REGION_OFFSET_Y,
+                        )) + 0.5
+                    };
+                    let z1_exact_hint = fz + (tz - fz) * t1;
+                    let x0_i = clamp_to_region(bx0, rx, l2_geodata_core::REGION_OFFSET_X);
+                    let y0_i = clamp_to_region(by0, ry, l2_geodata_core::REGION_OFFSET_Y);
                     let z0_i = if idx > 0 {
                         let Some(gz0) = geo_world.floor_z(x0_i, y0_i, cur_z.round() as i32) else {
                             return SegmentCheck::Blocked;
@@ -1483,17 +1635,23 @@ fn check_bot_segment_with_world_and_l2g2(
                     } else {
                         cur_z.round() as i32
                     };
-                    let x1_i = x1.floor() as i32;
-                    let y1_i = y1.floor() as i32;
-                    let z1_i = geo_world
-                        .floor_z(x1_i, y1_i, z1_hint.round() as i32)
-                        .unwrap_or(z1_hint.round() as i32);
+                    let x1_i = clamp_to_region(bx1, rx, l2_geodata_core::REGION_OFFSET_X);
+                    let y1_i = clamp_to_region(by1, ry, l2_geodata_core::REGION_OFFSET_Y);
+                    let Some(z1_i) = geo_world.floor_z(x1_i, y1_i, z1_exact_hint.round() as i32) else {
+                        return SegmentCheck::Blocked;
+                    };
+                    if (z1_i as f32 - z1_exact_hint as f32).abs() > 64.0
+                        || geo_world.stand_point_walkable(x1_i, y1_i, z1_i, u32::MAX)
+                            == Some(false)
+                    {
+                        return SegmentCheck::Blocked;
+                    }
                     match geo_world.walk_straight(
-                        x0,
-                        y0,
+                        bx0,
+                        by0,
                         f64::from(z0_i),
-                        x1,
-                        y1,
+                        bx1,
+                        by1,
                         f64::from(z1_i),
                         dyn_barriers,
                     ) {
@@ -1639,9 +1797,56 @@ pub(in crate::game_server) struct LivingWorld {
     shutdown_flushed: bool,
     pub(super) geodata_cache: Option<crate::game_server::geodata::SharedRegionCache>,
     pub(super) geodata_barriers: Option<crate::game_server::geodata::SharedDynamicBarriersHandle>,
+    pub(super) companion_path_fails: HashMap<i64, ((i32, i32, i32), u32)>,
+    companion_path_budget: (i64, usize),
+    snap_retry_state: HashMap<i64, (u32, i64)>,
+    last_barrier_snapshot: Option<(bool, [i32; crate::game_server::geodata::SIEGE_CASTLE_COUNT], u128)>,
     pub(super) shop_places: ShopPlacesRegistry,
     pub(super) crest_pack: super::bot_visuals::BotCrestPack,
     pub(super) clan_crest_cache: HashMap<i64, (i32, i64, i32)>,
+}
+
+impl LivingWorld {
+    pub(super) fn take_companion_path_budget(&mut self, epoch_now: i64) -> bool {
+        let bucket = epoch_now.div_euclid(50);
+        if self.companion_path_budget.0 != bucket {
+            self.companion_path_budget = (bucket, COMPANION_MAX_PATHS_PER_TICK);
+        }
+        if self.companion_path_budget.1 == 0 {
+            return false;
+        }
+        self.companion_path_budget.1 -= 1;
+        true
+    }
+
+    pub(super) fn companion_path_retries_exhausted(
+        &self,
+        bot_id: i64,
+        goal: (i32, i32, i32),
+    ) -> bool {
+        let key = companion_goal_bucket(goal);
+        self.companion_path_fails
+            .get(&bot_id)
+            .is_some_and(|&(prev_key, fails)| prev_key == key && fails >= COMPANION_PATH_MAX_RETRIES)
+    }
+
+    pub(super) fn record_companion_path_fail(
+        &mut self,
+        bot_id: i64,
+        goal: (i32, i32, i32),
+        epoch_now: i64,
+    ) {
+        let key = companion_goal_bucket(goal);
+        let fails = match self.companion_path_fails.get(&bot_id).copied() {
+            Some((prev_key, prev_fails)) if prev_key == key => prev_fails.saturating_add(1),
+            _ => 1,
+        };
+        self.companion_path_fails.insert(bot_id, (key, fails));
+        let backoff = companion_backoff_ms(fails);
+        self.bot_visibility
+            .companion_next_path_ms
+            .insert(bot_id, epoch_now.saturating_add(backoff));
+    }
 }
 
 fn hash64(mut x: u64) -> u64 {
@@ -2396,10 +2601,20 @@ fn apply_spot(bot: &mut BotState, spots: &[BotSpot], salt: u64, relocate_cold: b
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn ensure_town_shop_places(
     shop_places: &mut ShopPlacesRegistry,
     town: &str,
     geodata_cache: Option<&crate::game_server::geodata::SharedRegionCache>,
+) {
+    ensure_town_shop_places_with_l2g2(shop_places, town, geodata_cache, None);
+}
+
+pub(super) fn ensure_town_shop_places_with_l2g2(
+    shop_places: &mut ShopPlacesRegistry,
+    town: &str,
+    geodata_cache: Option<&crate::game_server::geodata::SharedRegionCache>,
+    geodata_barriers: Option<&crate::game_server::geodata::SharedDynamicBarriersHandle>,
 ) {
     if shop_places.is_town_built(town) {
         return;
@@ -2408,21 +2623,33 @@ pub(super) fn ensure_town_shop_places(
         return;
     };
     let raw_xy = candidates_for_town(town);
-    // Always construct a GeodataWorld with static virtual obstacles, then attach
-    // any cached .l2j regions covering this plaza.
+    // Construct a GeodataWorld with static virtual obstacles, then attach any cached
+    // .l2g2 regions (preferred, matching tick_giran_visitors) and fallback .l2j regions.
     let mut tmp_geo = l2_geodata_core::GeodataWorld::new();
     crate::game_server::geodata::register_default_virtual_obstacles(&mut tmp_geo);
-    if let Some(cache) = geodata_cache {
-        let mut needed: HashSet<(i32, i32)> = HashSet::new();
-        for pair in raw_xy.chunks_exact(2) {
-            needed.insert((
-                l2_geodata_core::region_x_of(pair[0]),
-                l2_geodata_core::region_y_of(pair[1]),
-            ));
+    let mut needed: HashSet<(i32, i32)> = HashSet::new();
+    for pair in raw_xy.chunks_exact(2) {
+        needed.insert((
+            l2_geodata_core::region_x_of(pair[0]),
+            l2_geodata_core::region_y_of(pair[1]),
+        ));
+    }
+    let mut l2g2_backend: Option<l2_geodata_core::L2g2Backend> = None;
+    let mut l2g2_keys: HashSet<(i32, i32)> = HashSet::new();
+    if let Some(barriers) = geodata_barriers {
+        for &(rx, ry) in &needed {
+            if let Some(region) = barriers.get_l2g2_region(rx, ry) {
+                let backend = l2g2_backend.get_or_insert_with(l2_geodata_core::L2g2Backend::new);
+                backend.register_shared_region(rx, ry, region);
+                l2g2_keys.insert((rx, ry));
+            }
         }
+    }
+    if let Some(cache) = geodata_cache {
         let regions: Vec<((i32, i32), Arc<l2_geodata_core::RegionData>)> = match cache.lock() {
             Ok(map) => needed
                 .into_iter()
+                .filter(|key| !l2g2_keys.contains(key))
                 .filter_map(|key| map.get(&key).map(|r| (key, Arc::clone(r))))
                 .collect(),
             Err(err) => {
@@ -2441,10 +2668,24 @@ pub(super) fn ensure_town_shop_places(
         let x = pair[0];
         let y = pair[1];
         let mut z = plaza.loc_z;
-        if tmp_geo.stand_point_walkable(x, y, plaza.loc_z, 128) == Some(false) {
+        if tmp_geo.is_in_virtual_obstacle(x, y) {
             continue;
         }
-        if let Some(fz) = tmp_geo.floor_z(x, y, plaza.loc_z) {
+        let cell_l2g2 = l2g2_backend.as_ref().filter(|b| b.has_loaded_region(x, y));
+        let walkable = if let Some(b) = cell_l2g2 {
+            b.stand_point_walkable(x, y, plaza.loc_z, 128, &tmp_geo)
+        } else {
+            tmp_geo.stand_point_walkable(x, y, plaza.loc_z, 128)
+        };
+        if walkable == Some(false) {
+            continue;
+        }
+        let floor_z = if let Some(b) = cell_l2g2 {
+            b.floor_z(x, y, plaza.loc_z)
+        } else {
+            tmp_geo.floor_z(x, y, plaza.loc_z)
+        };
+        if let Some(fz) = floor_z {
             z = fz;
         }
         xyz.push(x);
@@ -2482,6 +2723,7 @@ pub(super) fn make_bot(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -2499,6 +2741,7 @@ fn make_bot_with_class(
     class_id_override: Option<u32>,
     shop_places: Option<&mut ShopPlacesRegistry>,
     geodata_cache: Option<&crate::game_server::geodata::SharedRegionCache>,
+    geodata_barriers: Option<&crate::game_server::geodata::SharedDynamicBarriersHandle>,
 ) -> Option<BotState> {
     let base = base_for_index(local_index as f64, &format!("bot_{seq}"), Some(region))?;
     let base_class_id = class_id_override.unwrap_or(base.class_id.max(0) as u32);
@@ -2661,7 +2904,7 @@ fn make_bot_with_class(
                 continue;
             }
             let slot = if let Some(reg) = shop_places.as_deref_mut() {
-                ensure_town_shop_places(reg, cand, geodata_cache);
+                ensure_town_shop_places_with_l2g2(reg, cand, geodata_cache, geodata_barriers);
                 let owner = format!("spawn:{seq}");
                 let taken = reg.take(cand, &owner);
                 if taken.is_some() {
@@ -2670,7 +2913,7 @@ fn make_bot_with_class(
                 taken
             } else {
                 let mut tmp = ShopPlacesRegistry::new();
-                ensure_town_shop_places(&mut tmp, cand, geodata_cache);
+                ensure_town_shop_places_with_l2g2(&mut tmp, cand, geodata_cache, geodata_barriers);
                 tmp.take(cand, &format!("spawn:{seq}"))
             };
             if let Some(loc) = slot {
@@ -3748,9 +3991,31 @@ impl LivingWorld {
         self.shop_places.reset();
         if self.geodata_cache.is_none() && config.geodata_dir.is_dir() {
             let shared = Arc::new(Mutex::new(HashMap::new()));
-            let mut preload = NativeGeodata::new_with_cache(config.geodata_dir.clone(), Arc::clone(&shared));
+            let barriers = self
+                .geodata_barriers
+                .get_or_insert_with(|| {
+                    let (_, default_masks) =
+                        crate::game_server::geodata::build_siege_castle_barriers();
+                    Arc::new(
+                        crate::game_server::geodata::SharedDynamicBarriers::from_defaults(
+                            default_masks,
+                        ),
+                    )
+                })
+                .clone();
+            let (format, warning) = l2_geodata_core::GeodataFormat::from_env_checked();
+            if let Some(msg) = warning {
+                eprintln!("{msg}");
+            }
+            let mut preload = NativeGeodata::new_with_shared_and_format(
+                config.geodata_dir.clone(),
+                Arc::clone(&shared),
+                barriers,
+                format,
+            );
             // Best-effort cache warm-up for Giran plaza geodata; missing region falls back cleanly.
             let _ = preload.has_region_for(81_920, 148_000);
+            self.tick_geo_format = format;
             self.geodata_cache = Some(shared);
         }
         let mut active_shops = match store.lock() {
@@ -3782,7 +4047,12 @@ impl LivingWorld {
                 }
             };
             if needs_giran_dist {
-                ensure_town_shop_places(&mut self.shop_places, "Giran", self.geodata_cache.as_ref());
+                ensure_town_shop_places_with_l2g2(
+                    &mut self.shop_places,
+                    "Giran",
+                    self.geodata_cache.as_ref(),
+                    self.geodata_barriers.as_ref(),
+                );
                 let active_owners: HashSet<i64> = active_shops.iter().map(|s| s.owner_id).collect();
                 for shop in &active_shops {
                     if shop.lines.is_empty() && !shop.corrupt {
@@ -4034,10 +4304,11 @@ impl LivingWorld {
                             .filter(|t| !t.is_empty())
                             .unwrap_or(&bot.town);
                         if find_plaza(craft_town).is_some() {
-                            ensure_town_shop_places(
+                            ensure_town_shop_places_with_l2g2(
                                 &mut self.shop_places,
                                 craft_town,
                                 self.geodata_cache.as_ref(),
+                                self.geodata_barriers.as_ref(),
                             );
                         }
                         self.shop_places.occupy(
@@ -4049,10 +4320,11 @@ impl LivingWorld {
                     }
                 }
             } else if bot.activity == "merchant" && find_plaza(&bot.town).is_some() {
-                ensure_town_shop_places(
+                ensure_town_shop_places_with_l2g2(
                     &mut self.shop_places,
                     &bot.town,
                     self.geodata_cache.as_ref(),
+                    self.geodata_barriers.as_ref(),
                 );
                 if is_stall_area(&bot.town, f64::from(bot.loc_x), f64::from(bot.loc_y)) {
                     self.shop_places.occupy(
@@ -4556,6 +4828,7 @@ impl LivingWorld {
                 pending.class_id_override,
                 Some(&mut self.shop_places),
                 self.geodata_cache.as_ref(),
+                self.geodata_barriers.as_ref(),
             ) {
                 // Persist initial bot_life_state rows immediately so newly spawned
                 // bots are visible to synchronous SQLite transactions (e.g.
@@ -4825,6 +5098,7 @@ impl LivingWorld {
                 reset_move_progress(bot, now_ms);
             } else if !now_hot {
                 bot.needs_geo_snap = false;
+                self.snap_retry_state.remove(&bot.id);
             }
             if now_hot
                 && bot.needs_geo_snap
@@ -4834,6 +5108,13 @@ impl LivingWorld {
                 && bot.activity != "olympiad"
             {
                 if let Some(gw) = act_geo_world {
+                    let retry_due = self
+                        .snap_retry_state
+                        .get(&bot.id)
+                        .is_none_or(|&(_, next_ms)| now_ms >= next_ms);
+                    if !retry_due {
+                        continue;
+                    }
                     let key = (
                         l2_geodata_core::region_x_of(bot.loc_x),
                         l2_geodata_core::region_y_of(bot.loc_y),
@@ -4842,37 +5123,96 @@ impl LivingWorld {
                     let region_loaded = act_loaded.contains(&key);
                     let in_virtual = gw.is_in_virtual_obstacle(bot.loc_x, bot.loc_y);
                     if region_loaded || in_virtual {
-                        if snap_bot_to_walkable_stand_point_with_l2g2(bot, gw, act_geo_l2g2, act_loaded) {
-                            bot.geo_snap_epoch = bot.geo_snap_epoch.wrapping_add(1);
-                            let move_owned = self.bot_visibility.is_hot_movement_owned(bot.id);
-                            if (bot.target_x, bot.target_y) == old_loc || move_owned {
-                                bot.target_x = bot.loc_x;
-                                bot.target_y = bot.loc_y;
-                                bot.target_z = bot.loc_z;
+                        match snap_bot_to_walkable_stand_point_outcome(
+                            bot,
+                            gw,
+                            act_geo_l2g2,
+                            act_loaded,
+                        ) {
+                            SnapOutcome::Snapped => {
+                                bot.geo_snap_epoch = bot.geo_snap_epoch.wrapping_add(1);
+                                let move_owned = self.bot_visibility.is_hot_movement_owned(bot.id);
+                                if (bot.target_x, bot.target_y) == old_loc || move_owned {
+                                    bot.target_x = bot.loc_x;
+                                    bot.target_y = bot.loc_y;
+                                    bot.target_z = bot.loc_z;
+                                }
+                                if move_owned {
+                                    bot.route.clear();
+                                }
+                                bot.move_from = (bot.loc_x, bot.loc_y, bot.loc_z);
+                                bot.move_started_ms = now_ms;
+                                bot.move_ends_ms = now_ms;
+                                reset_move_progress(bot, now_ms);
+                                bot.needs_geo_snap = false;
+                                self.snap_retry_state.remove(&bot.id);
                             }
-                            if move_owned {
-                                bot.route.clear();
+                            SnapOutcome::AlreadyValid => {
+                                bot.needs_geo_snap = false;
+                                self.snap_retry_state.remove(&bot.id);
                             }
-                            bot.move_from = (bot.loc_x, bot.loc_y, bot.loc_z);
-                            bot.move_started_ms = now_ms;
-                            bot.move_ends_ms = now_ms;
-                            reset_move_progress(bot, now_ms);
-                        }
-                        let post_key = (
-                            l2_geodata_core::region_x_of(bot.loc_x),
-                            l2_geodata_core::region_y_of(bot.loc_y),
-                        );
-                        if act_loaded.contains(&post_key)
-                            || !self.available_geo_regions.contains(&post_key)
-                        {
-                            bot.needs_geo_snap = false;
+                            SnapOutcome::Failed => {
+                                let fails = self
+                                    .snap_retry_state
+                                    .get(&bot.id)
+                                    .map_or(1, |&(f, _)| f.saturating_add(1));
+                                if fails == 1 {
+                                    eprintln!(
+                                        "[living-world] bot {} failed cold->hot geo snap at ({}, {}, {}); retrying",
+                                        bot.id, bot.loc_x, bot.loc_y, bot.loc_z
+                                    );
+                                }
+                                if fails >= SNAP_MAX_RETRIES_BEFORE_TOWN {
+                                    let town = l2_world_data::restart::closest_town(
+                                        bot.loc_x,
+                                        bot.loc_y,
+                                        Some(bot.loc_z),
+                                    );
+                                    let moved_to_town = (bot.loc_x, bot.loc_y)
+                                        != (town.loc_x, town.loc_y);
+                                    if moved_to_town {
+                                        eprintln!(
+                                            "[living-world] bot {} relocating to {} respawn ({}, {}, {}) after {} failed geo snaps",
+                                            bot.id, town.name, town.loc_x, town.loc_y, town.loc_z, fails
+                                        );
+                                        bot.loc_x = town.loc_x;
+                                        bot.loc_y = town.loc_y;
+                                        bot.loc_z = town.loc_z;
+                                        bot.target_x = town.loc_x;
+                                        bot.target_y = town.loc_y;
+                                        bot.target_z = town.loc_z;
+                                        bot.move_from = (town.loc_x, town.loc_y, town.loc_z);
+                                        bot.move_started_ms = now_ms;
+                                        bot.move_ends_ms = now_ms;
+                                        bot.route.clear();
+                                        bot.geo_snap_epoch = bot.geo_snap_epoch.wrapping_add(1);
+                                        reset_move_progress(bot, now_ms);
+                                        self.snap_retry_state.remove(&bot.id);
+                                        // Keep needs_geo_snap armed so the town landing point snaps once loaded.
+                                        bot.needs_geo_snap = true;
+                                    } else {
+                                        self.snap_retry_state.insert(
+                                            bot.id,
+                                            (fails, now_ms.saturating_add(SNAP_RETRY_MAX_MS)),
+                                        );
+                                    }
+                                } else {
+                                    let backoff = SNAP_RETRY_BASE_MS
+                                        .saturating_mul(1i64 << fails.min(5))
+                                        .min(SNAP_RETRY_MAX_MS);
+                                    self.snap_retry_state
+                                        .insert(bot.id, (fails, now_ms.saturating_add(backoff)));
+                                }
+                            }
                         }
                     } else if !self.available_geo_regions.contains(&key) {
                         // Missing region / no-geodata mode: stop polling every tick.
                         bot.needs_geo_snap = false;
+                        self.snap_retry_state.remove(&bot.id);
                     }
                 } else {
                     bot.needs_geo_snap = false;
+                    self.snap_retry_state.remove(&bot.id);
                 }
             }
         }
@@ -5175,6 +5515,17 @@ impl LivingWorld {
         let geo_world = self.tick_geo_world.as_ref();
         let geo_l2g2 = self.tick_geo_l2g2.as_ref();
         let geo_barriers = self.geodata_barriers.as_deref();
+        let cur_barrier_snap = geo_barriers.map(|b| b.snapshot());
+        let barriers_changed = match cur_barrier_snap {
+            Some(snap) => {
+                let changed = self
+                    .last_barrier_snapshot
+                    .is_some_and(|prev| prev != snap);
+                self.last_barrier_snapshot = Some(snap);
+                changed
+            }
+            None => false,
+        };
         let avail_regions = &self.available_geo_regions;
         let loaded_regions = &self.tick_geo_loaded;
         let geo_tx = &self.geodata_tx;
@@ -5196,10 +5547,24 @@ impl LivingWorld {
             }
             let tgt = (bot.target_x, bot.target_y, bot.target_z);
             if now_ms < bot.move_ends_ms && now_ms >= bot.move_started_ms {
-                // Approved legs run to completion without re-running Bresenham
-                // `walk_straight` on linearly interpolated un-snapped coords;
-                // only reject if the destination enters a virtual obstacle.
+                // Approved legs run to completion unless the destination enters a
+                // virtual obstacle or dynamic door/barrier state changed mid-leg.
                 if geo_world.is_some_and(|gw| gw.is_in_virtual_obstacle(tgt.0, tgt.1)) {
+                    hold_or_stop_bot(bot, now_ms);
+                    continue;
+                }
+                if barriers_changed
+                    && let Some(gw) = geo_world
+                    && check_bot_segment_with_world_and_l2g2(
+                        gw,
+                        geo_l2g2,
+                        avail_regions,
+                        loaded_regions,
+                        geo_barriers,
+                        (bot.loc_x, bot.loc_y, bot.loc_z),
+                        tgt,
+                    ) != SegmentCheck::Clear
+                {
                     hold_or_stop_bot(bot, now_ms);
                     continue;
                 }
@@ -5216,18 +5581,32 @@ impl LivingWorld {
                     f64::from(bot.target_z),
                     now_ms as f64,
                 );
-                bot.loc_x = pos.loc_x as i32;
-                bot.loc_y = pos.loc_y as i32;
-                let stepped_z = pos.loc_z as i32;
-                bot.loc_z = geo_world
-                    .and_then(|gw| {
-                        if let Some(b) = geo_l2g2.filter(|b| b.has_loaded_region(bot.loc_x, bot.loc_y)) {
-                            b.floor_z(bot.loc_x, bot.loc_y, stepped_z)
-                        } else {
-                            gw.floor_z(bot.loc_x, bot.loc_y, stepped_z)
-                        }
-                    })
-                    .unwrap_or(stepped_z);
+                let nx = pos.loc_x.round() as i32;
+                let ny = pos.loc_y.round() as i32;
+                let stepped_z = pos.loc_z.round() as i32;
+                let step_key = (
+                    l2_geodata_core::region_x_of(nx),
+                    l2_geodata_core::region_y_of(ny),
+                );
+                let next_z = if let Some(gw) = geo_world
+                    && loaded_regions.contains(&step_key)
+                {
+                    let floor = if let Some(b) = geo_l2g2.filter(|b| b.has_loaded_region(nx, ny)) {
+                        b.floor_z(nx, ny, stepped_z)
+                    } else {
+                        gw.floor_z(nx, ny, stepped_z)
+                    };
+                    let Some(fz) = floor else {
+                        hold_or_stop_bot(bot, now_ms);
+                        continue;
+                    };
+                    fz
+                } else {
+                    stepped_z
+                };
+                bot.loc_x = nx;
+                bot.loc_y = ny;
+                bot.loc_z = next_z;
                 if sample_move_progress_stalled(bot, now_ms) {
                     stop_bot_movement(bot, now_ms);
                     bot.route.clear();
@@ -5259,7 +5638,7 @@ impl LivingWorld {
                 }
                 if (bot.loc_x, bot.loc_y) == (bot.target_x, bot.target_y)
                     && bot.route.is_empty()
-                    && matches!(bot.activity.as_str(), "idle" | "resting" | "shopping")
+                    && matches!(bot.activity.as_str(), "idle" | "resting" | "shopping" | "hunting")
                     && !l2_world_data::restart::closes_towns(bot.karma)
                     && now_ms >= bot.next_ambient_move_ms
                 {
@@ -5299,6 +5678,9 @@ impl LivingWorld {
                             }
                         }
                         bot.next_ambient_move_ms = now_ms.saturating_add(250);
+                        continue;
+                    }
+                    if bot.activity == "hunting" {
                         continue;
                     }
                     if let Some((tx, ty, tz)) = pick_ambient_town_point_with_l2g2(
@@ -8338,10 +8720,11 @@ impl LivingWorld {
             if find_plaza(&target_town).is_none() {
                 continue;
             }
-            ensure_town_shop_places(
+            ensure_town_shop_places_with_l2g2(
                 &mut self.shop_places,
                 &target_town,
                 self.geodata_cache.as_ref(),
+                self.geodata_barriers.as_ref(),
             );
             // Reserve a slot in target_town BEFORE releasing the bot's existing
             // slot so a saturated target plaza never thrashes or drops occupancy.
@@ -8410,10 +8793,11 @@ impl LivingWorld {
         owner_key: &str,
     ) -> Option<l2_bot_ops_core::shop_places::Loc3> {
         find_plaza(town)?;
-        ensure_town_shop_places(
+        ensure_town_shop_places_with_l2g2(
             &mut self.shop_places,
             town,
             self.geodata_cache.as_ref(),
+            self.geodata_barriers.as_ref(),
         );
         let mut rejected_keys: Vec<String> = Vec::new();
         let mut chosen: Option<l2_bot_ops_core::shop_places::Loc3> = None;
@@ -11029,6 +11413,7 @@ mod tests {
                 Some(53),
                 None,
                 None,
+                None,
             )
             .expect("seeded dwarf");
             assert!(
@@ -12880,7 +13265,7 @@ mod tests {
 
         // Spawn Lv 5 hunter -> stays at low-level Talking Island spot.
         let low_h = make_bot_with_class(
-            &world, &spots, &store, 1, "human", 1, Some(5), now, 78, Some(0), Some(&mut reg), None,
+            &world, &spots, &store, 1, "human", 1, Some(5), now, 78, Some(0), Some(&mut reg), None, None,
         )
         .expect("low hunter");
         assert_eq!(low_h.activity, "hunting");
@@ -12889,7 +13274,7 @@ mod tests {
 
         // Spawn Lv 25 hunter -> synced directly to mainland Dion spot.
         let mid_h = make_bot_with_class(
-            &world, &spots, &store, 2, "human", 2, Some(25), now, 78, Some(0), Some(&mut reg), None,
+            &world, &spots, &store, 2, "human", 2, Some(25), now, 78, Some(0), Some(&mut reg), None, None,
         )
         .expect("mid hunter");
         assert_eq!(mid_h.activity, "hunting");
@@ -12898,7 +13283,7 @@ mod tests {
 
         // Spawn Lv 45 hunter -> synced directly to mainland Giran spot.
         let high_h = make_bot_with_class(
-            &world, &spots, &store, 4, "human", 4, Some(45), now, 78, Some(0), Some(&mut reg), None,
+            &world, &spots, &store, 4, "human", 4, Some(45), now, 78, Some(0), Some(&mut reg), None, None,
         )
         .expect("high hunter");
         assert_eq!(high_h.activity, "hunting");
@@ -12907,7 +13292,7 @@ mod tests {
 
         // Spawn Lv 45 merchant (seq=12, non-dwarf -> merchant) -> Giran Plaza stall area.
         let m45 = make_bot_with_class(
-            &world, &spots, &store, 12, "human", 12, Some(45), now, 78, Some(0), Some(&mut reg), None,
+            &world, &spots, &store, 12, "human", 12, Some(45), now, 78, Some(0), Some(&mut reg), None, None,
         )
         .expect("lv45 merchant");
         assert_eq!(m45.activity, "merchant");
@@ -13034,7 +13419,7 @@ mod tests {
         // Lv 45 station-trader merchant (seq=15 -> seat 3 "Dion") persists storeTown
         // and survives migrate_cold_merchants_to_market_towns without eviction to Giran.
         let st_dwarf = make_bot_with_class(
-            &world, &spots, &store, 15, "dwarf", 15, Some(45), now, 78, Some(53), Some(&mut reg), None,
+            &world, &spots, &store, 15, "dwarf", 15, Some(45), now, 78, Some(53), Some(&mut reg), None, None,
         )
         .expect("lv45 station trader");
         assert_eq!(st_dwarf.activity, "merchant");
@@ -13243,6 +13628,7 @@ mod tests {
                 Some(class_id),
                 Some(&mut living.shop_places),
                 None,
+                None,
             )
             .expect("seeded test bot");
             b.activity = "hunting".to_string();
@@ -13300,6 +13686,7 @@ mod tests {
             78,
             Some(0),
             Some(&mut living.shop_places),
+            None,
             None,
         )
         .expect("unpersisted merchant 1");
@@ -13386,6 +13773,7 @@ mod tests {
             78,
             Some(0),
             Some(&mut living.shop_places),
+            None,
             None,
         )
         .expect("sell_ad bot");
@@ -13618,11 +14006,11 @@ mod tests {
         let mut living = LivingWorld::default();
         living.spots = spots.clone();
         let mut seller = make_bot_with_class(
-            &world, &spots, &store, 1, "dwarf", 1, Some(30), now, 78, Some(53), None, None,
+            &world, &spots, &store, 1, "dwarf", 1, Some(30), now, 78, Some(53), None, None, None,
         )
         .expect("seller");
         let mut buyer = make_bot_with_class(
-            &world, &spots, &store, 2, "human", 2, Some(30), now, 78, Some(0), None, None,
+            &world, &spots, &store, 2, "human", 2, Some(30), now, 78, Some(0), None, None, None,
         )
         .expect("buyer");
         seller.adena = 1_000;
@@ -13894,6 +14282,7 @@ mod tests {
             Some(38),
             None,
             None,
+            None,
         )
         .expect("seed Lv39 Dark Mystic");
         assert_eq!(lv39.level, 39);
@@ -13974,6 +14363,7 @@ mod tests {
             1_700_000_000_000,
             80,
             Some(38),
+            None,
             None,
             None,
         )
@@ -17339,23 +17729,23 @@ mod tests {
         }];
         let mut seed_reg = ShopPlacesRegistry::new();
         let mut a = make_bot_with_class(
-            &world, &spots, &store, 1, "human", 1, Some(25), now, 78, Some(4), Some(&mut seed_reg), None,
+            &world, &spots, &store, 1, "human", 1, Some(25), now, 78, Some(4), Some(&mut seed_reg), None, None,
         )
         .expect("bot a");
         let mut b = make_bot_with_class(
-            &world, &spots, &store, 2, "human", 2, Some(26), now, 78, Some(4), Some(&mut seed_reg), None,
+            &world, &spots, &store, 2, "human", 2, Some(26), now, 78, Some(4), Some(&mut seed_reg), None, None,
         )
         .expect("bot b");
         let mut c = make_bot_with_class(
-            &world, &spots, &store, 3, "human", 3, Some(25), now, 78, Some(4), Some(&mut seed_reg), None,
+            &world, &spots, &store, 3, "human", 3, Some(25), now, 78, Some(4), Some(&mut seed_reg), None, None,
         )
         .expect("bot c");
         let mut d = make_bot_with_class(
-            &world, &spots, &store, 4, "human", 4, Some(25), now, 78, Some(4), Some(&mut seed_reg), None,
+            &world, &spots, &store, 4, "human", 4, Some(25), now, 78, Some(4), Some(&mut seed_reg), None, None,
         )
         .expect("bot d");
         let mut e = make_bot_with_class(
-            &world, &spots, &store, 5, "human", 5, Some(25), now, 78, Some(4), Some(&mut seed_reg), None,
+            &world, &spots, &store, 5, "human", 5, Some(25), now, 78, Some(4), Some(&mut seed_reg), None, None,
         )
         .expect("bot e");
         a.activity = "hunting".to_string();
@@ -18200,6 +18590,287 @@ mod tests {
             living.bots[living.by_id[&hunt_c_id]].clan_id,
             living.clans[0].id,
             "positive control: eligible hunter must join existing clan during growth"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hybrid_snap_and_segment_enforce_border_walkability_and_z1_validation() {
+        // Hybrid layout: (17, 25) is .l2g2 (x in [-98304, -65537], y in [229376, 262143]);
+        // (16, 25) is .l2j (x in [-131072, -98305], y in [229376, 262143]).
+        let mut l2g2 = l2_geodata_core::L2g2Backend::new();
+        // Place walkable quad starting 64u east of the border inside (17, 25):
+        // local x in [64, 512], local y in [0, 512], server z = 26.
+        let tris = [
+            [[64.0f32, 0.0, 0.0], [512.0, 0.0, 0.0], [512.0, 512.0, 0.0]],
+            [[64.0f32, 0.0, 0.0], [512.0, 512.0, 0.0], [64.0, 512.0, 0.0]],
+        ];
+        let quads = [(4u16, 0u16, 32u16, 32u16, 0i16, 0u8)];
+        let reg_17_25 = crate::game_server::siege::tests::build_synthetic_server_l2g2(
+            17,
+            25,
+            &tris,
+            &quads,
+            0,
+        );
+        l2g2.register_shared_region(17, 25, Arc::clone(&reg_17_25));
+
+        let mut gw = l2_geodata_core::GeodataWorld::new();
+        crate::game_server::geodata::register_default_virtual_obstacles(&mut gw);
+        let z26 = 26i16.to_le_bytes();
+        let l2j_reg = Arc::new(
+            l2_geodata_core::RegionData::new(vec![0i32; 65_536], vec![0u8, z26[0], z26[1]])
+                .unwrap(),
+        );
+        gw.register_shared_region(16, 25, l2j_reg).unwrap();
+        let avail = HashSet::from([(16, 25), (17, 25)]);
+        let loaded = avail.clone();
+
+        // CR-06 (.l2g2 -> .l2j): bot stranded off-mesh near the western edge of 17_25
+        // outside the synthetic quad searches across into 16_25 .l2j and snaps cleanly.
+        let mut bot = cold_progress_bot(10, 10.0, 10.0, 1.0);
+        bot.loc_x = -98_296;
+        bot.loc_y = 229_500;
+        bot.loc_z = 26;
+        // Use a separate 17_25 .l2g2 with no quads and one far dummy tri so BVH is valid
+        // while nearest_walkable_point and floor_z return None near the border.
+        let far_dummy_tris = [[[30_000.0f32, 30_000.0, -10_000.0], [30_010.0, 30_000.0, -10_000.0], [30_000.0, 30_010.0, -10_000.0]]];
+        let mut empty_l2g2 = l2_geodata_core::L2g2Backend::new();
+        let empty_reg = crate::game_server::siege::tests::build_synthetic_server_l2g2(
+            17,
+            25,
+            &far_dummy_tris,
+            &[],
+            0,
+        );
+        empty_l2g2.register_shared_region(17, 25, empty_reg);
+        assert_eq!(
+            snap_bot_to_walkable_stand_point_outcome(&mut bot, &gw, Some(&empty_l2g2), &loaded),
+            SnapOutcome::Snapped
+        );
+        assert!(
+            bot.loc_x < -98_304,
+            "CR-06: off-mesh .l2g2 bot near border must snap across into loaded .l2j neighbor"
+        );
+        assert_eq!(bot.loc_z, 26);
+
+        // CR-06 (.l2j -> .l2g2): bot in an unwalkable .l2j region near border snaps into 17_25 .l2g2.
+        let mut gw_wall = l2_geodata_core::GeodataWorld::new();
+        let wall_idx = vec![0i32; 65_536];
+        let z526 = 526i16.to_le_bytes();
+        let wall_bytes = vec![0u8, z526[0], z526[1]];
+        gw_wall
+            .register_shared_region(
+                16,
+                25,
+                Arc::new(l2_geodata_core::RegionData::new(wall_idx, wall_bytes).unwrap()),
+            )
+            .unwrap();
+        let mut bot_from_l2j = cold_progress_bot(10, 10.0, 10.0, 1.0);
+        bot_from_l2j.loc_x = -98_320;
+        bot_from_l2j.loc_y = 229_500;
+        bot_from_l2j.loc_z = 26;
+        assert_eq!(
+            snap_bot_to_walkable_stand_point_outcome(&mut bot_from_l2j, &gw_wall, Some(&l2g2), &loaded),
+            SnapOutcome::Snapped
+        );
+        assert!(
+            bot_from_l2j.loc_x >= -98_304,
+            "CR-06: blocked .l2j bot near border must snap across into walkable .l2g2 neighbor"
+        );
+
+        // BA-02: crossing from .l2j (16_25) into .l2g2 (17_25) where z1 has no floor_z must block
+        // (never fall back to raw z1_hint), and negative Talking Island coordinates clamp properly.
+        assert_eq!(
+            check_bot_segment_with_world_and_l2g2(
+                &gw,
+                Some(&empty_l2g2),
+                &avail,
+                &loaded,
+                None,
+                (-98_400, 229_500, 26),
+                (-98_200, 229_500, 26),
+            ),
+            SegmentCheck::Blocked,
+            "BA-02: missing .l2g2 z1 floor must return Blocked instead of falling back to z1_hint"
+        );
+        // Positive control: crossing into the walkable 17_25 .l2g2 seam cell works cleanly.
+        let full_tris = [
+            [[0.0f32, 0.0, 0.0], [512.0, 0.0, 0.0], [512.0, 512.0, 0.0]],
+            [[0.0f32, 0.0, 0.0], [512.0, 512.0, 0.0], [0.0, 512.0, 0.0]],
+        ];
+        let full_quads = [(0u16, 0u16, 32u16, 32u16, 0i16, 0u8)];
+        let mut full_l2g2 = l2_geodata_core::L2g2Backend::new();
+        full_l2g2.register_shared_region(
+            17,
+            25,
+            crate::game_server::siege::tests::build_synthetic_server_l2g2(
+                17,
+                25,
+                &full_tris,
+                &full_quads,
+                0,
+            ),
+        );
+        assert_eq!(
+            check_bot_segment_with_world_and_l2g2(
+                &gw,
+                Some(&full_l2g2),
+                &avail,
+                &loaded,
+                None,
+                (-98_400, 229_500, 26),
+                (-98_200, 229_500, 26),
+            ),
+            SegmentCheck::Clear,
+            "BA-02: matching walkable hybrid seam at negative Talking Island coords must clear"
+        );
+    }
+
+    #[test]
+    fn ensure_town_shop_places_uses_l2g2_barriers_for_walkability() {
+        let Some(plaza) = find_plaza("Giran") else {
+            return;
+        };
+        let raw_xy = candidates_for_town("Giran");
+        assert!(raw_xy.len() >= 2);
+        let rx = l2_geodata_core::region_x_of(raw_xy[0]);
+        let ry = l2_geodata_core::region_y_of(raw_xy[1]);
+        let (_, default_masks) = crate::game_server::geodata::build_siege_castle_barriers();
+        let barriers = Arc::new(
+            crate::game_server::geodata::SharedDynamicBarriers::from_defaults(default_masks),
+        );
+        // Empty .l2g2 region (one far dummy tri for valid BVH) rejects every plaza slot inside (rx, ry).
+        let far_dummy_tris = [[[30_000.0f32, 30_000.0, -10_000.0], [30_010.0, 30_000.0, -10_000.0], [30_000.0, 30_010.0, -10_000.0]]];
+        let empty_reg = crate::game_server::siege::tests::build_synthetic_server_l2g2(
+            rx as u8,
+            ry as u8,
+            &far_dummy_tris,
+            &[],
+            0,
+        );
+        barriers.insert_l2g2_region(rx, ry, empty_reg);
+        let mut with_l2g2 = ShopPlacesRegistry::new();
+        ensure_town_shop_places_with_l2g2(&mut with_l2g2, "Giran", None, Some(&barriers));
+        let mut without_l2g2 = ShopPlacesRegistry::new();
+        ensure_town_shop_places(&mut without_l2g2, "Giran", None);
+        assert!(
+            with_l2g2.free_count("Giran") < without_l2g2.free_count("Giran"),
+            "BA-01: ensure_town_shop_places_with_l2g2 must reject off-mesh .l2g2 plaza slots (plaza_z={})",
+            plaza.loc_z
+        );
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn active_leg_stops_on_barrier_change_and_failed_snap_retries_then_relocates() {
+        let (dir, store, world) = temp_dir("ba03_ba04");
+        let mut cfg = SimulationConfig::default();
+        cfg.bot_population.enabled = false;
+        cfg.clan_simulation.enabled = false;
+        cfg.sieges.enabled = false;
+        cfg.seven_signs.enabled = false;
+        cfg.clan_wars.enabled = false;
+
+        let (_, default_masks) = crate::game_server::geodata::build_siege_castle_barriers();
+        let barriers = Arc::new(
+            crate::game_server::geodata::SharedDynamicBarriers::from_defaults(default_masks),
+        );
+        let mut living = LivingWorld::default();
+        living.initialized = true;
+        living.geodata_barriers = Some(Arc::clone(&barriers));
+        living.next_wave_ms = i64::MAX;
+        living.next_persist_ms = i64::MAX;
+        living.next_party_ms = i64::MAX;
+        living.next_clan_review_ms = i64::MAX;
+        living.next_raid_review_ms = i64::MAX;
+        living.next_market_ms = i64::MAX;
+        living.next_siege_tick_ms = i64::MAX;
+
+        // BA-04: completely unwalkable .l2g2 region (one far dummy tri for valid BVH) keeps needs_geo_snap
+        // armed with backoff before relocating to closest town on retry #3.
+        let far_dummy_tris = [[[30_000.0f32, 30_000.0, -10_000.0], [30_010.0, 30_000.0, -10_000.0], [30_000.0, 30_010.0, -10_000.0]]];
+        let empty_reg = crate::game_server::siege::tests::build_synthetic_server_l2g2(
+            20,
+            18,
+            &far_dummy_tris,
+            &[],
+            0,
+        );
+        let mut l2g2 = l2_geodata_core::L2g2Backend::new();
+        l2g2.register_shared_region(20, 18, empty_reg);
+        let mut gw = l2_geodata_core::GeodataWorld::new();
+        crate::game_server::geodata::register_default_virtual_obstacles(&mut gw);
+        living.tick_geo_world = Some(gw);
+        living.tick_geo_l2g2 = Some(l2g2);
+        living.tick_geo_format = l2_geodata_core::GeodataFormat::L2g2;
+        living.tick_geo_loaded.insert((20, 18));
+        living.tick_geo_l2g2_loaded.insert((20, 18));
+        living.available_geo_regions.insert((20, 18));
+
+        let mut trapped = cold_progress_bot(10, 10.0, 10.0, 1.0);
+        trapped.id = 77;
+        trapped.phase = "cold".to_string();
+        trapped.activity = "hunting".to_string();
+        trapped.loc_x = 1_000;
+        trapped.loc_y = 1_000;
+        trapped.loc_z = 26;
+        trapped.target_x = 1_000;
+        trapped.target_y = 1_000;
+        trapped.target_z = 26;
+        trapped.next_resolve_ms = i64::MAX;
+        living.add_bot(trapped);
+
+        living.tick(&world, &cfg, &store, 10_000, &[(900_001, 1_000.0, 1_000.0)]);
+        assert!(
+            living.bots[0].needs_geo_snap,
+            "BA-04: failed cold->hot snap must NOT permanently clear needs_geo_snap"
+        );
+        // Fail #2 after 2s backoff.
+        living.tick(&world, &cfg, &store, 12_500, &[(900_001, 1_000.0, 1_000.0)]);
+        assert!(living.bots[0].needs_geo_snap);
+        assert_eq!((living.bots[0].loc_x, living.bots[0].loc_y), (1_000, 1_000));
+        // Fail #3 after 4s backoff relocates bot to closest town respawn.
+        living.tick(&world, &cfg, &store, 17_000, &[(900_001, 1_000.0, 1_000.0)]);
+        assert_ne!(
+            (living.bots[0].loc_x, living.bots[0].loc_y),
+            (1_000, 1_000),
+            "BA-04: repeated failed snaps must relocate trapped bot to closest town respawn"
+        );
+
+        // BA-03: active leg holds when dynamic barrier snapshot changes or floor_z returns None.
+        let mut runner = cold_progress_bot(10, 10.0, 10.0, 1.0);
+        runner.id = 88;
+        runner.phase = "hot".to_string();
+        runner.activity = "hunting".to_string();
+        runner.loc_x = 1_000;
+        runner.loc_y = 1_000;
+        runner.loc_z = 26;
+        runner.move_from = (1_000, 1_000, 26);
+        runner.target_x = 2_000;
+        runner.target_y = 1_000;
+        runner.target_z = 26;
+        runner.move_started_ms = 17_000;
+        runner.move_ends_ms = 27_000;
+        runner.next_resolve_ms = i64::MAX;
+        living.bots.clear();
+        living.by_id.clear();
+        living.add_bot(runner);
+        living.tick(&world, &cfg, &store, 18_000, &[(900_001, 1_000.0, 1_000.0)]);
+        assert_eq!(
+            living.bots[0].move_ends_ms, 18_000,
+            "BA-03: missing floor_z inside a loaded region must hold/stop active leg"
+        );
+        assert_eq!((living.bots[0].loc_x, living.bots[0].loc_y), (1_000, 1_000));
+
+        // Barrier-change check: bump garden_closed while region (20, 18) is loaded -> segment re-validated.
+        living.bots[0].move_started_ms = 18_000;
+        living.bots[0].move_ends_ms = 28_000;
+        barriers.set_garden_closed(true);
+        living.tick(&world, &cfg, &store, 19_000, &[(900_001, 1_000.0, 1_000.0)]);
+        assert_eq!(
+            living.bots[0].move_ends_ms, 19_000,
+            "BA-03: mid-leg barrier change must re-validate and hold blocked leg"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -23,7 +23,7 @@ pub use backend::{
     AbShadowStats, GeodataBackend, GeodataFormat, L2G2_DISMOUNT_SEARCH_RADIUS,
     L2G2_FLOOR_PROBE_UP, L2G2_LOS_EYE_OFFSET, L2G2_MIN_WALK_CLEARANCE, L2g2Backend,
     L2g2WithBarriers, LegacyL2jBackend, SHADOW_SAMPLE_CAP, ShadowMismatchSample, ShadowOp,
-    collect_crossed_regions,
+    collect_crossed_regions, los_eye_offset_for_size,
 };
 pub use l2g2_core::{DismountOutcome, L2g2Region, SERVER_Z_OFFSET, SurfaceTag};
 
@@ -267,9 +267,10 @@ fn js_to_i32(v: f64) -> i32 {
     if !v.is_finite() || v == 0.0 {
         return 0;
     }
-    let t = v.trunc();
-    // Matches ECMA-262 ToInt32 (modulo 2^32, signed).
-    let rem = t.rem_euclid(4294967296.0) as u32;
+    // Use floor (matching world_coord_to_i32 / region shifts) so negative
+    // fractional coordinates never truncate across a 16u cell or 32768u seam.
+    let f = v.floor();
+    let rem = f.rem_euclid(4294967296.0) as u32;
     rem as i32
 }
 
@@ -2956,7 +2957,7 @@ impl GeodataWorld {
                     error2 -= cells_y;
                 }
             } else {
-                if sz == tz {
+                if (tz - sz) * step_z <= 0.0 {
                     break;
                 }
                 sz += step_z;
@@ -5196,5 +5197,36 @@ mod tests {
                 FindPathOutcome::Found { .. }
             ), "bit {other_bit} must leave path through bit {bit} open");
         }
+    }
+
+    #[test]
+    fn js_to_i32_floors_negative_fractional_world_coords() {
+        assert_eq!(js_to_i32(-65_536.25), -65_537);
+        assert_eq!(js_to_i32(-65_536.25) >> 4, -4_097);
+        assert_eq!(region_x_of(js_to_i32(-65_536.25)), 17);
+        assert_eq!(js_to_i32(-0.001), -1);
+        assert_eq!(js_to_i32(-16.5), -17);
+        assert_eq!(js_to_i32(-98_304.5), -98_305);
+        assert_eq!(js_to_i32(-65_536.0), -65_536);
+        assert_eq!(js_to_i32(12.9), 12);
+        assert_eq!(js_to_i32(0.0), 0);
+        assert_eq!(js_to_i32(-0.0), 0);
+        assert_eq!(js_to_i32(f64::NAN), 0);
+        assert_eq!(js_to_i32(f64::INFINITY), 0);
+    }
+
+    #[test]
+    fn has_line_of_sight_major_z_non_integer_target_terminates_cleanly() {
+        let mut world = GeodataWorld::new();
+        let _ = world.register_missing_region(20, 18);
+        let barriers = DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+        assert_eq!(
+            world.has_line_of_sight(8.0, 8.0, 0.0, 80.0, 8.0, 120.5, barriers),
+            LosOutcome::Result(true)
+        );
     }
 }

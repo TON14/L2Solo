@@ -4431,24 +4431,24 @@ mod tests {
         state.sim.config.olympiad.pre_notice_seconds = 0;
         state.sim.config.olympiad.min_participants = 2;
         let a = seed_player(
-            &runtime, &mut state, 1, "headless_1", "HeadlessChar1", 76, 88, -96_041.0, 261_133.0, -3_484.0,
+            &runtime, &mut state, 1, "headless_1", "HeadlessChar1", 76, 88, -96_048.0, 261_194.0, -3_624.0,
         );
         let b = seed_player(
-            &runtime, &mut state, 2, "headless_2", "HeadlessChar2", 76, 88, -96_041.0, 261_133.0, -3_484.0,
+            &runtime, &mut state, 2, "headless_2", "HeadlessChar2", 76, 88, -96_048.0, 261_194.0, -3_624.0,
         );
         let outsider = seed_player(
-            &runtime, &mut state, 3, "headless_3", "HeadlessChar3", 76, 88, -96_041.0, 261_133.0, -3_484.0,
+            &runtime, &mut state, 3, "headless_3", "HeadlessChar3", 76, 88, -96_048.0, 261_194.0, -3_624.0,
         );
         let mut out = Vec::new();
         grant_noblesse_if_eligible(&runtime.world_data, &runtime.store, &mut state, 1, 75, true, &mut out).unwrap();
         grant_noblesse_if_eligible(&runtime.world_data, &runtime.store, &mut state, 2, 75, true, &mut out).unwrap();
         // Move Grand Olympiad Manager near dock so registration passes talk-distance guard.
         if let Some(npc) = state.npc_world.npcs.get_mut(&mgr_obj) {
-            npc.home_x = -96_041;
-            npc.home_y = 261_133;
-            npc.home_z = -3_484;
+            npc.home_x = -96_048;
+            npc.home_y = 261_194;
+            npc.home_z = -3_624;
         }
-        let _ = state.hot_world.set_position(mgr_obj, -96_041.0, 261_133.0, -3_484.0);
+        let _ = state.hot_world.set_position(mgr_obj, -96_048.0, 261_194.0, -3_624.0);
         set_talk(&mut state, 1, mgr_obj, GRAND_OLYMPIAD_MANAGER_NPC_ID, "Grand Olympiad Manager");
         handle_bypass_olympiad(&runtime, &mut state, 1, &["olympiad", "register-nonclassed"], &mut out);
         assert!(is_queued(&state, a));
@@ -4523,7 +4523,7 @@ mod tests {
         let ret_a = state.sim.olympiad.matches[0].return_a;
         assert_eq!(
             (ret_a.0, ret_a.1, ret_a.2),
-            (-96_041, 261_133, -3_484),
+            (-96_048, 261_194, -3_624),
             "return_a must be dry-land TI dock kick_pos, not mid-ocean boat coords"
         );
         let (ax, ay, az, _, _, _, _, _, _) = OLYMPIAD_STADIUMS[0];

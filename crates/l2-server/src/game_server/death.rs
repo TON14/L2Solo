@@ -450,10 +450,15 @@ pub(super) fn on_player_died(
         ch_before.loc_y = ky;
         ch_before.loc_z = kz;
     }
-    super::siege::on_player_died_with_store(Some(store), state, conn_id, outbound);
+    if let Some((kx, ky, kz)) =
+        super::siege::on_player_died_with_store(Some(store), state, conn_id, outbound)
+    {
+        ch_before.loc_x = kx;
+        ch_before.loc_y = ky;
+        ch_before.loc_z = kz;
+    }
     super::rift::on_player_died(state, char_id);
     super::sepulchers::on_player_died(state, char_id);
-    super::summon::force_dismount_if_mounted_with_store(Some(store), state, conn_id, outbound);
 
     // 1. Derive the C4/JS death-penalty context from live state (`arena` uses
     // Giran Arena bounds). Duel, event, festival, PvP-zone, killer-siege-NPC

@@ -83,9 +83,6 @@ fn roll_reward_groups(
 
 /// Picks a point in the 50-radius scatter circle (`SpeckMath.Circle`): the RNG
 /// draw order is angle then radius, then integer rounding of both coordinates.
-/// Known simplification: JS `NpcRewards.spawnGroundDrop` additionally runs a
-/// geodata straight-move landing check; the native hot path scatters at the
-/// corpse Z without geodata, so a drop can land inside an obstacle/water tile.
 fn scatter_point(x: i32, y: i32, rng: &mut impl ColdRng) -> (i32, i32) {
     let out = scatter_drop_point(
         x,
@@ -95,6 +92,46 @@ fn scatter_point(x: i32, y: i32, rng: &mut impl ColdRng) -> (i32, i32) {
         DropScatterOrder::NativeAngleRadius,
     );
     (out.x, out.y)
+}
+
+/// Validates a corpse loot scatter point against loaded geodata so drops never
+/// land behind walls, inside virtual obstacles, on non-walkable tiles, or in
+/// static water. Falls back to the corpse coordinates when blocked or invalid.
+fn resolve_drop_landing_point(
+    geodata: &mut super::geodata::NativeGeodata,
+    corpse: (i32, i32, i32),
+    scatter_xy: (i32, i32),
+) -> (i32, i32, i32) {
+    if !geodata.has_region_for(corpse.0, corpse.1)
+        && !geodata.has_region_for(scatter_xy.0, scatter_xy.1)
+    {
+        return (scatter_xy.0, scatter_xy.1, corpse.2);
+    }
+    let start_z = geodata
+        .floor_z(corpse.0, corpse.1, corpse.2)
+        .unwrap_or(corpse.2);
+    let target_z = geodata
+        .floor_z(scatter_xy.0, scatter_xy.1, start_z)
+        .unwrap_or(start_z);
+    let (reached, (cx, cy, cz)) = geodata.walk_straight_end(
+        (corpse.0, corpse.1, start_z),
+        (scatter_xy.0, scatter_xy.1, target_z),
+    );
+    if !reached
+        || geodata.is_in_virtual_obstacle(cx, cy)
+        || !geodata.is_walkable_stand_point(cx, cy, cz)
+        || geodata.is_in_static_water(cx, cy, cz)
+    {
+        return corpse;
+    }
+    let final_z = geodata.floor_z(cx, cy, cz).unwrap_or(cz);
+    if !geodata.is_walkable_stand_point(cx, cy, final_z)
+        || geodata.is_in_virtual_obstacle(cx, cy)
+        || geodata.is_in_static_water(cx, cy, final_z)
+    {
+        return corpse;
+    }
+    (cx, cy, final_z)
 }
 
 /// Resolves ground-item metadata from the item wire table (falling back to
@@ -316,10 +353,15 @@ pub(super) fn on_npc_killed(
         }
         let (name, stackable, mass) = dropped_item_meta(world_data, drop.item_id);
         for amount in drop_instances(drop.amount, stackable) {
-            let (drop_x, drop_y) = {
+            let (raw_drop_x, raw_drop_y) = {
                 let mut scatter_rng = FnRng(|| state.npc_world.rng.next_f64());
                 scatter_point(npc_x, npc_y, &mut scatter_rng)
             };
+            let (drop_x, drop_y, drop_z) = resolve_drop_landing_point(
+                &mut state.geodata,
+                (npc_x, npc_y, npc_z),
+                (raw_drop_x, raw_drop_y),
+            );
             super::ground_items::spawn_ground_item_and_notify(
                 state,
                 Some(conn_id),
@@ -332,7 +374,7 @@ pub(super) fn on_npc_killed(
                 mass,
                 drop_x,
                 drop_y,
-                npc_z,
+                drop_z,
                 outbound,
             );
         }
@@ -1517,5 +1559,21 @@ mod tests {
             spawn_item_bodies(&out_mob).is_empty(),
             "regular sepulcher wave mob must not broadcast SpawnItem"
         );
+    }
+
+    #[test]
+    fn resolve_drop_landing_point_falls_back_to_corpse_on_wall() {
+        let mut geo = geodata::NativeGeodata::new(std::path::PathBuf::new());
+        // Region (20, 18) covers (0..32768, 0..32768); wall at x in [256, 384), y in [0, 128), z=200.
+        let (idx, bytes) = geodata::NativeGeodata::test_region_with_wall_block(-200, 200, 300, 100);
+        geo.register_test_region(20, 18, idx, bytes).unwrap();
+
+        // Clear flat floor scatter lands at target X/Y snapped to floor Z.
+        let clear = resolve_drop_landing_point(&mut geo, (150, 400, -190), (190, 400));
+        assert_eq!(clear, (190, 400, -200));
+
+        // Scatter across the solid wall block falls back to the corpse position.
+        let blocked = resolve_drop_landing_point(&mut geo, (240, 100, -200), (285, 100));
+        assert_eq!(blocked, (240, 100, -200));
     }
 }

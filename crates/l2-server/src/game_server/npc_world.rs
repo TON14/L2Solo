@@ -495,6 +495,8 @@ pub(super) struct NpcWorld {
     /// Consecutive pathfinding failures per engaged NPC (`>10` raid anti-glitch
     /// teleport when `<1000u`, `>16` normal target drop).
     pub npc_pathfind_fails: HashMap<u32, u32>,
+    /// Per-NPC pathfind retry backoff (`npc_id -> (consecutive_fails, next_retry_ms)`).
+    pub npc_repath_backoff: HashMap<u32, (u32, u64)>,
     /// Next timestamp (ms) when a regular raid boss rolls `RandomizeAttackDesire` (60s).
     pub npc_next_randomize_hate_ms: HashMap<u32, u64>,
     /// Next timestamp (ms) when a regular raid minion runs its 2s follow/randomize timer.
@@ -588,6 +590,7 @@ impl NpcWorld {
             npc_last_debuff_at_ms: HashMap::new(),
             social_assist_spawn_at_ms: HashMap::new(),
             npc_pathfind_fails: HashMap::new(),
+            npc_repath_backoff: HashMap::new(),
             npc_next_randomize_hate_ms: HashMap::new(),
             npc_next_minion_timer_ms: HashMap::new(),
             npc_sight_history: HashMap::new(),
@@ -630,6 +633,7 @@ impl NpcWorld {
         self.npc_last_debuff_at_ms.clear();
         self.social_assist_spawn_at_ms.clear();
         self.npc_pathfind_fails.clear();
+        self.npc_repath_backoff.clear();
         self.npc_next_randomize_hate_ms.clear();
         self.npc_next_minion_timer_ms.clear();
         self.npc_sight_history.clear();
@@ -682,6 +686,7 @@ impl NpcWorld {
         self.npc_last_debuff_at_ms.remove(&npc_id);
         self.social_assist_spawn_at_ms.remove(&npc_id);
         self.npc_pathfind_fails.remove(&npc_id);
+        self.npc_repath_backoff.remove(&npc_id);
         self.npc_next_randomize_hate_ms.remove(&npc_id);
         self.npc_next_minion_timer_ms.remove(&npc_id);
         self.npc_sight_history.remove(&npc_id);
@@ -1663,8 +1668,9 @@ pub(super) fn point_in_polygon(x: f64, y: f64, bounds: &[NpcTerritoryBound]) -> 
 }
 
 /// Samples a random `(x, y, z)` inside a spawn territory polygon, validating
-/// against loaded geodata (`floor_z` inside `[min_z, max_z]`) with bounded
-/// retries when a geodata handle is provided.
+/// against loaded geodata (`floor_z` inside `[min_z, max_z]`, walkable stand
+/// point, outside virtual obstacles and static water) with bounded retries and
+/// `nearest_walkable_point` fallback when a geodata handle is provided.
 pub(super) fn sample_territory_point(
     bounds: &[NpcTerritoryBound],
     mut geodata: Option<&mut super::geodata::NativeGeodata>,
@@ -1676,12 +1682,32 @@ pub(super) fn sample_territory_point(
     let min_z = bounds.iter().map(|b| b.min_z).min().unwrap_or(bounds[0].min_z);
     let max_z = bounds.iter().map(|b| b.max_z).max().unwrap_or(bounds[0].max_z);
     let z = l2_world_data::spawn::resolve_territory_spawn_z(max_z, None);
+    let snap_fallback = |geo: &mut super::geodata::NativeGeodata, x: i32, y: i32, hint_z: i32| {
+        let base_z = geo.floor_z(x, y, hint_z).unwrap_or(hint_z);
+        if geo.is_in_virtual_obstacle(x, y)
+            || geo.is_in_static_water(x, y, base_z)
+            || !geo.is_walkable_stand_point(x, y, base_z)
+        {
+            if let Some((nx, ny, nz)) = geo.nearest_walkable_point(x, y, base_z) {
+                if !geo.is_in_virtual_obstacle(nx, ny)
+                    && !geo.is_in_static_water(nx, ny, nz)
+                    && geo.is_walkable_stand_point(nx, ny, nz)
+                {
+                    return (nx, ny, nz);
+                }
+            }
+        }
+        (x, y, base_z)
+    };
     if bounds.len() < 3 {
-        let gz = geodata
-            .as_deref_mut()
-            .and_then(|g| g.floor_z(bounds[0].loc_x, bounds[0].loc_y, z))
-            .unwrap_or(z);
-        return (bounds[0].loc_x, bounds[0].loc_y, gz);
+        let bx = bounds[0].loc_x;
+        let by = bounds[0].loc_y;
+        if let Some(geo) = geodata.as_deref_mut() {
+            if geo.has_region_for(bx, by) {
+                return snap_fallback(geo, bx, by, z);
+            }
+        }
+        return (bx, by, z);
     }
 
     let mut min_x = i32::MAX;
@@ -1707,11 +1733,16 @@ pub(super) fn sample_territory_point(
             if let Some(geo) = geodata.as_deref_mut() {
                 if geo.has_region_for(ix, iy) {
                     if let Some(gz) = geo.floor_z(ix, iy, z) {
-                        if gz >= min_z && gz <= max_z {
+                        if gz >= min_z
+                            && gz <= max_z
+                            && !geo.is_in_virtual_obstacle(ix, iy)
+                            && !geo.is_in_static_water(ix, iy, gz)
+                            && geo.is_walkable_stand_point(ix, iy, gz)
+                        {
                             return (ix, iy, gz);
                         }
                         if first_poly.is_none() {
-                            first_poly = Some((ix, iy, z));
+                            first_poly = Some((ix, iy, gz));
                         }
                         continue;
                     }
@@ -1724,8 +1755,13 @@ pub(super) fn sample_territory_point(
             return (ix, iy, z);
         }
     }
-    if let Some(pt) = first_poly {
-        return pt;
+    if let Some((fx, fy, fz)) = first_poly {
+        if let Some(geo) = geodata.as_deref_mut() {
+            if geo.has_region_for(fx, fy) {
+                return snap_fallback(geo, fx, fy, fz);
+            }
+        }
+        return (fx, fy, fz);
     }
 
     // Fallback to vertex centroid if polygon is degenerate.
@@ -1736,7 +1772,14 @@ pub(super) fn sample_territory_point(
         sy += i64::from(b.loc_y);
     }
     let count = bounds.len() as i64;
-    ((sx / count) as i32, (sy / count) as i32, z)
+    let cx = (sx / count) as i32;
+    let cy = (sy / count) as i32;
+    if let Some(geo) = geodata.as_deref_mut() {
+        if geo.has_region_for(cx, cy) {
+            return snap_fallback(geo, cx, cy, z);
+        }
+    }
+    (cx, cy, z)
 }
 
 /// Castle default teleporters (`12325..=12341`) carry canonical `Monster`
@@ -4370,7 +4413,6 @@ fn start_npc_walk(
         return false;
     }
     if state.geodata.has_region_for(ix, iy)
-        && state.geodata.has_region_for(dx, dy)
         && !state
             .geodata
             .can_walk_straight((ix, iy, iz), (dx, dy, dz))
@@ -4665,8 +4707,16 @@ pub(super) fn npc_return_home_step(
     let (away, dest_x, dest_y, _) =
         compute_wander_destination(nx, ny, nz, hx, hy, 0.5, dist_home.max(WANDER_AWAY_THRESHOLD));
     let (tx, ty) = if away { (dest_x, dest_y) } else { (hx, hy) };
+    let tx_i = f64_to_i32(tx);
+    let ty_i = f64_to_i32(ty);
+    let nz_i = f64_to_i32(nz);
+    let tz = if state.geodata.has_region_for(tx_i, ty_i) {
+        f64::from(state.geodata.floor_z(tx_i, ty_i, nz_i).unwrap_or(f64_to_i32(hz)))
+    } else {
+        hz
+    };
     let walk_spd = npc.template.walk_spd;
-    start_npc_walk(state, npc_id, nx, ny, nz, tx, ty, hz, walk_spd, outbound)
+    start_npc_walk(state, npc_id, nx, ny, nz, tx, ty, tz, walk_spd, outbound)
 }
 
 /// Bounded 1 Hz idle NPC wander and return-home sweep (`npc.ai.wander_return`).
@@ -4809,7 +4859,7 @@ pub(super) fn tick_npc_wander(
         let rand_offset = state.npc_world.rng.next_f64();
         let (computed_away, dest_x, dest_y, _) =
             compute_wander_destination(nx, ny, nz, hx, hy, rand_offset, WANDER_AWAY_THRESHOLD);
-        let (tx, ty, tz) = if away && !computed_away {
+        let (tx, ty, fallback_tz) = if away && !computed_away {
             (hx, hy, hz)
         } else {
             (dest_x, dest_y, nz)
@@ -4821,6 +4871,19 @@ pub(super) fn tick_npc_wander(
                 }
             }
         }
+        let tx_i = f64_to_i32(tx);
+        let ty_i = f64_to_i32(ty);
+        let nz_i = f64_to_i32(nz);
+        let tz = if state.geodata.has_region_for(tx_i, ty_i) {
+            f64::from(
+                state
+                    .geodata
+                    .floor_z(tx_i, ty_i, nz_i)
+                    .unwrap_or(f64_to_i32(fallback_tz)),
+            )
+        } else {
+            fallback_tz
+        };
         start_npc_walk(state, npc_id, nx, ny, nz, tx, ty, tz, walk_spd, outbound);
     }
     state.npc_world.wander_cursor = (start_idx + visited) % cand_len;
@@ -4869,8 +4932,8 @@ mod tests {
         assert!(!world_data
             .zones
             .is_in_town_zone(-71338.0, 258271.0, Some(-3104)));
-        // C4 water zones load from data/World/c4_water_zones.json (189 volumes).
-        assert_eq!(world_data.water_zones.len(), 189);
+        // C4 water zones load from data/World/c4_water_zones.json (193 volumes).
+        assert_eq!(world_data.water_zones.len(), 193);
         assert!(l2_world_data::zones::point_in_water_zones(
             &world_data.water_zones,
             -54153,
@@ -5552,6 +5615,38 @@ mod tests {
         let mut rng = CombatRng::new(9);
         let (_, _, gz) = sample_territory_point(&bounds, Some(&mut geo), &mut rng);
         assert_eq!(gz, -200, "geodata territory sampling must snap Z to floor (-200)");
+
+        // When bounds lie above the loaded floor (all 64 samples outside [min_z, max_z]),
+        // fallback snaps to floor/nearest walkable instead of leaving ungrounded max_z.
+        let high_bounds = vec![
+            NpcTerritoryBound { loc_x: 64, loc_y: 64, min_z: -100, max_z: 0 },
+            NpcTerritoryBound { loc_x: 220, loc_y: 64, min_z: -100, max_z: 0 },
+            NpcTerritoryBound { loc_x: 220, loc_y: 220, min_z: -100, max_z: 0 },
+            NpcTerritoryBound { loc_x: 64, loc_y: 220, min_z: -100, max_z: 0 },
+        ];
+        let (_, _, fb_z) = sample_territory_point(&high_bounds, Some(&mut geo), &mut rng);
+        assert_eq!(fb_z, -200, "fallback must snap to walkable floor instead of raw max_z=0");
+
+        // Degenerate (<3 vertex) bounds inside a closed wall cell (nswe == 0) relocate to a walkable neighbor.
+        let mut wall_idx = vec![0i32; 65_536];
+        let mut wall_bytes = vec![0u8];
+        wall_bytes.extend_from_slice(&(-200i16).to_le_bytes());
+        let closed_off = wall_bytes.len() as i32;
+        wall_bytes.push(1u8); // complex 8x8 block
+        let closed_raw: i16 = (-200i16) << 1; // nswe = 0
+        for _ in 0..64 {
+            wall_bytes.extend_from_slice(&closed_raw.to_le_bytes());
+        }
+        let wall_bx = (300i32.rem_euclid(32_768) >> 7) as usize;
+        let wall_by = (100i32.rem_euclid(32_768) >> 7) as usize;
+        wall_idx[(wall_bx << 8) + wall_by] = closed_off;
+        let mut wall_geo = super::geodata::NativeGeodata::new(std::path::PathBuf::new());
+        wall_geo.register_test_region(20, 18, wall_idx, wall_bytes).unwrap();
+        let wall_bounds = vec![NpcTerritoryBound { loc_x: 300, loc_y: 100, min_z: -260, max_z: -150 }];
+        let (wx, wy, wz) = sample_territory_point(&wall_bounds, Some(&mut wall_geo), &mut rng);
+        assert_ne!((wx, wy), (300, 100), "wall-cell fallback must relocate to walkable neighbor");
+        assert_eq!(wz, -200);
+        assert!(wall_geo.is_walkable_stand_point(wx, wy, wz));
     }
 
     #[test]

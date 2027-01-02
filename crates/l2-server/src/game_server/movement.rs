@@ -190,6 +190,7 @@ pub(super) fn sync_water_state(
         return;
     }
 
+    let _ = state.geodata.has_region_for(x, y);
     let allow_hybrid_bridge = was_in_water && state.geodata.uses_l2g2_format();
     let submerged = !is_flying
         && is_point_in_water(
@@ -1994,10 +1995,41 @@ impl GameRuntime {
         let cur_x = f64_to_i32(f64::from(snap.x));
         let cur_y = f64_to_i32(f64::from(snap.y));
         let cur_z = f64_to_i32(f64::from(snap.z));
+        let (current_head, fake_dead, effects_can_move, seated, private_store, is_flying, state_water) =
+            match state.sessions.get(&conn_id) {
+                Some(session) => {
+                    let actor = session.actor.as_ref();
+                    (
+                        actor.map_or(head, |a| a.head),
+                        super::toggle_skills::is_fake_dead(session),
+                        l2_hot_combat_core::can_move(&super::effects::player_impairments(
+                            session, now_ms,
+                        )),
+                        actor.is_some_and(|a| a.seated),
+                        actor.is_some_and(|a| a.private_store_type != 0),
+                        is_flying_mount(session),
+                        session.in_water,
+                    )
+                }
+                None => return,
+            };
+        let weight_penalty_immobile =
+            super::stat_sources::weight_penalty_blocks_move_for(state, conn_id);
 
         let _ = state.hot_world.stop_movement(entity_id);
         if let Some(session) = state.sessions.get_mut(&conn_id) {
             session.pickup_approach = None;
+        }
+
+        if fake_dead || !effects_can_move || seated || private_store || weight_penalty_immobile {
+            let stop_pkt = encode_stop_move(char_id as i32, cur_x, cur_y, cur_z, current_head);
+            queue_send(&mut state.sessions, conn_id, &stop_pkt, outbound);
+            for other_id in neighbors {
+                if let Some(&other_conn) = state.char_to_conn.get(&other_id) {
+                    queue_send(&mut state.sessions, other_conn, &stop_pkt, outbound);
+                }
+            }
+            return;
         }
 
         let (within_tol, _) = l2_world_data::movement::stop_move_tolerance_check(
@@ -2006,23 +2038,82 @@ impl GameRuntime {
         );
 
         let (stop_x, stop_y, stop_z, stop_head) = if within_tol {
-            let _ = state
-                .hot_world
-                .set_position(entity_id, loc_x as f32, loc_y as f32, loc_z as f32);
-            state
-                .aoi_grid
-                .upsert(entity_id, f64::from(loc_x), f64::from(loc_y));
-            if let Some(actor) = state.sessions.get_mut(&conn_id).and_then(|s| s.actor.as_mut()) {
-                actor.head = head;
+            let mut accepted = Some((loc_x, loc_y, loc_z));
+            if !is_flying {
+                if state.geodata.is_in_virtual_obstacle(loc_x, loc_y) {
+                    accepted = None;
+                } else {
+                    let has_to_geo = state.geodata.has_region_for(loc_x, loc_y);
+                    let has_from_geo = state.geodata.has_region_for(cur_x, cur_y);
+                    let allow_hybrid_bridge = state_water && state.geodata.uses_l2g2_format();
+                    let in_water_zone = is_point_in_water(
+                        &state.geodata,
+                        &self.world_data.water_zones,
+                        loc_x,
+                        loc_y,
+                        loc_z,
+                        allow_hybrid_bridge,
+                    );
+                    if has_to_geo && !state_water && !in_water_zone {
+                        if let Some(floor_z) = state.geodata.floor_z(loc_x, loc_y, loc_z) {
+                            match l2_world_data::movement::underground_snap(
+                                true,
+                                cur_z,
+                                loc_z,
+                                floor_z,
+                                effects_can_move,
+                            ) {
+                                l2_world_data::movement::UndergroundSnapOutcome::Blocked { .. } => {
+                                    accepted = None;
+                                }
+                                l2_world_data::movement::UndergroundSnapOutcome::Snapped {
+                                    corrected_z,
+                                } => {
+                                    accepted = Some((loc_x, loc_y, corrected_z));
+                                }
+                                l2_world_data::movement::UndergroundSnapOutcome::NotApplicable
+                                | l2_world_data::movement::UndergroundSnapOutcome::NoSnap => {}
+                            }
+                        }
+                    }
+                    if let Some((ax, ay, az)) = accepted {
+                        if has_from_geo && has_to_geo && !state_water && !in_water_zone {
+                            let start_fz = state.geodata.floor_z(cur_x, cur_y, cur_z).unwrap_or(cur_z);
+                            let end_fz = state.geodata.floor_z(ax, ay, az).unwrap_or(az);
+                            let (ok, end) = state
+                                .geodata
+                                .walk_straight_end((cur_x, cur_y, start_fz), (ax, ay, end_fz));
+                            if !ok {
+                                let step_dist = (f64::from(end.0 - cur_x))
+                                    .hypot(f64::from(end.1 - cur_y));
+                                if step_dist < 16.0
+                                    || state.geodata.is_in_virtual_obstacle(end.0, end.1)
+                                {
+                                    accepted = None;
+                                } else {
+                                    accepted = Some(end);
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            (loc_x, loc_y, loc_z, head)
+            if let Some((ax, ay, az)) = accepted {
+                let _ = state
+                    .hot_world
+                    .set_position(entity_id, ax as f32, ay as f32, az as f32);
+                state
+                    .aoi_grid
+                    .upsert(entity_id, f64::from(ax), f64::from(ay));
+                if let Some(actor) = state.sessions.get_mut(&conn_id).and_then(|s| s.actor.as_mut()) {
+                    actor.head = head;
+                }
+                (ax, ay, az, head)
+            } else {
+                (cur_x, cur_y, cur_z, current_head)
+            }
         } else {
-            let cur_head = state
-                .sessions
-                .get(&conn_id)
-                .and_then(|s| s.actor.as_ref().map(|a| a.head))
-                .unwrap_or(head);
-            (cur_x, cur_y, cur_z, cur_head)
+            (cur_x, cur_y, cur_z, current_head)
         };
 
         if !super::olympiad::is_spectating(state, char_id)
@@ -2225,6 +2316,13 @@ impl GameRuntime {
         );
 
         let (has_geodata, target_z) = if within_tol {
+            if !is_flying && state.geodata.is_in_virtual_obstacle(loc_x, loc_y) {
+                let _ = state.hot_world.stop_movement(entity_id);
+                let stop_pkt =
+                    encode_stop_move(char_id as i32, cur_x, cur_y, cur_z, current_head);
+                broadcast_to_player_and_viewers(state, conn_id, &stop_pkt, outbound);
+                return;
+            }
             let has_geodata = state.geodata.has_region_for(loc_x, loc_y);
             let state_water = state.sessions.get(&conn_id).is_some_and(|s| s.in_water);
             let allow_hybrid_bridge = state_water && state.geodata.uses_l2g2_format();
@@ -2309,7 +2407,14 @@ impl GameRuntime {
                 && !super::olympiad::is_in_active_olympiad_match(state, char_id)
             {
                 if let Ok(mut st) = self.store.lock() {
-                    let _ = st.record_location(char_id, loc_x, loc_y, target_z, head, false);
+                    if st
+                        .record_location(char_id, loc_x, loc_y, target_z, head, false)
+                        .is_ok()
+                    {
+                        state
+                            .last_committed_pos
+                            .insert(char_id, (loc_x, loc_y, target_z));
+                    }
                 }
             }
             (loc_x, loc_y, target_z)
@@ -2416,7 +2521,8 @@ impl GameRuntime {
             }
         }
 
-        let pkt = encode_validate_location(char_id as i32, reply_x, reply_y, reply_z, head);
+        let reply_head = if within_tol { head } else { current_head };
+        let pkt = encode_validate_location(char_id as i32, reply_x, reply_y, reply_z, reply_head);
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
         sync_water_state(
             &self.world_data,
@@ -4900,5 +5006,94 @@ mod tests {
             "dry underground position must still snap to floor -100, got z={}",
             state.hot_world.get_entity(pid).unwrap().z
         );
+    }
+
+    #[test]
+    fn on_stop_move_rejects_immobile_and_virtual_obstacle() {
+        let (_tmp, runtime) = super::super::clan::tests::setup_clan_runtime("stop_move_guards");
+        let mut state = runtime.state.lock().unwrap();
+        let char_id = super::super::clan::tests::spawn_clan_player(
+            &runtime,
+            &mut state,
+            1,
+            "headless-stop-1",
+            "HeadlessStop1",
+            20,
+        );
+        let pid = char_id as u32;
+        let _ = state.hot_world.set_position(pid, 100.0, 100.0, 0.0);
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.pending_appear = None;
+            s.teleport_pending_until_ms = 0;
+            if let Some(a) = s.actor.as_mut() {
+                a.seated = true;
+                a.head = 1234;
+            }
+        }
+        let mut out = Vec::new();
+        runtime.on_stop_move(&mut state, 1, 250, 100, 0, 9999, &mut out);
+        let snap = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!((snap.x as i32, snap.y as i32), (100, 100), "seated StopMove must not relocate player");
+        assert_eq!(state.sessions[&1].actor.as_ref().unwrap().head, 1234);
+
+        // Standing player cannot StopMove inside Talking Island center obelisk virtual obstacle.
+        if let Some(a) = state.sessions.get_mut(&1).unwrap().actor.as_mut() {
+            a.seated = false;
+        }
+        let _ = state.hot_world.set_position(pid, -84_600.0, 243_000.0, -3_720.0);
+        out.clear();
+        runtime.on_stop_move(&mut state, 1, -84_214, 243_002, -3_720, 5555, &mut out);
+        let snap = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!((snap.x as i32, snap.y as i32), (-84_600, 243_000), "StopMove into virtual obstacle must be rejected");
+        assert_eq!(state.sessions[&1].actor.as_ref().unwrap().head, 1234);
+    }
+
+    #[test]
+    fn on_validate_position_updates_last_committed_pos_and_echoes_current_head_on_snapback() {
+        let (_tmp, runtime) = super::super::clan::tests::setup_clan_runtime("validate_commit_head");
+        let mut state = runtime.state.lock().unwrap();
+        let char_id = super::super::clan::tests::spawn_clan_player(
+            &runtime,
+            &mut state,
+            1,
+            "headless-val-1",
+            "HeadlessVal1",
+            20,
+        );
+        let pid = char_id as u32;
+        let _ = state.hot_world.set_position(pid, 100.0, 100.0, 0.0);
+        state.last_committed_pos.insert(char_id, (0, 0, 0));
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.pending_appear = None;
+            s.teleport_pending_until_ms = 0;
+            s.falling_until_ms = 0;
+            if let Some(a) = s.actor.as_mut() {
+                a.head = 4321;
+            }
+        }
+        let mut out = Vec::new();
+        // Within tolerance far from last_committed_pos: updates last_committed_pos in state.
+        runtime.on_validate_position(&mut state, 1, 300, 100, 0, 7777, 0, &mut out);
+        assert_eq!(state.last_committed_pos.get(&char_id).copied(), Some((300, 100, 0)));
+
+        // Out-of-tolerance snapback echoes authoritative current_head (7777), not spoofed client head (9999).
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 5_000, 5_000, 0, 9999, 0, &mut out);
+        let body = out
+            .iter()
+            .find_map(|cmd| match cmd {
+                OutboundCmd::Send(1, frame) => unframe_body(frame).ok().filter(|b| b.first() == Some(&0x61)),
+                _ => None,
+            })
+            .expect("expected ValidateLocation (0x61) snapback");
+        let mut r = l2_c4_protocol::wire::PacketReader::new(&body);
+        assert_eq!(r.opcode(), Some(0x61));
+        let _oid = r.read_d().unwrap();
+        let rx = r.read_d().unwrap();
+        let ry = r.read_d().unwrap();
+        let _rz = r.read_d().unwrap();
+        let rhead = r.read_d().unwrap();
+        assert_eq!((rx, ry), (300, 100));
+        assert_eq!(rhead, 7777, "snapback must echo authoritative head, not client head");
     }
 }

@@ -8207,14 +8207,18 @@ mod tests {
         };
         let catch_chest_via_fishing = |rt: &GameRuntime, st: &mut WorldState, conn: u64, ch: i64, lure_id: u32, fish_lvl: i32| {
             let wz = rt.world_data.water_zones[0];
+            // Stand on dry shore 50u west of water_zones[0], facing +X toward the water.
             let (wx, wy, wz_z) = (
-                ((wz.min_x + wz.max_x) / 2) as f32,
+                (wz.min_x - 50) as f32,
                 ((wz.min_y + wz.max_y) / 2) as f32,
-                ((wz.min_z + wz.max_z) / 2) as f32,
+                (wz.max_z + 16) as f32,
             );
             let _ = st.hot_world.set_position(ch as u32, wx, wy, wz_z);
             {
                 let sess = st.sessions.get_mut(&conn).unwrap();
+                if let Some(actor) = sess.actor.as_mut() {
+                    actor.head = 0; // face +X toward water zone
+                }
                 sess.known_skills.insert(l2_items_core::fishing::SKILL_FISHING, (fish_lvl, false));
                 sess.known_skills.insert(l2_items_core::fishing::SKILL_PUMPING, (1, false));
                 sess.equipped_lure_item_id = Some(lure_id as i32);

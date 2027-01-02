@@ -1344,7 +1344,7 @@ fn c4_itemdata_bulk_sync_regressions() {
 fn c4_water_zone_surfaces_and_shaft_bounds_match_c4() {
     use l2_world_data::zones::{point_in_water_zones, WaterZoneShape};
     let world = load_world();
-    assert_eq!(world.water_zones.len(), 189);
+    assert_eq!(world.water_zones.len(), 193);
     let npoly_count = world
         .water_zones
         .iter()
@@ -1355,7 +1355,11 @@ fn c4_water_zone_surfaces_and_shaft_bounds_match_c4() {
         .iter()
         .filter(|z| z.shape == WaterZoneShape::Cuboid)
         .count();
-    assert_eq!((npoly_count, cuboid_count), (161, 28));
+    assert_eq!((npoly_count, cuboid_count), (165, 28));
+    // Added 17_26 open ocean and 16_25 north ocean strip (dry land excluded).
+    assert!(point_in_water_zones(&world.water_zones, -81_920, 278_000, -3_780));
+    assert!(point_in_water_zones(&world.water_zones, -126_107, 234_499, -3_780));
+    assert!(!point_in_water_zones(&world.water_zones, -115_744, 235_924, -4_032));
 
     // Open ocean surface (zone 15000): C4 surface is -3780 (was shifted -30u to -3810).
     let z15000 = world.water_zones.iter().find(|z| z.id == 15000).expect("zone 15000");

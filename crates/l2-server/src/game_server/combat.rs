@@ -38,6 +38,90 @@ const AGGRO_SWEEP_INTERVAL_MS: u64 = 1000;
 /// C4 `SystemMessageId::CANT_SEE_TARGET` ("Cannot see target.").
 const SYSMSG_CANT_SEE_TARGET: i32 = 181;
 
+#[inline]
+fn entity_los_eye_offset(state: &WorldState, entity_id: u32) -> f32 {
+    let size = if let Some(&conn_id) = state.char_to_conn.get(&i64::from(entity_id)) {
+        state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref().map(|a| a.size))
+            .unwrap_or(24.0)
+    } else if let Some(npc) = state.npc_world.npcs.get(&entity_id) {
+        npc.template.size
+    } else {
+        24.0
+    };
+    super::geodata::los_eye_offset_for_size(size)
+}
+
+#[inline]
+fn repath_backoff_ms(consecutive_fails: u32) -> u64 {
+    let shift = consecutive_fails.saturating_sub(1).min(5);
+    (300u64.saturating_mul(1u64 << shift)).min(5_000)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_npc_repath_failure(
+    state: &mut WorldState,
+    npc_id: u32,
+    target_id: u32,
+    to_pt: (i32, i32, i32),
+    dist_3d: f64,
+    is_regular_boss_now: bool,
+    npc_siege_guard: bool,
+    passive_grand_boss: bool,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Option<bool> {
+    let fails = state
+        .npc_world
+        .npc_pathfind_fails
+        .entry(npc_id)
+        .or_insert(0);
+    *fails = fails.saturating_add(1);
+    let fail_count = *fails;
+    state.npc_world.npc_repath_backoff.insert(
+        npc_id,
+        (fail_count, now_ms.saturating_add(repath_backoff_ms(fail_count))),
+    );
+    if is_regular_boss_now
+        && l2_hot_world_core::npc_ai::raid_boss_should_anti_glitch_teleport(fail_count, dist_3d)
+    {
+        let head = state.npc_world.npcs.get(&npc_id).map(|n| n.head).unwrap_or(0);
+        state.npc_world.npc_pathfind_fails.remove(&npc_id);
+        state.npc_world.npc_repath_backoff.remove(&npc_id);
+        super::npc_world::teleport_npc_to(
+            state, npc_id, to_pt.0, to_pt.1, to_pt.2, head, outbound,
+        );
+        return Some(true);
+    }
+    if !is_regular_boss_now && l2_hot_world_core::npc_ai::npc_pathfind_failed_out(fail_count) {
+        state.npc_world.npc_pathfind_fails.remove(&npc_id);
+        state.npc_world.npc_repath_backoff.remove(&npc_id);
+        if let Some(next_target) = pick_engageable_hate_target(
+            state,
+            npc_id,
+            Some(target_id),
+            npc_siege_guard,
+            passive_grand_boss,
+            false,
+        ) {
+            if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                if let Some(c) = n.combat.as_mut() {
+                    c.target_id = next_target;
+                    c.combat_active_at_ms = now_ms;
+                    c.pending_hit = None;
+                    c.unreachable_since_ms = None;
+                    return Some(true);
+                }
+            }
+        }
+        end_npc_fight(state, npc_id, outbound);
+        return Some(false);
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PlayerApproachState {
     pub target_id: u32,
@@ -1311,6 +1395,7 @@ pub(super) fn apply_damage_to_npc(
         state.npc_world.npc_skill_cooldowns.remove(&npc_id);
         state.npc_world.npc_last_debuff_at_ms.remove(&npc_id);
         state.npc_world.npc_pathfind_fails.remove(&npc_id);
+        state.npc_world.npc_repath_backoff.remove(&npc_id);
         state.npc_world.npc_next_randomize_hate_ms.remove(&npc_id);
         state.npc_world.npc_next_minion_timer_ms.remove(&npc_id);
         state.npc_world.npc_sight_history.remove(&npc_id);
@@ -2175,6 +2260,7 @@ pub(super) fn end_npc_fight(state: &mut WorldState, npc_id: u32, outbound: &mut 
     }
 
     state.npc_world.npc_pathfind_fails.remove(&npc_id);
+    state.npc_world.npc_repath_backoff.remove(&npc_id);
     state.npc_world.npc_next_randomize_hate_ms.remove(&npc_id);
     state.npc_world.npc_next_minion_timer_ms.remove(&npc_id);
     state.npc_world.npc_sight_history.remove(&npc_id);
@@ -2846,14 +2932,45 @@ fn begin_player_approach(
         let tx_i = f64_to_i32(tx);
         let ty_i = f64_to_i32(ty);
         let tz_i = f64_to_i32(tz);
-        let scz = state.geodata.floor_z(px_i, py_i, pz_i).unwrap_or(pz_i);
-        let dcz = state.geodata.floor_z(stop_x, stop_y, stop_z).unwrap_or(stop_z);
-        let tcz = state.geodata.floor_z(tx_i, ty_i, tz_i).unwrap_or(tz_i);
+        let attacker_in_water = state
+            .sessions
+            .get(&conn_id)
+            .is_some_and(|s| s.in_water);
+        let target_in_water = state
+            .char_to_conn
+            .get(&i64::from(target_id))
+            .and_then(|tc| state.sessions.get(tc))
+            .is_some_and(|s| s.in_water);
+        let scz = if attacker_in_water {
+            pz_i
+        } else {
+            state.geodata.floor_z(px_i, py_i, pz_i).unwrap_or(pz_i)
+        };
+        let dcz = if attacker_in_water {
+            stop_z
+        } else {
+            state.geodata.floor_z(stop_x, stop_y, stop_z).unwrap_or(stop_z)
+        };
+        let tcz = if target_in_water {
+            tz_i
+        } else {
+            state.geodata.floor_z(tx_i, ty_i, tz_i).unwrap_or(tz_i)
+        };
         let needs_los = approach_needs_los(state, player_id, target_id, talk);
         let (straight_ok, (cx, cy, cz)) =
             state.geodata.walk_straight_end((px_i, py_i, scz), (stop_x, stop_y, dcz));
-        let stop_has_los =
-            !needs_los || state.geodata.has_line_of_sight((stop_x, stop_y, dcz), (tx_i, ty_i, tcz));
+        let stop_has_los = if !needs_los {
+            true
+        } else {
+            let from_eye = entity_los_eye_offset(state, player_id);
+            let to_eye = entity_los_eye_offset(state, target_id);
+            state.geodata.has_line_of_sight_with_eye_offsets(
+                (stop_x, stop_y, dcz),
+                (tx_i, ty_i, tcz),
+                from_eye,
+                to_eye,
+            )
+        };
         let reached = straight_ok && stop_has_los;
         if !reached {
             let was_moving = (psnap.flags & l2_hot_world_core::FLAG_MOVING) != 0;
@@ -3372,7 +3489,12 @@ pub(super) fn start_player_melee_swing(
             f64_to_i32(f64::from(tsnap.y)),
             f64_to_i32(f64::from(tsnap.z)),
         );
-        if !state.geodata.has_line_of_sight(from_pos, to_pos) {
+        let from_eye = entity_los_eye_offset(state, player_id);
+        let to_eye = entity_los_eye_offset(state, target_id);
+        if !state
+            .geodata
+            .has_line_of_sight_with_eye_offsets(from_pos, to_pos, from_eye, to_eye)
+        {
             if let Some(s) = state.sessions.get_mut(&conn_id) {
                 s.combat.auto_target_id = None;
                 s.combat.repeat_target_id = None;
@@ -3683,9 +3805,13 @@ pub(super) fn start_player_melee_swing(
                 if !l2_hot_combat_core::attack_angle_facing(angle_deg, offset_deg) {
                     continue;
                 }
-                if !state.geodata.has_line_of_sight(
+                let from_eye = entity_los_eye_offset(state, player_id);
+                let to_eye = entity_los_eye_offset(state, cand_id);
+                if !state.geodata.has_line_of_sight_with_eye_offsets(
                     (f64_to_i32(px), f64_to_i32(py), f64_to_i32(pz)),
                     (f64_to_i32(cx), f64_to_i32(cy), f64_to_i32(cz)),
+                    from_eye,
+                    to_eye,
                 ) {
                     continue;
                 }
@@ -3960,16 +4086,35 @@ pub(super) fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut
     }
 
     let geodata = &mut state.geodata;
+    let npc_world = &state.npc_world;
+    let sessions = &state.sessions;
+    let char_to_conn = &state.char_to_conn;
     let pairs = l2_hot_world_core::HotWorldEngine::sweep_aggro_with_los_coords(
         &mut state.hot_world,
         now_ms,
         AGGRO_SCAN_RADIUS as f32,
         NORMAL_AGGRO_MAX_Z as f32,
         SILENT_SIEGE_GUARD_RADIUS as f32,
-        |_actor_id, (ax, ay, az), _npc_id, (nx, ny, nz)| {
-            geodata.has_line_of_sight(
+        |actor_id, (ax, ay, az), npc_id, (nx, ny, nz)| {
+            let npc_eye = super::geodata::los_eye_offset_for_size(
+                npc_world
+                    .npcs
+                    .get(&npc_id)
+                    .map(|n| n.template.size)
+                    .unwrap_or(24.0),
+            );
+            let actor_eye = super::geodata::los_eye_offset_for_size(
+                char_to_conn
+                    .get(&i64::from(actor_id))
+                    .and_then(|cid| sessions.get(cid))
+                    .and_then(|s| s.actor.as_ref().map(|a| a.size))
+                    .unwrap_or(24.0),
+            );
+            geodata.has_line_of_sight_with_eye_offsets(
                 (nx.round() as i32, ny.round() as i32, nz.round() as i32),
                 (ax.round() as i32, ay.round() as i32, az.round() as i32),
+                npc_eye,
+                actor_eye,
             )
         },
     );
@@ -4134,13 +4279,17 @@ pub(super) fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut
                 if !super::npc_world::target_in_npc_spawn_territory(npc, sx, sy, sz) {
                     continue;
                 }
-                if !state.geodata.has_line_of_sight(
+                let npc_eye = entity_los_eye_offset(state, npc_id);
+                let summon_eye = entity_los_eye_offset(state, summon_id);
+                if !state.geodata.has_line_of_sight_with_eye_offsets(
                     (
                         nsnap.x.round() as i32,
                         nsnap.y.round() as i32,
                         nsnap.z.round() as i32,
                     ),
                     (sx_f.round() as i32, sy_f.round() as i32, sz_f.round() as i32),
+                    npc_eye,
+                    summon_eye,
                 ) {
                     continue;
                 }
@@ -4199,7 +4348,9 @@ pub(super) fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut
             ) {
                 continue;
             }
-            if !state.geodata.has_line_of_sight(
+            let guard_eye = entity_los_eye_offset(state, guard_id);
+            let actor_eye = entity_los_eye_offset(state, actor_id);
+            if !state.geodata.has_line_of_sight_with_eye_offsets(
                 (
                     gsnap.x.round() as i32,
                     gsnap.y.round() as i32,
@@ -4210,6 +4361,8 @@ pub(super) fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut
                     psnap.y.round() as i32,
                     psnap.z.round() as i32,
                 ),
+                guard_eye,
+                actor_eye,
             ) {
                 continue;
             }
@@ -4323,19 +4476,39 @@ pub(super) fn notify_social_aggro_with_damage(
         if !assist {
             continue;
         }
-        if !state.geodata.has_line_of_sight(
-            (
-                hsnap.x.round() as i32,
-                hsnap.y.round() as i32,
-                hsnap.z.round() as i32,
-            ),
+        let helper_pt = (
+            hsnap.x.round() as i32,
+            hsnap.y.round() as i32,
+            hsnap.z.round() as i32,
+        );
+        let helper_eye = entity_los_eye_offset(state, helper_id);
+        let attacked_eye = entity_los_eye_offset(state, attacked_npc_id);
+        if !state.geodata.has_line_of_sight_with_eye_offsets(
+            helper_pt,
             (
                 ax.round() as i32,
                 ay.round() as i32,
                 az.round() as i32,
             ),
+            helper_eye,
+            attacked_eye,
         ) {
             continue;
+        }
+        if let Some(asnap) = state.hot_world.get_entity(effective_attacker) {
+            let attacker_eye = entity_los_eye_offset(state, effective_attacker);
+            if !state.geodata.has_line_of_sight_with_eye_offsets(
+                helper_pt,
+                (
+                    asnap.x.round() as i32,
+                    asnap.y.round() as i32,
+                    asnap.z.round() as i32,
+                ),
+                helper_eye,
+                attacker_eye,
+            ) {
+                continue;
+            }
         }
         let social_hate = if damage > 0 {
             let helper_level = state
@@ -4740,15 +4913,24 @@ fn tick_player_combat(
                     ty,
                     t_radius,
                     approach.attack_range,
-                ) && (!approach_needs_los(state, player_id, approach.target_id, approach.talk)
-                    || state.geodata.has_line_of_sight(
-                        (
-                            f64_to_i32(f64::from(psnap.x)),
-                            f64_to_i32(f64::from(psnap.y)),
-                            f64_to_i32(f64::from(psnap.z)),
-                        ),
-                        (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz)),
-                    )) {
+                ) && {
+                    if !approach_needs_los(state, player_id, approach.target_id, approach.talk) {
+                        true
+                    } else {
+                        let from_eye = entity_los_eye_offset(state, player_id);
+                        let to_eye = entity_los_eye_offset(state, approach.target_id);
+                        state.geodata.has_line_of_sight_with_eye_offsets(
+                            (
+                                f64_to_i32(f64::from(psnap.x)),
+                                f64_to_i32(f64::from(psnap.y)),
+                                f64_to_i32(f64::from(psnap.z)),
+                            ),
+                            (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz)),
+                            from_eye,
+                            to_eye,
+                        )
+                    }
+                } {
                     if let Some(s) = state.sessions.get_mut(&conn_id) {
                         s.player_approach = None;
                     }
@@ -4888,6 +5070,29 @@ fn tick_player_combat(
                 };
                 if !(target_ok && l2_hot_combat_core::can_attack(&impairments)) {
                     continue;
+                }
+                if !target_is_door_hit && hit.target_id != player_id {
+                    let from_pt = (
+                        f64_to_i32(f64::from(psnap.x)),
+                        f64_to_i32(f64::from(psnap.y)),
+                        f64_to_i32(f64::from(psnap.z)),
+                    );
+                    if state.geodata.has_region_for(from_pt.0, from_pt.1)
+                        && let Some(ts) = state.hot_world.get_entity(hit.target_id)
+                    {
+                        let to_pt = (
+                            f64_to_i32(f64::from(ts.x)),
+                            f64_to_i32(f64::from(ts.y)),
+                            f64_to_i32(f64::from(ts.z)),
+                        );
+                        let from_eye = entity_los_eye_offset(state, player_id);
+                        let to_eye = entity_los_eye_offset(state, hit.target_id);
+                        if !state.geodata.has_line_of_sight_with_eye_offsets(
+                            from_pt, to_pt, from_eye, to_eye,
+                        ) {
+                            continue;
+                        }
+                    }
                 }
                 if hit.landed && (hit.damage > 0 || hit.reflected > 0) {
                     let target_cp_before = state
@@ -5540,8 +5745,10 @@ fn try_cast_npc_combat_skill(
             let Some(hidx) = heal_idx else {
                 continue;
             };
+            let healer_eye = entity_los_eye_offset(state, npc_id);
+            let ally_eye = entity_los_eye_offset(state, ally_id);
             if ally_id != npc_id
-                && !state.geodata.has_line_of_sight(
+                && !state.geodata.has_line_of_sight_with_eye_offsets(
                     (
                         f64_to_i32(f64::from(nsnap.x)),
                         f64_to_i32(f64::from(nsnap.y)),
@@ -5552,6 +5759,8 @@ fn try_cast_npc_combat_skill(
                         f64_to_i32(f64::from(asnap.y)),
                         f64_to_i32(f64::from(asnap.z)),
                     ),
+                    healer_eye,
+                    ally_eye,
                 )
             {
                 continue;
@@ -5736,7 +5945,9 @@ fn execute_npc_combat_skill(
         let Some(tsnap) = state.hot_world.get_entity(target_id) else {
             return false;
         };
-        if !state.geodata.has_line_of_sight(
+        let npc_eye = entity_los_eye_offset(state, npc_id);
+        let target_eye = entity_los_eye_offset(state, target_id);
+        if !state.geodata.has_line_of_sight_with_eye_offsets(
             (
                 f64_to_i32(f64::from(nsnap.x)),
                 f64_to_i32(f64::from(nsnap.y)),
@@ -5747,6 +5958,8 @@ fn execute_npc_combat_skill(
                 f64_to_i32(f64::from(tsnap.y)),
                 f64_to_i32(f64::from(tsnap.z)),
             ),
+            npc_eye,
+            target_eye,
         ) {
             return false;
         }
@@ -6129,9 +6342,21 @@ fn execute_npc_combat_skill(
                     if sk.target_kind != SKILL_TARGET_SELF
                         && target_id != npc_id
                         && l2_skills_core::lifecycle::is_fly_away_skill(sk.self_id)
-                    {
-                        let _ = super::skills::apply_fly_away_knockback(
+                        && super::skills::apply_fly_away_knockback(
                             state, npc_id, target_id, 250.0, outbound,
+                        )
+                        && let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id))
+                        && let Some(tsnap) = state.hot_world.get_entity(target_id)
+                    {
+                        super::movement::sync_water_state(
+                            world_data,
+                            state,
+                            tconn,
+                            f64_to_i32(f64::from(tsnap.x)),
+                            f64_to_i32(f64::from(tsnap.y)),
+                            f64_to_i32(f64::from(tsnap.z)),
+                            now_ms,
+                            outbound,
                         );
                     }
                 }
@@ -6225,13 +6450,17 @@ pub(super) fn notify_raid_see_spell(
         if !is_boss && minion_role.is_none() {
             continue;
         }
-        if !state.geodata.has_line_of_sight(
+        let npc_eye = entity_los_eye_offset(state, nid);
+        let speller_eye = entity_los_eye_offset(state, speller_id);
+        if !state.geodata.has_line_of_sight_with_eye_offsets(
             (
                 f64_to_i32(f64::from(nsnap.x)),
                 f64_to_i32(f64::from(nsnap.y)),
                 f64_to_i32(f64::from(nsnap.z)),
             ),
             (f64_to_i32(sx), f64_to_i32(sy), f64_to_i32(sz)),
+            npc_eye,
+            speller_eye,
         ) {
             continue;
         }
@@ -6978,30 +7207,41 @@ c.unreachable_since_ms = None;
             let ny = f64::from(nsnap.y);
             let nz = f64::from(nsnap.z);
             if (nsnap.flags & l2_hot_world_core::FLAG_MOVING) == 0 {
-                let (fx, fy) = l2_hot_combat_core::fear_flee_destination(
+                let (raw_fx, raw_fy) = l2_hot_combat_core::fear_flee_destination(
                     nx,
                     ny,
                     sx,
                     sy,
                     350.0,
                 );
-                let _ = state.hot_world.set_destination(
-                    npc_id,
-                    fx as f32,
-                    fy as f32,
-                    nz as f32,
-                    tmpl.run_spd as f32,
+                let (start_x, start_y, start_z) = (f64_to_i32(nx), f64_to_i32(ny), f64_to_i32(nz));
+                let (_, (cx, cy, cz)) = state.geodata.walk_straight_end(
+                    (start_x, start_y, start_z),
+                    (f64_to_i32(raw_fx), f64_to_i32(raw_fy), start_z),
                 );
-                let mv = l2_c4_protocol::game_responses::encode_move_to_location(
-                    npc_id as i32,
-                    f64_to_i32(fx),
-                    f64_to_i32(fy),
-                    f64_to_i32(nz),
-                    f64_to_i32(nx),
-                    f64_to_i32(ny),
-                    f64_to_i32(nz),
-                );
-                broadcast_to_npc_viewers(state, npc_id, Some(source_id), &mv, outbound);
+                let dx = i64::from(cx) - i64::from(start_x);
+                let dy = i64::from(cy) - i64::from(start_y);
+                if dx * dx + dy * dy >= 16 * 16 && !state.geodata.is_in_virtual_obstacle(cx, cy) {
+                    let _ = state.hot_world.set_destination(
+                        npc_id,
+                        cx as f32,
+                        cy as f32,
+                        cz as f32,
+                        tmpl.run_spd as f32,
+                    );
+                    let mv = l2_c4_protocol::game_responses::encode_move_to_location(
+                        npc_id as i32,
+                        cx,
+                        cy,
+                        cz,
+                        start_x,
+                        start_y,
+                        start_z,
+                    );
+                    broadcast_to_npc_viewers(state, npc_id, Some(source_id), &mv, outbound);
+                } else {
+                    let _ = state.hot_world.stop_movement(npc_id);
+                }
             }
         }
         return true;
@@ -7182,6 +7422,7 @@ c.unreachable_since_ms = None;
                             let _ = state.hot_world.set_flags(npc_id, snap.flags & !FLAG_COMBAT);
                         }
                         state.npc_world.npc_pathfind_fails.remove(&npc_id);
+                        state.npc_world.npc_repath_backoff.remove(&npc_id);
                         state.npc_world.npc_next_randomize_hate_ms.remove(&npc_id);
                         state.npc_world.npc_next_minion_timer_ms.remove(&npc_id);
                         state.npc_world.npc_sight_history.remove(&npc_id);
@@ -7217,9 +7458,13 @@ c.unreachable_since_ms = None;
                 .is_in_peace_zone(nx, ny, Some(nz.round() as i32));
         let boss_over_leash =
             l2_hot_world_core::npc_ai::raid_boss_exceeds_leash(distance_2d(nx, ny, home_x, home_y));
-        let has_los = state.geodata.has_line_of_sight(
+        let boss_eye = entity_los_eye_offset(state, npc_id);
+        let tgt_eye = entity_los_eye_offset(state, target_id);
+        let has_los = state.geodata.has_line_of_sight_with_eye_offsets(
             (f64_to_i32(nx), f64_to_i32(ny), f64_to_i32(nz)),
             (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz)),
+            boss_eye,
+            tgt_eye,
         );
         let dz = nz - tz;
         let blocked = !has_los || dz.abs() > l2_hot_world_core::npc_ai::RAID_UNREACHABLE_MAX_DZ;
@@ -7417,8 +7662,26 @@ c.unreachable_since_ms = None;
         }
     }
 
-    if l2_hot_world_core::npc_ai::npc_in_attack_range(dist_3d, atk_range) {
+    let from_pt = (f64_to_i32(nx), f64_to_i32(ny), f64_to_i32(nz));
+    let to_pt = (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz));
+    let in_atk_range = l2_hot_world_core::npc_ai::npc_in_attack_range(dist_3d, atk_range);
+    let has_los_to_target = if in_atk_range
+        || ((nsnap.flags & l2_hot_world_core::FLAG_MOVING) == 0
+            && npc_can_move
+            && !raid_target_blocked)
+    {
+        let npc_eye = entity_los_eye_offset(state, npc_id);
+        let tgt_eye = entity_los_eye_offset(state, target_id);
+        state
+            .geodata
+            .has_line_of_sight_with_eye_offsets(from_pt, to_pt, npc_eye, tgt_eye)
+    } else {
+        true
+    };
+
+    if in_atk_range && has_los_to_target {
         state.npc_world.npc_pathfind_fails.remove(&npc_id);
+        state.npc_world.npc_repath_backoff.remove(&npc_id);
         let _ = state.hot_world.stop_movement(npc_id);
         let new_head = compute_l2_heading(tx - nx, ty - ny, tmpl.level);
         if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
@@ -7532,75 +7795,72 @@ c.unreachable_since_ms = None;
         && !raid_target_blocked
     {
         // Approach player via straight walk, 10-slot sight ring, or bounded 1k-node A*.
-        let from_pt = (f64_to_i32(nx), f64_to_i32(ny), f64_to_i32(nz));
-        let to_pt = (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz));
-        let geo_loaded =
-            state.geodata.has_region_for(from_pt.0, from_pt.1)
-                && state.geodata.has_region_for(to_pt.0, to_pt.1);
+        let geo_loaded = state.geodata.has_region_for(from_pt.0, from_pt.1);
         let mut stepping_stone = false;
         let (stop_x, stop_y, stop_z) = if geo_loaded
-            && !state.geodata.can_walk_straight(from_pt, to_pt)
+            && (!has_los_to_target || !state.geodata.can_walk_straight(from_pt, to_pt))
         {
+            if let Some(&(_fails, next_retry_ms)) = state.npc_world.npc_repath_backoff.get(&npc_id)
+                && now_ms < next_retry_ms
+            {
+                return true;
+            }
             let ring = state
                 .npc_world
                 .npc_sight_history
                 .get(&npc_id)
                 .copied()
                 .unwrap_or_default();
-            if let Some((wx, wy, wz)) = state.geodata.find_passing_pos_on_sight(from_pt, to_pt, &ring)
-            {
-                state.npc_world.npc_pathfind_fails.remove(&npc_id);
+            let chosen_wp = state
+                .geodata
+                .find_passing_pos_on_sight(from_pt, to_pt, &ring)
+                .filter(|&wp| wp != from_pt);
+            if let Some((wx, wy, wz)) = chosen_wp {
+                let cur_dist = (nx - tx).hypot(ny - ty);
+                let wp_dist = (f64::from(wx) - tx).hypot(f64::from(wy) - ty);
+                let step_dist = (f64::from(wx - from_pt.0)).hypot(f64::from(wy - from_pt.1));
+                let recently_visited = ring.iter_recent().any(|p| p.0 == wx && p.1 == wy);
+                let made_progress =
+                    wp_dist + 16.0 <= cur_dist || (step_dist >= 32.0 && !recently_visited);
+                if made_progress {
+                    state.npc_world.npc_pathfind_fails.remove(&npc_id);
+                    state.npc_world.npc_repath_backoff.remove(&npc_id);
+                } else if let Some(outcome) = record_npc_repath_failure(
+                    state,
+                    npc_id,
+                    target_id,
+                    to_pt,
+                    dist_3d,
+                    is_regular_boss_now,
+                    npc_siege_guard,
+                    tmpl.self_id == PASSIVE_GRAND_BOSS_SELF_ID,
+                    now_ms,
+                    outbound,
+                ) {
+                    return outcome;
+                }
                 stepping_stone = (wx, wy, wz) != to_pt;
                 (wx, wy, wz)
             } else {
-                let fails = state
-                    .npc_world
-                    .npc_pathfind_fails
-                    .entry(npc_id)
-                    .or_insert(0);
-                *fails = fails.saturating_add(1);
-                let fail_count = *fails;
-                if is_regular_boss_now
-                    && l2_hot_world_core::npc_ai::raid_boss_should_anti_glitch_teleport(
-                        fail_count, dist_3d,
-                    )
-                {
-                    let head = state.npc_world.npcs.get(&npc_id).map(|n| n.head).unwrap_or(0);
-                    state.npc_world.npc_pathfind_fails.remove(&npc_id);
-                    super::npc_world::teleport_npc_to(
-                        state, npc_id, to_pt.0, to_pt.1, to_pt.2, head, outbound,
-                    );
-                    return true;
-                }
-                if !is_regular_boss_now
-                    && l2_hot_world_core::npc_ai::npc_pathfind_failed_out(fail_count)
-                {
-                    state.npc_world.npc_pathfind_fails.remove(&npc_id);
-                    if let Some(next_target) = pick_engageable_hate_target(
-                        state,
-                        npc_id,
-                        Some(target_id),
-                        npc_siege_guard,
-                        tmpl.self_id == PASSIVE_GRAND_BOSS_SELF_ID,
-                        false,
-                    ) {
-                        if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
-                            if let Some(c) = n.combat.as_mut() {
-                                c.target_id = next_target;
-                                c.combat_active_at_ms = now_ms;
-                                c.pending_hit = None;
-                                c.unreachable_since_ms = None;
-                                return true;
-                            }
-                        }
-                    }
-                    end_npc_fight(state, npc_id, outbound);
-                    return false;
+                if let Some(outcome) = record_npc_repath_failure(
+                    state,
+                    npc_id,
+                    target_id,
+                    to_pt,
+                    dist_3d,
+                    is_regular_boss_now,
+                    npc_siege_guard,
+                    tmpl.self_id == PASSIVE_GRAND_BOSS_SELF_ID,
+                    now_ms,
+                    outbound,
+                ) {
+                    return outcome;
                 }
                 return true;
             }
         } else {
             state.npc_world.npc_pathfind_fails.remove(&npc_id);
+            state.npc_world.npc_repath_backoff.remove(&npc_id);
             action_stop_coords(nx, ny, nz, tx, ty, tz, atk_range, false)
         };
         let _ = state.hot_world.set_destination(
@@ -16076,5 +16336,135 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             }
         }
         assert!(saw_hq && saw_normal, "rival clan must be able to pick both HQ and normal NPC");
+    }
+
+    #[test]
+    fn t11_npc_los_repath_backoff_fear_and_hit_landing_los() {
+        let (world_data, store, mut state, player_id, mob_id, _helper_id) =
+            test_world_state_seeded(1000.0, 1, 0, 0, 78);
+        let (idx, bytes) =
+            super::geodata::NativeGeodata::test_region_with_wall_block(-200, 200, 300, 100);
+        state.geodata.register_test_region(20, 18, idx, bytes).unwrap();
+        // Give mob ranged atk_radius=500 (like Orc Archer) behind solid wall block x in [256, 384).
+        if let Some(n) = state.npc_world.npcs.get_mut(&mob_id) {
+            let mut t = (*n.template).clone();
+            t.atk_radius = 500;
+            n.template = Arc::new(t);
+            n.home_x = 136;
+            n.home_y = 100;
+            n.home_z = -200;
+        }
+        state.hot_world.set_position(mob_id, 136.0, 100.0, -200.0);
+        state.hot_world.set_position(player_id, 450.0, 100.0, -200.0);
+        state.aoi_grid.upsert(mob_id, 136.0, 100.0);
+        let mut out = Vec::new();
+        enter_npc_combat(&mut state, mob_id, player_id, 1_000, &mut out);
+        if let Some(c) = state.npc_world.npcs.get_mut(&mob_id).and_then(|n| n.combat.as_mut()) {
+            c.combat_start_at_ms = 0;
+            c.swing_end_ms = 0;
+        }
+        // T11-01 + [CSN-01]: ranged mob behind wall must NOT swing; backoff throttles retries.
+        // Seal block (3, 1) on all 8 sides so the wall box lies strictly inside region (20, 18).
+        let mut wall_idx2 = vec![0i32; 65_536];
+        let wz = 200i16.to_le_bytes();
+        let bytes2 = vec![0u8, 0u8, 0u8, 0u8, wz[0], wz[1]];
+        let closed_off = 3i32;
+        for (bx, by) in [
+            (2usize, 0usize),
+            (3, 0),
+            (4, 0),
+            (2, 1),
+            (4, 1),
+            (2, 2),
+            (3, 2),
+            (4, 2),
+        ] {
+            wall_idx2[(bx << 8) + by] = closed_off;
+        }
+        state.geodata.register_test_region(20, 18, wall_idx2, bytes2).unwrap();
+        state.hot_world.set_position(player_id, 400.0, 200.0, 0.0);
+        state.hot_world.set_position(mob_id, 136.0, 200.0, 0.0);
+        out.clear();
+        assert!(tick_single_npc_combat(&world_data, &store, &mut state, mob_id, 2_000, &mut out));
+        assert!(
+            !opcodes_of(&out).contains(&0x05),
+            "ranged NPC without LOS must not emit Attack (0x05)"
+        );
+        assert_eq!(state.npc_world.npc_pathfind_fails.get(&mob_id).copied(), Some(1));
+        assert_eq!(state.npc_world.npc_repath_backoff.get(&mob_id).copied(), Some((1, 2_300)));
+
+        // Within backoff window (2_100 < 2_300), fail count stays 1 (pathfind skipped).
+        out.clear();
+        assert!(tick_single_npc_combat(&world_data, &store, &mut state, mob_id, 2_100, &mut out));
+        assert_eq!(state.npc_world.npc_pathfind_fails.get(&mob_id).copied(), Some(1));
+
+        // After backoff expires (2_300 >= 2_300), fail count advances to 2 with 600ms backoff.
+        out.clear();
+        assert!(tick_single_npc_combat(&world_data, &store, &mut state, mob_id, 2_300, &mut out));
+        assert_eq!(state.npc_world.npc_pathfind_fails.get(&mob_id).copied(), Some(2));
+        assert_eq!(state.npc_world.npc_repath_backoff.get(&mob_id).copied(), Some((2, 2_900)));
+
+        // [CSN-02]: feared NPC pressed against a wall stops instead of fleeing through it.
+        state.hot_world.set_position(mob_id, 250.0, 200.0, 0.0);
+        state.hot_world.set_position(player_id, 100.0, 200.0, 0.0);
+        let _ = state.hot_world.stop_movement(mob_id);
+        state.npc_world.npc_effects.entry(mob_id).or_default().push(
+            super::super::effects::ActiveEffect {
+                key: "fear".to_string(),
+                id: 1092,
+                level: 1,
+                name: "Fear".to_string(),
+                kind: l2_hot_combat_core::EffectKind::Debuff,
+                category: "debuff".to_string(),
+                stack_family: Some("fear".to_string()),
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: Vec::new(),
+                conditional_stats: Vec::new(),
+                bool_stats: vec![("fear".to_string(), true)],
+                dot: None,
+                hot: None,
+                mana_dot: None,
+                mana_hot: None,
+                source_id: player_id,
+                source_playable: true,
+                expires_at_ms: Some(10_000),
+                sequence: 0,
+            },
+        );
+        out.clear();
+        assert!(tick_single_npc_combat(&world_data, &store, &mut state, mob_id, 3_000, &mut out));
+        assert!(
+            !opcodes_of(&out).contains(&0x01),
+            "feared NPC blocked immediately by wall must not emit MoveToLocation past wall"
+        );
+
+        // T11-07: player pending hit landing tick skips damage when LOS breaks behind wall.
+        let (idx3, bytes3) =
+            super::geodata::NativeGeodata::test_region_with_wall_block(-200, 200, 300, 100);
+        state.geodata.register_test_region(20, 18, idx3, bytes3).unwrap();
+        state.hot_world.set_position(player_id, 150.0, 100.0, -200.0);
+        state.hot_world.set_position(mob_id, 450.0, 100.0, -200.0);
+        let hp_before = state.hot_world.get_entity(mob_id).unwrap().hp;
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.combat.pending_hit = Some(PlayerPendingHit {
+                target_id: mob_id,
+                hit_at_ms: 4_000,
+                damage: 50,
+                landed: true,
+                critical: false,
+                critical_anger_hp_cost: 0.0,
+                reflected: 0,
+                weapon_self_id: 0,
+            });
+        }
+        out.clear();
+        tick_player_combat(&world_data, &store, &mut state, 1, 4_100, &mut out);
+        assert_eq!(
+            state.hot_world.get_entity(mob_id).unwrap().hp,
+            hp_before,
+            "player pending hit must deal no damage when LOS broke before landing"
+        );
     }
 }

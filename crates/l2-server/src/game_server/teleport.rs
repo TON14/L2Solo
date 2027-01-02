@@ -1199,7 +1199,7 @@ pub(super) fn teleport_to(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn teleport_to_with_deps(
-    _world_data: &LoadedWorldData,
+    world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     conn_id: u64,
@@ -1215,18 +1215,74 @@ pub(super) fn teleport_to_with_deps(
     if !coords_within_world_bounds(loc_x, loc_y, loc_z) {
         return false;
     }
-    let Some((char_id, is_alive)) = state.sessions.get(&conn_id).and_then(|s| {
+    let Some((char_id, is_alive, is_flying)) = state.sessions.get(&conn_id).and_then(|s| {
         if s.phase != ConnPhase::InWorld {
             return None;
         }
         let actor = s.actor.as_ref()?;
         let snap = state.hot_world.get_entity(actor.char_id as u32)?;
-        Some((actor.char_id, (snap.flags & FLAG_ALIVE) != 0))
+        let flying = s.mount_npc_id == l2_siege_core::rules::WYVERN_NPC_ID;
+        Some((actor.char_id, (snap.flags & FLAG_ALIVE) != 0, flying))
     }) else {
         return false;
     };
     if (!is_alive && !allow_dead) || super::olympiad::is_spectating(state, char_id) {
         return false;
+    }
+
+    let (mut loc_x, mut loc_y, mut loc_z) = (loc_x, loc_y, loc_z);
+    if !is_flying {
+        let in_water = state.geodata.is_in_static_water_lazy(loc_x, loc_y, loc_z)
+            || l2_world_data::zones::point_in_water_zones(
+                &world_data.water_zones,
+                loc_x,
+                loc_y,
+                loc_z,
+            );
+        if !in_water {
+            let in_virtual = state.geodata.is_in_virtual_obstacle(loc_x, loc_y);
+            let loaded = state.geodata.has_region_for(loc_x, loc_y);
+            if in_virtual || loaded {
+                let gz = if loaded {
+                    state.geodata.floor_z(loc_x, loc_y, loc_z)
+                } else {
+                    None
+                };
+                if in_virtual {
+                    if let Some((nx, ny, nz)) =
+                        state.geodata.nearest_walkable_point(loc_x, loc_y, gz.unwrap_or(loc_z))
+                    {
+                        loc_x = nx;
+                        loc_y = ny;
+                        loc_z = nz;
+                    }
+                } else if let Some(fz) = gz {
+                    if (fz - loc_z).abs() <= 128 {
+                        if state.geodata.is_walkable_stand_point(loc_x, loc_y, fz) {
+                            loc_z = fz;
+                        } else if let Some((nx, ny, nz)) =
+                            state.geodata.nearest_walkable_point(loc_x, loc_y, fz)
+                        {
+                            loc_x = nx;
+                            loc_y = ny;
+                            loc_z = nz;
+                        }
+                    } else if loc_z < fz
+                        || !state
+                            .geodata
+                            .is_walkable_stand_point_with_z_diff(loc_x, loc_y, loc_z, u32::MAX)
+                    {
+                        if let Some((nx, ny, nz)) =
+                            state.geodata.nearest_walkable_point(loc_x, loc_y, fz)
+                        {
+                            loc_x = nx;
+                            loc_y = ny;
+                            loc_z = nz;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let entity_id = char_id as u32;
