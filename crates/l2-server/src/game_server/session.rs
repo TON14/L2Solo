@@ -81,6 +81,7 @@ pub(super) fn despawn_session_actor(
         session.active_skill_trainer = None;
         session.active_admin_panel = false;
         session.gm_duty = false;
+        session.admin_buff_active = false;
         session.active_npc_shop = None;
         session.active_npc_sell_shop = None;
         session.active_warehouse = None;
@@ -227,6 +228,7 @@ pub(super) fn despawn_session_actor(
     session.active_skill_trainer = None;
     session.active_admin_panel = false;
     session.gm_duty = false;
+    session.admin_buff_active = false;
     session.active_npc_shop = None;
     session.active_npc_sell_shop = None;
     session.active_warehouse = None;

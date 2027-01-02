@@ -600,8 +600,12 @@ pub(super) fn refresh_actor_equipment_and_stats(
         .sessions
         .get(&conn_id)
         .is_some_and(|s| s.pending_appear.is_some());
+    let admin_buff_active = state
+        .sessions
+        .get(&conn_id)
+        .is_some_and(|s| s.admin_buff_active);
     let (user_info_pkt, view, max_hp, max_mp, max_cp) =
-        build_user_info_and_view_with_context(&ch, world_data, &stat_ctx);
+        build_user_info_and_view_with_admin_buff(&ch, world_data, &stat_ctx, admin_buff_active);
     if !is_pending_appear {
         super::sync_etc_status_flags(world_data, state, conn_id, &ch, view.weight_penalty, outbound);
     }
@@ -930,8 +934,12 @@ pub(super) fn refresh_player_conditional_stats_after_hp_change_with_emit(
         .sessions
         .get(&conn_id)
         .is_some_and(|s| s.pending_appear.is_some());
+    let admin_buff_active = state
+        .sessions
+        .get(&conn_id)
+        .is_some_and(|s| s.admin_buff_active);
     let (user_info_pkt, view, max_hp, max_mp, max_cp) =
-        build_user_info_and_view_with_context(&ch, world_data, &stat_ctx);
+        build_user_info_and_view_with_admin_buff(&ch, world_data, &stat_ctx, admin_buff_active);
     if emit_packets && !is_pending_appear {
         super::sync_etc_status_flags(world_data, state, conn_id, &ch, view.weight_penalty, outbound);
     }

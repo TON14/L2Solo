@@ -1308,8 +1308,51 @@ pub(super) fn collect_packet_effect_triples(
     flat
 }
 
+/// Builds `(skill_id, level, duration_sec)` triples matching `EffectStore.packetEffects`,
+/// optionally pinning the single protected Admin Buff icon at index 0 inside `limit`.
+pub(super) fn collect_packet_effect_triples_with_admin_buff(
+    effects: &[ActiveEffect],
+    now_ms: u64,
+    include_short_buffs: bool,
+    limit: usize,
+    admin_buff_active: bool,
+) -> Vec<i32> {
+    if !admin_buff_active || limit == 0 {
+        return collect_packet_effect_triples(effects, now_ms, include_short_buffs, limit);
+    }
+    let normal = collect_packet_effect_triples(
+        effects,
+        now_ms,
+        include_short_buffs,
+        limit.saturating_sub(1),
+    );
+    let mut flat = Vec::with_capacity(3 + normal.len());
+    flat.extend_from_slice(&[
+        super::admin_buff::ADMIN_BUFF_SKILL_ID as i32,
+        super::admin_buff::ADMIN_BUFF_SKILL_LEVEL,
+        super::admin_buff::ADMIN_BUFF_DURATION_SEC,
+    ]);
+    flat.extend_from_slice(&normal);
+    flat
+}
+
 pub(super) fn build_abnormal_status_update_packet(effects: &[ActiveEffect], now_ms: u64) -> Vec<u8> {
     let entries = collect_packet_effect_triples(effects, now_ms, false, SELF_PACKET_LIMIT);
+    encode_abnormal_status_update(&entries)
+}
+
+pub(super) fn build_abnormal_status_update_packet_with_admin_buff(
+    effects: &[ActiveEffect],
+    now_ms: u64,
+    admin_buff_active: bool,
+) -> Vec<u8> {
+    let entries = collect_packet_effect_triples_with_admin_buff(
+        effects,
+        now_ms,
+        false,
+        SELF_PACKET_LIMIT,
+        admin_buff_active,
+    );
     encode_abnormal_status_update(&entries)
 }
 
@@ -2052,6 +2095,29 @@ pub(super) fn refresh_player_after_effect_change(
     recompute_stats: bool,
     outbound: &mut Vec<OutboundCmd>,
 ) {
+    refresh_player_after_effect_change_with_restore(
+        world_data,
+        store,
+        state,
+        conn_id,
+        now_ms,
+        recompute_stats,
+        false,
+        outbound,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn refresh_player_after_effect_change_with_restore(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    now_ms: u64,
+    recompute_stats: bool,
+    restore_full_vitals: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) {
     let Some((
         char_id,
         prev_head,
@@ -2065,6 +2131,7 @@ pub(super) fn refresh_player_after_effect_change(
         pvp_flag,
         effects,
         mount_npc_id,
+        admin_buff_active,
     )) = state.sessions.get(&conn_id).and_then(|s| {
         let a = s.actor.as_ref()?;
         let expand_inv = crate::warehouse_limits::effective_expand_inventory_level(
@@ -2096,6 +2163,7 @@ pub(super) fn refresh_player_after_effect_change(
             pvp_flag,
             s.effects.clone(),
             s.mount_npc_id,
+            s.admin_buff_active,
         ))
     })
     else {
@@ -2168,17 +2236,33 @@ pub(super) fn refresh_player_after_effect_change(
                 mount_npc_id,
                 cubics: &cubics,
             };
-            let (ui_pkt, view, max_hp, max_mp, max_cp) =
-                build_user_info_and_view_with_context(ch, world_data, &ctx);
+            let (mut ui_pkt, view, max_hp, max_mp, max_cp) =
+                build_user_info_and_view_with_admin_buff(ch, world_data, &ctx, admin_buff_active);
             if let Some(snap) = state.hot_world.get_entity(entity_id) {
                 let is_alive = (snap.flags & FLAG_ALIVE) != 0;
-                let clamped_hp = if is_alive {
-                    f64::from(snap.hp).min(max_hp)
+                let (clamped_hp, clamped_mp, clamped_cp) = if restore_full_vitals && is_alive {
+                    ch.hp = max_hp;
+                    ch.mp = max_mp;
+                    ch.cp = max_cp;
+                    let (full_ui, _, _, _, _) = build_user_info_and_view_with_admin_buff(
+                        ch,
+                        world_data,
+                        &ctx,
+                        admin_buff_active,
+                    );
+                    ui_pkt = full_ui;
+                    (max_hp, max_mp, max_cp)
                 } else {
-                    0.0
+                    (
+                        if is_alive {
+                            f64::from(snap.hp).min(max_hp)
+                        } else {
+                            0.0
+                        },
+                        f64::from(snap.mp).min(max_mp),
+                        f64::from(snap.cp).min(max_cp),
+                    )
                 };
-                let clamped_mp = f64::from(snap.mp).min(max_mp);
-                let clamped_cp = f64::from(snap.cp).min(max_cp);
                 let _ = state.hot_world.set_vitals(
                     entity_id,
                     clamped_hp as f32,
@@ -2260,7 +2344,11 @@ pub(super) fn refresh_player_after_effect_change(
         if let Some(vitals) = status_vitals_pkt {
             queue_send(&mut state.sessions, conn_id, &vitals, outbound);
         }
-        let abnormal_pkt = build_abnormal_status_update_packet(&effects, now_ms);
+        let abnormal_pkt = build_abnormal_status_update_packet_with_admin_buff(
+            &effects,
+            now_ms,
+            admin_buff_active,
+        );
         let short_buff_pkt = build_short_buff_status_update_packet(&effects, now_ms);
         queue_send(&mut state.sessions, conn_id, &abnormal_pkt, outbound);
         queue_send(&mut state.sessions, conn_id, &short_buff_pkt, outbound);

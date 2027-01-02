@@ -404,6 +404,17 @@ pub(super) fn build_user_info_and_view_with_context(
     world_data: &LoadedWorldData,
     ctx: &PlayerStatContext<'_>,
 ) -> (Vec<u8>, PlayerActorView, f64, f64, f64) {
+    build_user_info_and_view_with_admin_buff(ch, world_data, ctx, false)
+}
+
+/// Variant of [`build_user_info_and_view_with_context`] applying the single-status
+/// Admin Buff stat/vital/regen/speed overrides when `admin_buff_active` is true.
+pub(super) fn build_user_info_and_view_with_admin_buff(
+    ch: &CharacterRecord,
+    world_data: &LoadedWorldData,
+    ctx: &PlayerStatContext<'_>,
+    admin_buff_active: bool,
+) -> (Vec<u8>, PlayerActorView, f64, f64, f64) {
     let expand_inventory_level = ctx.expand_inventory_level;
     let use_computed_stats = ctx.use_computed_stats;
     let private_store_type = ctx.private_store_type;
@@ -632,7 +643,14 @@ pub(super) fn build_user_info_and_view_with_context(
     // C4 revitalize-curve regeneration per second, before the hot-world posture
     // state multiplier (seated 1.5 / moving 0.7 / idle 1.1).
     let (hp_regen_per_s, mp_regen_per_s, cp_regen_per_s) = if use_computed_stats {
-        super::stat_sources::player_regen_per_second(world_data, ch.level, eff_con, eff_men, mods)
+        let (rhp, rmp, rcp) = super::stat_sources::player_regen_per_second(
+            world_data, ch.level, eff_con, eff_men, mods,
+        );
+        if admin_buff_active {
+            super::admin_buff::apply_admin_buff_regen(rhp, rmp, rcp)
+        } else {
+            (rhp, rmp, rcp)
+        }
     } else {
         (0.0, 0.0, 0.0)
     };
@@ -711,6 +729,9 @@ pub(super) fn build_user_info_and_view_with_context(
     );
     combat.gear_reflect_skill_magic = additions.gear_reflect_skill_magic;
     combat.gear_reflect_skill_physic = additions.gear_reflect_skill_physic;
+    if use_computed_stats && admin_buff_active {
+        super::admin_buff::apply_admin_buff_combat_stats(&mut combat, base_atk_spd);
+    }
 
     let run_speed = combat.run_speed;
     let walk_speed = combat.walk_speed;
@@ -729,6 +750,11 @@ pub(super) fn build_user_info_and_view_with_context(
         ((base_calc_max_mp + additions.armor_bonus_mp) * mods.max_mp_mul + mods.max_mp_add)
             .max(1.0);
     let eff_max_cp = (base_calc_max_cp * mods.max_cp_mul + mods.max_cp_add).max(0.0);
+    let (calc_max_hp, calc_max_mp, eff_max_cp) = if use_computed_stats && admin_buff_active {
+        super::admin_buff::apply_admin_buff_vitals(calc_max_hp, calc_max_mp, eff_max_cp)
+    } else {
+        (calc_max_hp, calc_max_mp, eff_max_cp)
+    };
 
     let (
         ui_str,
@@ -775,10 +801,15 @@ pub(super) fn build_user_info_and_view_with_context(
         } else {
             1.0
         };
-        let swim_wire = if tmpl_swim_speed > 0 && mult.is_finite() && mult > 0.0 {
-            f64_to_i32(f64::from(tmpl_swim_speed) / mult).max(1)
+        let swim_base = if admin_buff_active {
+            combat.swim_speed
         } else {
             tmpl_swim_speed
+        };
+        let swim_wire = if swim_base > 0 && mult.is_finite() && mult > 0.0 {
+            f64_to_i32(f64::from(swim_base) / mult).max(1)
+        } else {
+            swim_base
         };
         (
             eff_str,

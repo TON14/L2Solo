@@ -1389,7 +1389,7 @@ pub(super) fn apply_damage_to_npc(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_damage_to_player(
+pub(super) fn apply_damage_to_player(
     refresh: Option<(&LoadedWorldData, &Arc<Mutex<WorldStore>>)>,
     state: &mut WorldState,
     attacker_id: u32,
@@ -1428,6 +1428,15 @@ fn apply_damage_to_player(
     }
 
     let raw_dmg = damage.max(0) as f32;
+    let raw_dmg = if state
+        .sessions
+        .get(&target_conn)
+        .is_some_and(|s| s.admin_buff_active)
+    {
+        super::admin_buff::mitigate_incoming_damage(raw_dmg)
+    } else {
+        raw_dmg
+    };
     let dmg = super::summon::apply_transfer_pain(
         refresh,
         state,
@@ -1548,6 +1557,11 @@ fn apply_damage_to_player(
             session.env_damage_next_ms.clear();
             session.env_poison_next_ms.clear();
             session.env_instant_skill_next_ms.clear();
+            let had_admin_buff = session.admin_buff_active;
+            if had_admin_buff {
+                session.admin_buff_active = false;
+                session.pending_death_effect_recompute = true;
+            }
             let (changed, preserved) =
                 super::effects::clear_effects_on_death(&mut session.effects, now_ms);
             if changed {
@@ -1558,6 +1572,9 @@ fn apply_damage_to_player(
                     None
                 };
                 session.pending_death_effect_recompute = true;
+                had_effects = true;
+            } else if had_admin_buff {
+                remaining_effects = session.effects.clone();
                 had_effects = true;
             } else if had_env_mods {
                 session.pending_death_effect_recompute = true;

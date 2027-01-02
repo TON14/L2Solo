@@ -45,6 +45,7 @@ use crate::persistence::{
 use crate::rsa_raw::is_valid_account_name;
 
 mod admin;
+mod admin_buff;
 mod aoi;
 mod arena;
 mod client_requests;
@@ -389,6 +390,8 @@ struct ConnSession {
     active_admin_panel: bool,
     /// Whether this session is currently marked on-duty as a visible GM for `0x81` / petitions.
     gm_duty: bool,
+    /// Dedicated in-memory Admin Buff toggle (single icon 7029 lv4; never occupies a buff slot).
+    admin_buff_active: bool,
     /// Active summoned cubics (C4 cap: up to 3 via Cubic Mastery skill 143).
     cubics: Vec<summon::ActiveCubic>,
     active_npc_shop: Option<ActiveNpcShop>,
@@ -554,6 +557,7 @@ impl ConnSession {
             active_skill_trainer: None,
             active_admin_panel: false,
             gm_duty: false,
+            admin_buff_active: false,
             cubics: Vec::new(),
             active_npc_shop: None,
             active_npc_sell_shop: None,

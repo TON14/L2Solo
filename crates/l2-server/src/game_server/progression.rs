@@ -1163,8 +1163,17 @@ pub(super) fn build_actor_user_info_with_effects(
         mount_npc_id: state.sessions.get(&conn_id).map_or(0, |s| s.mount_npc_id),
         cubics: &cubics,
     };
+    let admin_buff_active = state
+        .sessions
+        .get(&conn_id)
+        .is_some_and(|s| s.admin_buff_active);
     let (mut ui_pkt, view, max_hp, max_mp, max_cp) =
-        super::packets::build_user_info_and_view_with_context(ch, world_data, &ctx);
+        super::packets::build_user_info_and_view_with_admin_buff(
+            ch,
+            world_data,
+            &ctx,
+            admin_buff_active,
+        );
     let boat_id = state.sim.vehicles.boat_id_for_char(ch.id);
     if boat_id != 0 {
         super::vehicles::patch_entity_boat_id(&mut ui_pkt, boat_id);

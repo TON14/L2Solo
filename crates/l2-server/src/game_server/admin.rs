@@ -1562,7 +1562,7 @@ pub(super) fn open_admin_panel(
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let Some(char_id) = state.sessions.get_mut(&conn_id).and_then(|s| {
+    let Some((char_id, admin_buff_active)) = state.sessions.get_mut(&conn_id).and_then(|s| {
         if s.phase != ConnPhase::InWorld {
             return None;
         }
@@ -1572,13 +1572,14 @@ pub(super) fn open_admin_panel(
         s.active_npc_shop = None;
         s.active_npc_sell_shop = None;
         s.active_warehouse = None;
-        Some(char_id)
+        Some((char_id, s.admin_buff_active))
     }) else {
         return;
     };
 
-    let html = load_admin_html_live(&state.sim.config.data_dir, world_data, "Admin/main")
+    let raw_html = load_admin_html_live(&state.sim.config.data_dir, world_data, "Admin/main")
         .unwrap_or(Cow::Borrowed("<html><body>Admin panel unavailable.</body></html>"));
+    let html = super::admin_buff::render_admin_main_html(&raw_html, admin_buff_active);
     send_npc_html(&mut state.sessions, conn_id, char_id as u32, &html, outbound);
 }
 

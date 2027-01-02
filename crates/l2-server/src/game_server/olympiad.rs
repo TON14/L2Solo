@@ -2043,7 +2043,15 @@ fn cleanse_player_for_olympiad(
             super::effects::refresh_player_after_effect_change(
                 world_data, store, state, conn_id, now_wall, true, outbound,
             );
-            let empty_pkt = super::effects::build_abnormal_status_update_packet(&[], now_wall);
+            let admin_buff_active = state
+                .sessions
+                .get(&conn_id)
+                .is_some_and(|s| s.admin_buff_active);
+            let empty_pkt = super::effects::build_abnormal_status_update_packet_with_admin_buff(
+                &[],
+                now_wall,
+                admin_buff_active,
+            );
             queue_send(&mut state.sessions, conn_id, &empty_pkt, outbound);
         }
         if unequipped_hero {

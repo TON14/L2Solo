@@ -174,6 +174,20 @@ impl GameRuntime {
             return;
         }
         if kind == CHAT_ALL
+            && (text == super::admin_buff::ADMIN_BUFF_COMMAND
+                || text.starts_with(".adminbuff "))
+        {
+            super::admin_buff::handle_command_admin_buff(
+                &self.world_data,
+                &self.store,
+                state,
+                conn_id,
+                &text,
+                outbound,
+            );
+            return;
+        }
+        if kind == CHAT_ALL
             && text == ".class"
             && state.sim.config.general.auto_class_master
         {

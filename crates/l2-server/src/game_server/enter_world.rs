@@ -397,6 +397,7 @@ impl GameRuntime {
             session.target_id = None;
             session.active_npc_talk = None;
             session.active_admin_panel = false;
+            session.admin_buff_active = false;
             session.active_npc_shop = None;
             session.active_npc_sell_shop = None;
             session.active_warehouse = None;

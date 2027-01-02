@@ -27,9 +27,7 @@ use super::admin::{
     broadcast_char_info_to_viewers, class_lineage, is_subclass_master_npc, SECOND_PROF_MAP,
 };
 use super::aoi::broadcast_to_player_and_viewers;
-use super::effects::{
-    build_abnormal_status_update_packet, clear_effects_preserving_henna, serialize_effects_json,
-};
+use super::effects::{clear_effects_preserving_henna, serialize_effects_json};
 use super::npc_dialog::{html_esc, send_npc_html};
 use super::progression::{
     build_actor_user_info_with_effects, load_actor_record_for_refresh, send_full_status_update,
@@ -436,7 +434,13 @@ fn apply_active_class_refresh(
     let effects_pkt = state
         .sessions
         .get(&conn_id)
-        .map(|s| build_abnormal_status_update_packet(&s.effects, now_ms));
+        .map(|s| {
+            super::effects::build_abnormal_status_update_packet_with_admin_buff(
+                &s.effects,
+                now_ms,
+                s.admin_buff_active,
+            )
+        });
     if let Some(pkt) = effects_pkt {
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
     }

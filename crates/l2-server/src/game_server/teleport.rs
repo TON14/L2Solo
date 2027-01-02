@@ -997,7 +997,11 @@ pub(super) fn complete_pending_teleport(
             .map(|s| {
                 (
                     pending.needs_abnormal_status_update.then(|| {
-                        super::effects::build_abnormal_status_update_packet(&s.effects, now_ms)
+                        super::effects::build_abnormal_status_update_packet_with_admin_buff(
+                            &s.effects,
+                            now_ms,
+                            s.admin_buff_active,
+                        )
                     }),
                     pending.needs_short_buff_status_update.then(|| {
                         super::effects::build_short_buff_status_update_packet(&s.effects, now_ms)

@@ -917,11 +917,12 @@ fn build_party_spelled_packet_for_char(
     if session.phase != ConnPhase::InWorld || session.actor.is_none() {
         return None;
     }
-    let triples = super::effects::collect_packet_effect_triples(
+    let triples = super::effects::collect_packet_effect_triples_with_admin_buff(
         &session.effects,
         now_ms,
         true,
         PARTY_PACKET_LIMIT,
+        session.admin_buff_active,
     );
     if triples.is_empty() && !send_when_empty {
         return None;

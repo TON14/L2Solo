@@ -1,0 +1,867 @@
+//! Single-status Admin Buff toggle (`bypass -h admin-toggle-buff`, `.adminbuff`).
+//!
+//! Represented as a dedicated session flag (`ConnSession::admin_buff_active`)
+//! rather than a `session.effects` slot so it never consumes a buff slot,
+//! cannot displace or be displaced by player buffs (including Haste `1086`),
+//! is immune to buff-slot eviction, `Cancel`, `Bane`, `Negate`, `Cleanse`,
+//! and `AbnormalStatusUpdate` circular overwrite, and always displays as
+//! exactly one protected icon: stock C4 skill `7029` level `4` (`Super Haste`).
+//!
+//! Lifecycle matches existing in-memory GM session flags (`gm_duty`,
+//! `active_admin_panel`): not persisted in SQLite, cleared on logout,
+//! initialized `false` on `EnterWorld`, and cleared on player death so no
+//! stale icon or stuck stats can survive death or relog.
+
+use std::sync::{Arc, Mutex};
+
+use l2_c4_protocol::game_responses::{encode_action_failed, encode_speak};
+use l2_c4_rules_core::{MAX_CAST_SPD, MAX_CRIT_RATE, MAX_MAGIC_CRIT_PERMILLE, MAX_PATK_SPD, MAX_RUN_SPD};
+use l2_hot_combat_core::{calc_atk_spd_multiplier, PlayerCombatStats};
+use l2_hot_world_core::FLAG_ALIVE;
+use l2_sim_clock::SimClock;
+
+use crate::data_loader::LoadedWorldData;
+use crate::persistence::WorldStore;
+
+use super::admin::load_admin_html_live;
+use super::effects::refresh_player_after_effect_change_with_restore;
+use super::npc_dialog::send_npc_html;
+use super::{queue_send, ConnPhase, GameRuntime, OutboundCmd, WorldState, CHAT_ALL};
+
+/// Stock C4 GM skill displayed as the single Admin Buff client icon (`Super Haste`).
+pub(super) const ADMIN_BUFF_SKILL_ID: u32 = 7029;
+pub(super) const ADMIN_BUFF_SKILL_LEVEL: i32 = 4;
+/// Matches the toggle duration convention in `effects::collect_packet_effect_triples`.
+pub(super) const ADMIN_BUFF_DURATION_SEC: i32 = i32::MAX;
+
+/// Bypass action and dot-command matching existing `admin.rs` / `interaction.rs` conventions.
+pub(super) const ADMIN_BUFF_BYPASS: &str = "admin-toggle-buff";
+pub(super) const ADMIN_BUFF_COMMAND: &str = ".adminbuff";
+
+/// Placeholders in `data/Html/Admin/main.html` replaced when rendering the panel.
+pub(super) const ADMIN_BUFF_STATE_TOKEN: &str = "%ADMIN_BUFF_STATE%";
+pub(super) const ADMIN_BUFF_COLOR_TOKEN: &str = "%ADMIN_BUFF_COLOR%";
+pub(super) const ADMIN_BUFF_STATE_ON: &str = "ON";
+pub(super) const ADMIN_BUFF_STATE_OFF: &str = "OFF";
+pub(super) const ADMIN_BUFF_COLOR_ON: &str = "00FF00";
+pub(super) const ADMIN_BUFF_COLOR_OFF: &str = "FF6666";
+
+/// Safe C4 client/server movement and speed ceilings (zero rubberband, zero overflow).
+pub(super) const ADMIN_BUFF_RUN_SPEED: i32 = MAX_RUN_SPD;
+pub(super) const ADMIN_BUFF_WALK_SPEED: i32 = MAX_RUN_SPD;
+pub(super) const ADMIN_BUFF_SWIM_SPEED: i32 = MAX_RUN_SPD;
+pub(super) const ADMIN_BUFF_ATK_SPD: i32 = MAX_PATK_SPD;
+pub(super) const ADMIN_BUFF_CAST_SPD: i32 = MAX_CAST_SPD;
+
+/// Hard finite upper bound for boosted stats/vitals (exact in `f32`, `f64`, `i32`, and `u32`).
+pub(super) const ADMIN_BUFF_STAT_CAP: f64 = 10_000_000.0;
+pub(super) const ADMIN_BUFF_ACC_EVA_CAP: f64 = 10_000.0;
+pub(super) const ADMIN_BUFF_CRIT_DMG_CAP: f64 = 100.0;
+
+/// Offensive stat floors while Admin Buff is active.
+pub(super) const ADMIN_BUFF_P_ATK: f64 = 50_000.0;
+pub(super) const ADMIN_BUFF_M_ATK: f64 = 50_000.0;
+pub(super) const ADMIN_BUFF_CRIT_RATE: f64 = MAX_CRIT_RATE as f64;
+pub(super) const ADMIN_BUFF_CRIT_DAMAGE_MUL: f64 = 3.0;
+pub(super) const ADMIN_BUFF_M_CRIT_RATE_MUL: f64 = 3.0;
+pub(super) const ADMIN_BUFF_M_CRIT_RATE_ADD: f64 = MAX_MAGIC_CRIT_PERMILLE as f64;
+pub(super) const ADMIN_BUFF_ACCURACY: f64 = 500.0;
+pub(super) const ADMIN_BUFF_EVASION: f64 = 500.0;
+
+/// Survivability stat floors while Admin Buff is active (all exact integers in `f32`).
+pub(super) const ADMIN_BUFF_MAX_HP: f64 = 1_000_000.0;
+pub(super) const ADMIN_BUFF_MAX_MP: f64 = 500_000.0;
+pub(super) const ADMIN_BUFF_MAX_CP: f64 = 500_000.0;
+pub(super) const ADMIN_BUFF_P_DEF: f64 = 100_000.0;
+pub(super) const ADMIN_BUFF_M_DEF: f64 = 100_000.0;
+pub(super) const ADMIN_BUFF_HP_REGEN_PER_S: f64 = 50_000.0;
+pub(super) const ADMIN_BUFF_MP_REGEN_PER_S: f64 = 50_000.0;
+pub(super) const ADMIN_BUFF_CP_REGEN_PER_S: f64 = 50_000.0;
+
+/// Incoming hit damage reduction (99% reduction, >= 1 for positive hits so combat stays observable).
+pub(super) const ADMIN_BUFF_INCOMING_DAMAGE_MUL: f64 = 0.01;
+pub(super) const ADMIN_BUFF_MAX_INCOMING_HIT: f64 = 1_000.0;
+
+#[inline]
+fn boost_floor_clamped(baseline: f64, floor: f64, cap: f64) -> f64 {
+    if !baseline.is_finite() || baseline < 0.0 {
+        return floor.min(cap);
+    }
+    baseline.max(floor).clamp(floor.min(cap), cap)
+}
+
+/// Applies Admin Buff HP/MP/CP regeneration floors with explicit finite bounds.
+#[inline]
+pub(super) fn apply_admin_buff_regen(
+    hp_regen_per_s: f64,
+    mp_regen_per_s: f64,
+    cp_regen_per_s: f64,
+) -> (f64, f64, f64) {
+    (
+        boost_floor_clamped(hp_regen_per_s, ADMIN_BUFF_HP_REGEN_PER_S, ADMIN_BUFF_STAT_CAP),
+        boost_floor_clamped(mp_regen_per_s, ADMIN_BUFF_MP_REGEN_PER_S, ADMIN_BUFF_STAT_CAP),
+        boost_floor_clamped(cp_regen_per_s, ADMIN_BUFF_CP_REGEN_PER_S, ADMIN_BUFF_STAT_CAP),
+    )
+}
+
+/// Applies Admin Buff max HP/MP/CP floors with explicit finite bounds.
+#[inline]
+pub(super) fn apply_admin_buff_vitals(
+    max_hp: f64,
+    max_mp: f64,
+    max_cp: f64,
+) -> (f64, f64, f64) {
+    (
+        boost_floor_clamped(max_hp, ADMIN_BUFF_MAX_HP, ADMIN_BUFF_STAT_CAP),
+        boost_floor_clamped(max_mp, ADMIN_BUFF_MAX_MP, ADMIN_BUFF_STAT_CAP),
+        boost_floor_clamped(max_cp, ADMIN_BUFF_MAX_CP, ADMIN_BUFF_STAT_CAP),
+    )
+}
+
+/// Applies Admin Buff combat and speed overrides strictly within safe C4 caps.
+pub(super) fn apply_admin_buff_combat_stats(combat: &mut PlayerCombatStats, tmpl_atk_spd: f64) {
+    combat.p_atk = boost_floor_clamped(combat.p_atk, ADMIN_BUFF_P_ATK, ADMIN_BUFF_STAT_CAP);
+    combat.m_atk = boost_floor_clamped(combat.m_atk, ADMIN_BUFF_M_ATK, ADMIN_BUFF_STAT_CAP);
+    combat.p_def = boost_floor_clamped(combat.p_def, ADMIN_BUFF_P_DEF, ADMIN_BUFF_STAT_CAP);
+    combat.m_def = boost_floor_clamped(combat.m_def, ADMIN_BUFF_M_DEF, ADMIN_BUFF_STAT_CAP);
+    combat.accur = boost_floor_clamped(combat.accur, ADMIN_BUFF_ACCURACY, ADMIN_BUFF_ACC_EVA_CAP);
+    combat.evasion = boost_floor_clamped(combat.evasion, ADMIN_BUFF_EVASION, ADMIN_BUFF_ACC_EVA_CAP);
+    combat.crit_rate =
+        boost_floor_clamped(combat.crit_rate, ADMIN_BUFF_CRIT_RATE, MAX_CRIT_RATE as f64);
+    combat.crit_damage_mul = boost_floor_clamped(
+        combat.crit_damage_mul,
+        ADMIN_BUFF_CRIT_DAMAGE_MUL,
+        ADMIN_BUFF_CRIT_DMG_CAP,
+    );
+    combat.m_crit_rate_mul = boost_floor_clamped(
+        combat.m_crit_rate_mul,
+        ADMIN_BUFF_M_CRIT_RATE_MUL,
+        ADMIN_BUFF_CRIT_DMG_CAP,
+    );
+    combat.m_crit_rate_add = boost_floor_clamped(
+        combat.m_crit_rate_add,
+        ADMIN_BUFF_M_CRIT_RATE_ADD,
+        MAX_MAGIC_CRIT_PERMILLE as f64,
+    );
+    combat.atk_spd = ADMIN_BUFF_ATK_SPD;
+    combat.cast_spd = ADMIN_BUFF_CAST_SPD;
+    combat.walk_speed = ADMIN_BUFF_WALK_SPEED;
+    combat.walk_speed_raw = f64::from(ADMIN_BUFF_WALK_SPEED);
+    combat.run_speed = ADMIN_BUFF_RUN_SPEED;
+    combat.run_speed_raw = f64::from(ADMIN_BUFF_RUN_SPEED);
+    combat.swim_speed = ADMIN_BUFF_SWIM_SPEED;
+    let base_atk_spd = if tmpl_atk_spd.is_finite() && tmpl_atk_spd > 0.0 {
+        tmpl_atk_spd
+    } else {
+        300.0
+    };
+    let atk_mult = calc_atk_spd_multiplier(base_atk_spd, f64::from(combat.atk_spd));
+    combat.atk_spd_mult = if atk_mult.is_finite() && atk_mult > 0.0 {
+        atk_mult
+    } else {
+        1.0
+    };
+}
+
+/// Scales incoming combat damage while Admin Buff is active so mobs and raid bosses
+/// deal tiny finite damage (`>= 1` for positive hits) without overflow or NaN.
+#[inline]
+pub(super) fn mitigate_incoming_damage(raw_dmg: f32) -> f32 {
+    if !raw_dmg.is_finite() || raw_dmg <= 0.0 {
+        return 0.0;
+    }
+    let scaled = (f64::from(raw_dmg) * ADMIN_BUFF_INCOMING_DAMAGE_MUL).floor();
+    scaled.clamp(1.0, ADMIN_BUFF_MAX_INCOMING_HIT) as f32
+}
+
+/// Replaces Admin Buff state/color tokens inside `Admin/main.html` without mutating
+/// the raw cached file returned by `load_admin_html_live`.
+pub(super) fn render_admin_main_html(raw_html: &str, admin_buff_active: bool) -> String {
+    let (state_text, color) = if admin_buff_active {
+        (ADMIN_BUFF_STATE_ON, ADMIN_BUFF_COLOR_ON)
+    } else {
+        (ADMIN_BUFF_STATE_OFF, ADMIN_BUFF_COLOR_OFF)
+    };
+    raw_html
+        .replace(ADMIN_BUFF_STATE_TOKEN, state_text)
+        .replace(ADMIN_BUFF_COLOR_TOKEN, color)
+}
+
+/// Shared toggle flow for `bypass -h admin-toggle-buff` and `.adminbuff`.
+///
+/// Authorization matches `admin-gm-duty` / `petition-gm`: requires an in-world
+/// session with either an open `.admin` panel (`active_admin_panel`) or active
+/// GM duty (`gm_duty`). Non-GM callers and malformed/extra arguments are denied
+/// cleanly with `ActionFailed`.
+fn toggle_admin_buff(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    refresh_panel_html: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some((char_id, actor_name, authorized, was_active, panel_open)) =
+        state.sessions.get(&conn_id).and_then(|s| {
+            if s.phase != ConnPhase::InWorld {
+                return None;
+            }
+            let actor = s.actor.as_ref()?;
+            Some((
+                actor.char_id,
+                actor.name.clone(),
+                s.active_admin_panel || s.gm_duty,
+                s.admin_buff_active,
+                s.active_admin_panel,
+            ))
+        })
+    else {
+        return;
+    };
+    if !authorized {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+
+    let is_alive = state
+        .hot_world
+        .get_entity(char_id as u32)
+        .is_some_and(|snap| (snap.flags & FLAG_ALIVE) != 0);
+    let enable = !was_active;
+    if enable && !is_alive {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+
+    if let Some(session) = state.sessions.get_mut(&conn_id) {
+        session.admin_buff_active = enable;
+    }
+
+    let now_ms = state.wall_clock.now_ms();
+    refresh_player_after_effect_change_with_restore(
+        world_data, store, state, conn_id, now_ms, true, enable, outbound,
+    );
+
+    if refresh_panel_html && panel_open {
+        let raw_html = load_admin_html_live(&state.sim.config.data_dir, world_data, "Admin/main")
+            .unwrap_or(std::borrow::Cow::Borrowed(
+                "<html><body>Admin panel unavailable.</body></html>",
+            ));
+        let rendered = render_admin_main_html(&raw_html, enable);
+        send_npc_html(&mut state.sessions, conn_id, char_id as u32, &rendered, outbound);
+    }
+
+    let notice = if enable {
+        "Admin Buff: ON (Super Haste Lv4)."
+    } else {
+        "Admin Buff: OFF (baseline stats restored)."
+    };
+    let speak = encode_speak(char_id as i32, CHAT_ALL, &actor_name, notice);
+    queue_send(&mut state.sessions, conn_id, &speak, outbound);
+}
+
+/// Handles `bypass -h admin-toggle-buff` (no arguments allowed).
+pub(super) fn handle_bypass_admin_toggle_buff(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if parts.len() != 1 || parts.first().copied() != Some(ADMIN_BUFF_BYPASS) {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+    toggle_admin_buff(
+        &runtime.world_data,
+        &runtime.store,
+        state,
+        conn_id,
+        true,
+        outbound,
+    );
+}
+
+/// Handles the `.adminbuff` dot-command (no arguments allowed).
+pub(super) fn handle_command_admin_buff(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    raw_text: &str,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if raw_text != ADMIN_BUFF_COMMAND {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+    toggle_admin_buff(world_data, store, state, conn_id, false, outbound);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use l2_c4_protocol::PacketReader;
+    use l2_hot_combat_core::{EffectKind, SELF_PACKET_LIMIT};
+
+    use super::super::admin::tests::{setup_runtime, spawn_player};
+    use super::super::admin::{build_admin_buff_effect, open_admin_panel};
+    use super::super::combat::apply_damage_to_player;
+    use super::super::effects::{
+        apply_to_store_with_limits, build_abnormal_status_update_packet_with_admin_buff,
+        collect_packet_effect_triples_with_admin_buff, ActiveEffect,
+    };
+    use super::super::session::despawn_session_actor;
+    use super::super::unframe_body;
+
+    fn packets_for(outbound: &[OutboundCmd], target_conn: u64) -> Vec<Vec<u8>> {
+        outbound
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutboundCmd::Send(cid, frame) if *cid == target_conn => {
+                    unframe_body(frame).ok().map(|b| b.to_vec())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn decode_abnormal_entries(pkt: &[u8]) -> Vec<(i32, i16, i32)> {
+        assert_eq!(pkt.first().copied(), Some(0x7f), "expected AbnormalStatusUpdate 0x7f");
+        let mut r = PacketReader::new(pkt);
+        let count = r.read_h().expect("count") as usize;
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = r.read_d().expect("skill id");
+            let lv = r.read_h().expect("skill lv");
+            let dur = r.read_d().expect("duration");
+            out.push((id, lv, dur));
+        }
+        out
+    }
+
+    fn decode_npc_html(pkt: &[u8]) -> String {
+        assert_eq!(pkt.first().copied(), Some(0x0f), "expected NpcHtmlMessage 0x0f");
+        let mut r = PacketReader::new(pkt);
+        let _oid = r.read_d().expect("oid");
+        r.read_s().expect("html")
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Snapshot {
+        run_speed: i32,
+        walk_speed: i32,
+        swim_speed: i32,
+        atk_spd: i32,
+        cast_spd: i32,
+        p_atk: f64,
+        m_atk: f64,
+        p_def: f64,
+        m_def: f64,
+        crit_rate: f64,
+        accur: f64,
+        evasion: f64,
+        max_hp: f32,
+        max_mp: f32,
+        max_cp: f32,
+        hp_regen: f64,
+        mp_regen: f64,
+        cp_regen: f64,
+    }
+
+    fn capture_snapshot(state: &WorldState, conn_id: u64, char_id: i64) -> Snapshot {
+        let view = state.sessions[&conn_id].actor.as_ref().expect("actor view");
+        let snap = state.hot_world.get_entity(char_id as u32).expect("hot entity");
+        Snapshot {
+            run_speed: view.run_speed,
+            walk_speed: view.walk_speed,
+            swim_speed: view.swim_speed,
+            atk_spd: view.atk_spd,
+            cast_spd: view.cast_spd,
+            p_atk: view.combat.p_atk,
+            m_atk: view.combat.m_atk,
+            p_def: view.combat.p_def,
+            m_def: view.combat.m_def,
+            crit_rate: view.combat.crit_rate,
+            accur: view.combat.accur,
+            evasion: view.combat.evasion,
+            max_hp: snap.max_hp,
+            max_mp: snap.max_mp,
+            max_cp: snap.max_cp,
+            hp_regen: view.hp_regen_per_s,
+            mp_regen: view.mp_regen_per_s,
+            cp_regen: view.cp_regen_per_s,
+        }
+    }
+
+    fn spawn_baseline(
+        runtime: &GameRuntime,
+        state: &mut WorldState,
+        conn_id: u64,
+        account: &str,
+        name: &str,
+    ) -> i64 {
+        let pid = spawn_player(runtime, state, conn_id, account, name, 0, 1, 83400, 147943, -3404);
+        let now_ms = state.wall_clock.now_ms();
+        let mut init_out = Vec::new();
+        super::super::effects::refresh_player_after_effect_change(
+            &runtime.world_data,
+            &runtime.store,
+            state,
+            conn_id,
+            now_ms,
+            true,
+            &mut init_out,
+        );
+        pid
+    }
+
+    #[test]
+    fn toggle_on_emits_single_icon_boosts_all_stats_and_off_restores_exact_baseline() {
+        let (_dir, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let p1 = spawn_baseline(&runtime, &mut state, 1, "adm1", "AdmBuffOne");
+        let p2 = spawn_baseline(&runtime, &mut state, 2, "viewer1", "ViewerOne");
+        state.sessions.get_mut(&1).unwrap().known_actors.insert(p2);
+        let baseline = capture_snapshot(&state, 1, p1);
+        let _ = state.hot_world.set_vitals(
+            p1 as u32,
+            10.0,
+            baseline.max_hp,
+            5.0,
+            baseline.max_mp,
+            0.0,
+            baseline.max_cp,
+        );
+
+        // Open admin panel -> HTML initially shows OFF + FF6666.
+        let mut out = Vec::new();
+        open_admin_panel(&runtime.world_data, &mut state, 1, &mut out);
+        let html_off = decode_npc_html(
+            packets_for(&out, 1).iter().find(|p| p[0] == 0x0f).expect("panel html"),
+        );
+        assert!(html_off.contains("bypass -h admin-toggle-buff"));
+        assert!(html_off.contains("Admin Buff: OFF (Toggle ON/OFF)"));
+        assert!(html_off.contains("color=\"FF6666\">OFF</font>"));
+
+        // Toggle ON via bypass.
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "admin-toggle-buff", &mut out);
+        assert!(state.sessions[&1].admin_buff_active);
+        let p1_pkts = packets_for(&out, 1);
+        let abn_on = decode_abnormal_entries(
+            p1_pkts.iter().find(|p| p[0] == 0x7f).expect("AbnormalStatusUpdate ON"),
+        );
+        assert_eq!(abn_on, vec![(ADMIN_BUFF_SKILL_ID as i32, ADMIN_BUFF_SKILL_LEVEL as i16, i32::MAX)]);
+        assert!(p1_pkts.iter().any(|p| p[0] == 0x04), "UserInfo 0x04 ON");
+        assert!(p1_pkts.iter().any(|p| p[0] == 0x0e), "StatusUpdate 0x0e ON");
+        assert!(
+            packets_for(&out, 2).iter().any(|p| p[0] == 0x03),
+            "CharInfo 0x03 broadcast to AOI viewer ON"
+        );
+        let html_on = decode_npc_html(
+            p1_pkts.iter().find(|p| p[0] == 0x0f).expect("refreshed panel html ON"),
+        );
+        assert!(html_on.contains("Admin Buff: ON (Toggle ON/OFF)"));
+        assert!(html_on.contains("color=\"00FF00\">ON</font>"));
+
+        // `bypass -h html Admin/main` (e.g. Back button) also renders live ON state.
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "html Admin/main", &mut out);
+        let html_main_on = decode_npc_html(
+            packets_for(&out, 1).iter().find(|p| p[0] == 0x0f).expect("Admin/main html ON"),
+        );
+        assert!(html_main_on.contains("Admin Buff: ON (Toggle ON/OFF)"));
+        assert!(html_main_on.contains("color=\"00FF00\">ON</font>"));
+
+        // Verify boosted stats + full vitals restore + exact swim wire match.
+        let on_snap = capture_snapshot(&state, 1, p1);
+        let hot_on = state.hot_world.get_entity(p1 as u32).unwrap();
+        assert_eq!(on_snap.run_speed, MAX_RUN_SPD);
+        assert_eq!(on_snap.walk_speed, MAX_RUN_SPD);
+        assert_eq!(on_snap.swim_speed, MAX_RUN_SPD);
+        assert_eq!(on_snap.atk_spd, MAX_PATK_SPD);
+        assert_eq!(on_snap.cast_spd, MAX_CAST_SPD);
+        assert_eq!(on_snap.p_atk, ADMIN_BUFF_P_ATK);
+        assert_eq!(on_snap.m_atk, ADMIN_BUFF_M_ATK);
+        assert_eq!(on_snap.p_def, ADMIN_BUFF_P_DEF);
+        assert_eq!(on_snap.m_def, ADMIN_BUFF_M_DEF);
+        assert_eq!(on_snap.crit_rate, ADMIN_BUFF_CRIT_RATE);
+        assert_eq!(on_snap.accur, ADMIN_BUFF_ACCURACY);
+        assert_eq!(on_snap.evasion, ADMIN_BUFF_EVASION);
+        assert_eq!(hot_on.hp, ADMIN_BUFF_MAX_HP as f32);
+        assert_eq!(hot_on.max_hp, ADMIN_BUFF_MAX_HP as f32);
+        assert_eq!(hot_on.mp, ADMIN_BUFF_MAX_MP as f32);
+        assert_eq!(hot_on.max_mp, ADMIN_BUFF_MAX_MP as f32);
+        assert_eq!(hot_on.cp, ADMIN_BUFF_MAX_CP as f32);
+        assert_eq!(hot_on.max_cp, ADMIN_BUFF_MAX_CP as f32);
+        assert_eq!(on_snap.hp_regen, ADMIN_BUFF_HP_REGEN_PER_S);
+        assert_eq!(on_snap.mp_regen, ADMIN_BUFF_MP_REGEN_PER_S);
+        assert_eq!(on_snap.cp_regen, ADMIN_BUFF_CP_REGEN_PER_S);
+
+        // Check UserInfo swim_speed * move_mult == 250 (within integer rounding).
+        let ui_pkt = p1_pkts.iter().find(|p| p[0] == 0x04).expect("UserInfo ON");
+        let mut r = PacketReader::new(ui_pkt);
+        for _ in 0..5 {
+            let _ = r.read_d().unwrap(); // loc_x, loc_y, loc_z, boat_id, char_id
+        }
+        let _ = r.read_s().unwrap(); // name
+        for _ in 0..16 {
+            let _ = r.read_d().unwrap(); // race..sp
+        }
+        let _ = r.read_d().unwrap(); // cur_load
+        let _ = r.read_d().unwrap(); // max_load
+        let _ = r.read_d().unwrap(); // 0x28
+        for _ in 0..32 {
+            let _ = r.read_d().unwrap(); // paperdoll
+        }
+        for _ in 0..14 {
+            let _ = r.read_d().unwrap(); // p_atk..walk_speed (atk_spd repeated in C4)
+        }
+        let swim_run = r.read_d().unwrap();
+        let _swim_walk = r.read_d().unwrap();
+        let _fl_run = r.read_d().unwrap();
+        let _fl_walk = r.read_d().unwrap();
+        let _fl2_run = r.read_d().unwrap();
+        let _fl2_walk = r.read_d().unwrap();
+        let move_mult = r.read_f().unwrap();
+        assert!((f64::from(swim_run) * move_mult - f64::from(MAX_RUN_SPD)).abs() <= 2.0);
+
+        // Toggle OFF via bypass -> 0 icons, exact baseline restored, vitals clamped to restored max.
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "admin-toggle-buff", &mut out);
+        assert!(!state.sessions[&1].admin_buff_active);
+        let p1_off = packets_for(&out, 1);
+        let abn_off = decode_abnormal_entries(
+            p1_off.iter().find(|p| p[0] == 0x7f).expect("AbnormalStatusUpdate OFF"),
+        );
+        assert!(abn_off.is_empty(), "OFF must emit 0 AbnormalStatusUpdate icons");
+        assert!(p1_off.iter().any(|p| p[0] == 0x04), "UserInfo 0x04 OFF");
+        assert!(p1_off.iter().any(|p| p[0] == 0x0e), "StatusUpdate 0x0e OFF");
+        assert!(
+            packets_for(&out, 2).iter().any(|p| p[0] == 0x03),
+            "CharInfo 0x03 broadcast to AOI viewer OFF"
+        );
+        let html_off_again = decode_npc_html(
+            p1_off.iter().find(|p| p[0] == 0x0f).expect("refreshed panel html OFF"),
+        );
+        assert!(html_off_again.contains("Admin Buff: OFF (Toggle ON/OFF)"));
+        assert!(html_off_again.contains("color=\"FF6666\">OFF</font>"));
+
+        let restored = capture_snapshot(&state, 1, p1);
+        assert_eq!(restored, baseline, "OFF must restore exact baseline stats");
+        let hot_off = state.hot_world.get_entity(p1 as u32).unwrap();
+        assert!(hot_off.hp <= hot_off.max_hp && hot_off.max_hp == baseline.max_hp);
+        assert!(hot_off.mp <= hot_off.max_mp && hot_off.max_mp == baseline.max_mp);
+        assert!(hot_off.cp <= hot_off.max_cp && hot_off.max_cp == baseline.max_cp);
+    }
+
+    #[test]
+    fn non_gm_denied_on_bypass_and_dot_command_and_extra_args() {
+        let (_dir, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let _p1 = spawn_baseline(&runtime, &mut state, 1, "norm1", "RegularJoe");
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.active_admin_panel = false;
+            s.gm_duty = false;
+        }
+
+        // Bypass denied.
+        let mut out = Vec::new();
+        runtime.on_html_link(&mut state, 1, "admin-toggle-buff", &mut out);
+        assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+        assert!(!state.sessions[&1].admin_buff_active);
+
+        // Dot-command denied (and not broadcast as public chat).
+        out.clear();
+        runtime.on_speak(&mut state, 1, CHAT_ALL, ".adminbuff".to_string(), None, &mut out);
+        assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+        assert!(!state.sessions[&1].admin_buff_active);
+
+        // Even with gm_duty enabled, extra args are denied on both bypass and dot-command.
+        state.sessions.get_mut(&1).unwrap().gm_duty = true;
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "admin-toggle-buff on", &mut out);
+        assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+        assert!(!state.sessions[&1].admin_buff_active);
+
+        out.clear();
+        runtime.on_speak(&mut state, 1, CHAT_ALL, ".adminbuff extra".to_string(), None, &mut out);
+        assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+        assert!(!state.sessions[&1].admin_buff_active);
+
+        // gm_duty authorizes `.adminbuff` ON, then revoking gm_duty blocks toggle OFF replay.
+        out.clear();
+        runtime.on_speak(&mut state, 1, CHAT_ALL, ".adminbuff".to_string(), None, &mut out);
+        assert!(state.sessions[&1].admin_buff_active);
+        let abn = decode_abnormal_entries(
+            packets_for(&out, 1).iter().find(|p| p[0] == 0x7f).expect("0x7f on .adminbuff"),
+        );
+        assert_eq!(abn.len(), 1);
+
+        state.sessions.get_mut(&1).unwrap().gm_duty = false;
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "admin-toggle-buff", &mut out);
+        assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+        assert!(state.sessions[&1].admin_buff_active, "denied replay must not mutate state");
+    }
+
+    #[test]
+    fn immune_to_slot_eviction_packet_cap_and_cancel_dispel() {
+        let (_dir, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let p1 = spawn_baseline(&runtime, &mut state, 1, "evict1", "EvictHero");
+        let now_ms = state.wall_clock.now_ms();
+        state.sessions.get_mut(&1).unwrap().gm_duty = true;
+
+        let mut out = Vec::new();
+        runtime.on_speak(&mut state, 1, CHAT_ALL, ".adminbuff".to_string(), None, &mut out);
+        assert!(state.sessions[&1].admin_buff_active);
+        assert!(state.sessions[&1].effects.is_empty(), "must not consume a player buff slot");
+
+        // Fill 35 active buff slots (exceeding canonical 20 buff slots AND 30 packet cap).
+        let mut next_seq = state.npc_world.next_effect_seq;
+        for i in 0..35u32 {
+            let eff = ActiveEffect {
+                key: format!("filler_buff_{i}"),
+                id: 5000 + i,
+                level: 1,
+                name: format!("Filler {i}"),
+                kind: EffectKind::Buff,
+                category: "filler".to_string(),
+                stack_family: Some(format!("fam_{i}")),
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: vec![("pDefAdd".to_string(), 1.0)],
+                conditional_stats: Vec::new(),
+                bool_stats: Vec::new(),
+                dot: None,
+                hot: None,
+                mana_dot: None,
+                mana_hot: None,
+                source_id: 0,
+                source_playable: false,
+                expires_at_ms: Some(now_ms + 600_000),
+                sequence: 0,
+            };
+            let _ = apply_to_store_with_limits(
+                &mut state.sessions.get_mut(&1).unwrap().effects,
+                &mut next_seq,
+                eff,
+                now_ms,
+                l2_hot_combat_core::EffectSlotLimits::clamped(20, 10),
+            );
+        }
+        // Also apply a real Haste buff (1086) which shares stackFamily "pAtkSpeedUp" with 7029.
+        if let Some(haste) = build_admin_buff_effect(&runtime.world_data, 1086, 2, now_ms) {
+            let _ = apply_to_store_with_limits(
+                &mut state.sessions.get_mut(&1).unwrap().effects,
+                &mut next_seq,
+                haste,
+                now_ms,
+                l2_hot_combat_core::EffectSlotLimits::clamped(20, 10),
+            );
+        }
+        state.npc_world.next_effect_seq = next_seq;
+        let triples = collect_packet_effect_triples_with_admin_buff(
+            &state.sessions[&1].effects,
+            now_ms,
+            false,
+            SELF_PACKET_LIMIT,
+            state.sessions[&1].admin_buff_active,
+        );
+        assert!(triples.len() / 3 <= SELF_PACKET_LIMIT);
+        assert_eq!(&triples[0..3], &[ADMIN_BUFF_SKILL_ID as i32, ADMIN_BUFF_SKILL_LEVEL, i32::MAX]);
+
+        let abn_pkt = build_abnormal_status_update_packet_with_admin_buff(
+            &state.sessions[&1].effects,
+            now_ms,
+            state.sessions[&1].admin_buff_active,
+        );
+        let entries = decode_abnormal_entries(&abn_pkt);
+        assert_eq!(entries[0], (ADMIN_BUFF_SKILL_ID as i32, ADMIN_BUFF_SKILL_LEVEL as i16, i32::MAX));
+        assert!(entries.len() <= SELF_PACKET_LIMIT);
+
+        // Simulate Cancel wiping every dispellable buff in `session.effects`.
+        state.sessions.get_mut(&1).unwrap().effects.retain(|e| !e.dispellable);
+        assert!(state.sessions[&1].admin_buff_active, "Cancel must never strip Admin Buff");
+        let after_cancel = decode_abnormal_entries(&build_abnormal_status_update_packet_with_admin_buff(
+            &state.sessions[&1].effects,
+            now_ms,
+            state.sessions[&1].admin_buff_active,
+        ));
+        assert_eq!(
+            after_cancel[0],
+            (ADMIN_BUFF_SKILL_ID as i32, ADMIN_BUFF_SKILL_LEVEL as i16, i32::MAX)
+        );
+
+        // Incoming extreme damage is mitigated cleanly and never yields NaN/Inf/negative.
+        assert_eq!(mitigate_incoming_damage(f32::NAN), 0.0);
+        assert_eq!(mitigate_incoming_damage(f32::INFINITY), 0.0);
+        assert_eq!(mitigate_incoming_damage(-100.0), 0.0);
+        assert_eq!(mitigate_incoming_damage(1.0), 1.0);
+        assert_eq!(mitigate_incoming_damage(10_000.0), 100.0);
+        assert_eq!(mitigate_incoming_damage(1e12), ADMIN_BUFF_MAX_INCOMING_HIT as f32);
+
+        // Playable attacker (absent from npc_world.npcs): 100 mitigated damage absorbs into CP.
+        let before_cp = state.hot_world.get_entity(p1 as u32).unwrap().cp;
+        out.clear();
+        let hp_lost_cp = apply_damage_to_player(
+            Some((&runtime.world_data, &runtime.store)),
+            &mut state,
+            999_999,
+            p1 as u32,
+            10_000,
+            now_ms,
+            false,
+            false,
+            None,
+            &mut out,
+        );
+        assert_eq!(hp_lost_cp, 0);
+        let after_cp = state.hot_world.get_entity(p1 as u32).unwrap().cp;
+        assert_eq!(before_cp - after_cp, 100.0);
+
+        // With CP depleted, 10_000 raw damage deals exactly 100 HP damage (99% reduction).
+        let _ = state.hot_world.set_vitals(
+            p1 as u32,
+            ADMIN_BUFF_MAX_HP as f32,
+            ADMIN_BUFF_MAX_HP as f32,
+            ADMIN_BUFF_MAX_MP as f32,
+            ADMIN_BUFF_MAX_MP as f32,
+            0.0,
+            ADMIN_BUFF_MAX_CP as f32,
+        );
+        let before_hp = state.hot_world.get_entity(p1 as u32).unwrap().hp;
+        out.clear();
+        let lost = apply_damage_to_player(
+            Some((&runtime.world_data, &runtime.store)),
+            &mut state,
+            999_999,
+            p1 as u32,
+            10_000,
+            now_ms,
+            false,
+            false,
+            None,
+            &mut out,
+        );
+        assert_eq!(lost, 100);
+        let after_hp = state.hot_world.get_entity(p1 as u32).unwrap().hp;
+        assert_eq!(before_hp - after_hp, 100.0);
+    }
+
+    #[test]
+    fn extreme_baselines_never_overflow_or_produce_nan() {
+        let (_dir, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let _p1 = spawn_baseline(&runtime, &mut state, 1, "ext1", "ExtremeHero");
+        let mut combat = state.sessions[&1].actor.as_ref().unwrap().combat;
+        combat.p_atk = f64::INFINITY;
+        combat.m_atk = f64::NAN;
+        combat.p_def = -50.0;
+        combat.m_def = 1e30;
+        combat.accur = f64::NAN;
+        combat.evasion = f64::INFINITY;
+        combat.crit_rate = 1e9;
+        combat.crit_damage_mul = f64::NAN;
+        combat.m_crit_rate_mul = f64::INFINITY;
+        combat.m_crit_rate_add = f64::NAN;
+        apply_admin_buff_combat_stats(&mut combat, f64::NAN);
+        assert_eq!(combat.p_atk, ADMIN_BUFF_P_ATK);
+        assert_eq!(combat.m_atk, ADMIN_BUFF_M_ATK);
+        assert_eq!(combat.p_def, ADMIN_BUFF_P_DEF);
+        assert_eq!(combat.m_def, ADMIN_BUFF_STAT_CAP);
+        assert_eq!(combat.accur, ADMIN_BUFF_ACCURACY);
+        assert_eq!(combat.evasion, ADMIN_BUFF_EVASION);
+        assert_eq!(combat.crit_rate, MAX_CRIT_RATE as f64);
+        assert_eq!(combat.crit_damage_mul, ADMIN_BUFF_CRIT_DAMAGE_MUL);
+        assert_eq!(combat.m_crit_rate_mul, ADMIN_BUFF_M_CRIT_RATE_MUL);
+        assert_eq!(combat.m_crit_rate_add, MAX_MAGIC_CRIT_PERMILLE as f64);
+        assert!(combat.atk_spd_mult.is_finite() && combat.atk_spd_mult > 0.0);
+
+        let (hp, mp, cp) = apply_admin_buff_vitals(f64::NAN, -1.0, 1e20);
+        assert_eq!((hp, mp, cp), (ADMIN_BUFF_MAX_HP, ADMIN_BUFF_MAX_MP, ADMIN_BUFF_STAT_CAP));
+        let (rhp, rmp, rcp) = apply_admin_buff_regen(f64::INFINITY, f64::NAN, 1e20);
+        assert_eq!(
+            (rhp, rmp, rcp),
+            (ADMIN_BUFF_HP_REGEN_PER_S, ADMIN_BUFF_MP_REGEN_PER_S, ADMIN_BUFF_STAT_CAP)
+        );
+    }
+
+    #[test]
+    fn death_and_relog_clear_admin_buff_and_emit_clean_icon_reset() {
+        let (_dir, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let p1 = spawn_baseline(&runtime, &mut state, 1, "life1", "LifeHero");
+        let baseline = capture_snapshot(&state, 1, p1);
+        state.sessions.get_mut(&1).unwrap().gm_duty = true;
+
+        // Turn ON, then force lethal damage by turning hp down to 1 and hitting for 500 -> dies (1 <= 5).
+        let mut out = Vec::new();
+        runtime.on_speak(&mut state, 1, CHAT_ALL, ".adminbuff".to_string(), None, &mut out);
+        assert!(state.sessions[&1].admin_buff_active);
+        let _ = state.hot_world.set_vitals(
+            p1 as u32,
+            1.0,
+            ADMIN_BUFF_MAX_HP as f32,
+            100.0,
+            ADMIN_BUFF_MAX_MP as f32,
+            0.0,
+            ADMIN_BUFF_MAX_CP as f32,
+        );
+        let now_ms = state.wall_clock.now_ms();
+        out.clear();
+        let _ = apply_damage_to_player(
+            Some((&runtime.world_data, &runtime.store)),
+            &mut state,
+            999_999,
+            p1 as u32,
+            500,
+            now_ms,
+            false,
+            false,
+            None,
+            &mut out,
+        );
+        assert!(!state.sessions[&1].admin_buff_active, "death must clear Admin Buff");
+        let abn_death = decode_abnormal_entries(
+            packets_for(&out, 1)
+                .iter()
+                .find(|p| p[0] == 0x7f)
+                .expect("death must emit AbnormalStatusUpdate clearing icon"),
+        );
+        assert!(abn_death.is_empty());
+
+        // Relog after toggling ON clears Admin Buff and restores baseline stats & 0 icons.
+        let _ = state
+            .hot_world
+            .set_flags(p1 as u32, super::super::FLAG_ALIVE | super::super::FLAG_REAL_PLAYER);
+        let _ = state.hot_world.set_vitals(
+            p1 as u32,
+            100.0,
+            baseline.max_hp,
+            50.0,
+            baseline.max_mp,
+            0.0,
+            baseline.max_cp,
+        );
+        state.sessions.get_mut(&1).unwrap().gm_duty = true;
+        out.clear();
+        runtime.on_speak(&mut state, 1, CHAT_ALL, ".adminbuff".to_string(), None, &mut out);
+        assert!(state.sessions[&1].admin_buff_active);
+
+        out.clear();
+        despawn_session_actor(&mut state, &runtime.store, 1, &mut out);
+        assert!(!state.sessions[&1].admin_buff_active, "logout must clear Admin Buff");
+        state.sessions.get_mut(&1).unwrap().phase = ConnPhase::Lobby;
+        state.sessions.get_mut(&1).unwrap().selected_char_id = Some(p1);
+        out.clear();
+        runtime.on_enter_world(&mut state, 1, &mut out);
+        runtime.on_appeared(&mut state, 1, &mut out);
+        assert!(!state.sessions[&1].admin_buff_active, "relog must start with Admin Buff OFF");
+        assert_eq!(capture_snapshot(&state, 1, p1), baseline);
+    }
+}
