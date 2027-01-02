@@ -258,6 +258,7 @@ fn choose<'a>(
     let mut estimates = Vec::with_capacity(candidates.len() * 2);
     let (mut xp, mut hour) = (0f64, 0f64);
     let own_field = l.held_from(b);
+    let can_pull = l.solo_pull_filter(w, b, now);
     for s in candidates {
         if !(-15.0..=8.).contains(&(s.npc_level - f64::from(b.level))) || !local(b, s) {
             continue;
@@ -265,6 +266,11 @@ fn choose<'a>(
         if !s.habitat.ground.allows(b) || !b.risk.permits(&l.hunt_index,&l.spots,b.level,s) {continue}
         if l.contests.holds.repels(b, s, own_field) {
             answer.repelled += 1;
+            continue;
+        }
+        // A refused pack wakes this search before the next pull. Keep it
+        // out of both the route choice and the shared hourly benchmarks.
+        if !can_pull(s) {
             continue;
         }
         let danger = b.risk.danger(&s.key);

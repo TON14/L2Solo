@@ -341,6 +341,35 @@ fn solo_pack_routes() -> LivingWorld {
 }
 
 #[test]
+fn earning_review_does_not_send_a_solo_hunter_back_to_a_refused_pack() {
+    let w = world();
+    let mut l = solo_pack_routes();
+    l.suppliers = economy::Suppliers::build(w);
+    l.suppliers.progression_cap = 78;
+    l.hunt_prices.refresh(&l.suppliers, &l.market_counters);
+    l.spots[0].npc_exp = 100_000.;
+    l.earning_index = grounds::earning::Index::build(w, &l.spots, RateProfile::default());
+    let b = &mut l.bots[0];
+    sync_bot_spot_location(b, &l.spots[1], true);
+    b.kills = 12;
+    b.adena = 500_000;
+    b.home_region.clear();
+    // The income forecast favours the pack, but combat only admits singles here.
+    b.profile.as_mut().unwrap().stats.p_atk = 1000.;
+
+    let mut room = 2;
+    assert!(!l.review_earning(w, 0, 6000, &mut room));
+    assert_eq!(l.work.earning_candidates, 1);
+    assert_eq!(l.bots[0].extra_stats["earning"]["spotId"], l.spots[1].key);
+    assert!(l.bots[0].errand.is_none());
+
+    // Once singles spawn there too, the same profitable route should win.
+    l.spots[0].habitat.pulls = l.spots[1].habitat.pulls.clone();
+    assert!(l.review_earning(w, 0, 1_000_000, &mut room));
+    assert_eq!(l.bots[0].spot_id, l.spots[0].key);
+}
+
+#[test]
 fn solo_safety_skips_an_impossible_pack_and_accepts_a_mixed_field() {
     let mut l = solo_pack_routes();
     let b = &l.bots[0];
