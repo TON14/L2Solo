@@ -55,6 +55,7 @@ impl<'a> SearchParty<'a> {
         l: &'b LivingWorld,
         world: &LoadedWorldData,
         now: i64,
+        allow_local: bool,
     ) -> Option<(&'b BotSpot, bool)> {
         let slots = &self.slots[..self.count];
         let actors = || slots.iter().map(|&i| &l.bots[i]);
@@ -88,7 +89,7 @@ impl<'a> SearchParty<'a> {
         };
         // Sampling never depends on iteration order of a hash map. One
         // leader chooses for the group, even if a follower first refused.
-        if source != 0
+        if allow_local && source != 0
             && actors().all(|b| b.spot_id == leader.spot_id)
             && let Some(s) = l
                 .hunt_index
@@ -108,6 +109,36 @@ impl<'a> SearchParty<'a> {
 }
 
 impl LivingWorld {
+    // A sequence of rejected species can keep selecting the same field.
+    // Count only actual resolver time, never downtime, a walk or a party wait.
+    pub(in crate::game_server::bots::living_world) fn recover_round(
+        &mut self, world: &LoadedWorldData, slot: usize, now: i64,
+    ) -> bool {
+        let b = &self.bots[slot];
+        if !b.overdue_round() || !balanceable(b) || b.party_id.is_some()
+            || b.on_ambition() || b.order_wait_until_ms > now
+            || self.bot_visibility.is_tracked(b.id) || self.bot_visibility.is_retaliating(b.id)
+            || self.services.booked(b.id) || b.war_patrol() || b.has_escrow()
+            || self.is_trading(b.id) || self.changing_kit(b.id)
+        {
+            return false;
+        }
+        let Some((dest, _)) = SearchParty::gather(self, slot)
+            .and_then(|group| group.destination(self, world, now, false))
+        else {
+            // No safer route yet. Keep normal combat eligible instead of
+            // turning the recovery check into another permanent wait.
+            self.bots[slot].end_stalled_round(now, "no_safe_field");
+            return false;
+        };
+        let Some(dest) = self.hunt_index.saved(&self.spots, &dest.key) else { return false };
+        let b = &mut self.bots[slot];
+        b.end_stalled_round(now, "change_field");
+        economy::travel_to_field(b, dest, now);
+        self.work.safer_prey_trips += 1;
+        true
+    }
+
     pub(in crate::game_server::bots::living_world) fn find_prey(
         &mut self,
         world: &LoadedWorldData,
@@ -128,7 +159,7 @@ impl LivingWorld {
         };
         let slots = group.slots;
         let count = group.count;
-        let Some((dest, local)) = group.destination(self, world, now) else {
+        let Some((dest, local)) = group.destination(self, world, now, true) else {
             for &i in &slots[..count] {
                 self.wait_for_prey(i, now);
             }

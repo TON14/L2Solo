@@ -75,6 +75,12 @@ impl BotState {
 }
 
 pub(super) fn capacity(w: &LoadedWorldData, b: &BotState, id: u32, want: i64) -> i64 {
+    capacity_below(w, b, id, want, 0.5)
+}
+
+pub(super) fn capacity_below(
+    w: &LoadedWorldData, b: &BotState, id: u32, want: i64, limit: f64,
+) -> i64 {
     if want <= 0 {
         return 0;
     }
@@ -86,7 +92,7 @@ pub(super) fn capacity(w: &LoadedWorldData, b: &BotState, id: u32, want: i64) ->
     };
     let mut qty = want;
     if wire.mass > 0. {
-        qty = qty.min((((max_load * 0.5).ceil() - 1. - load) / wire.mass).floor() as i64);
+        qty = qty.min((((max_load * limit).ceil() - 1. - load) / wire.mass).floor() as i64);
     }
     if qty <= 0 || !b.can_receive(w, id, qty, wire.stackable) {
         return 0;

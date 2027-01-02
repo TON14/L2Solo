@@ -46,7 +46,7 @@ fn search(
     }
     let ready = economy::readiness(w, b)?;
     let gate = Roster::new(w, std::iter::once(b), now)?;
-    let party = l.material_index.accepting() && !b.prefers_solo(now);
+    let party = l.material_index.accepting() && !b.prefers_solo(now) && !party_stalled(b);
     let spoiler = b.spoiler(w).is_some();
     let mut ranked = Vec::new();
     let mut found = Vec::new();

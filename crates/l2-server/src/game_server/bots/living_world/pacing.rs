@@ -581,6 +581,11 @@ impl LivingWorld {
                 departed = true;
                 continue;
             }
+            if self.recover_round(world, slot, now_ms) {
+                departed = true;
+                continue;
+            }
+            let b = &self.bots[slot];
             if b.waiting_for_hunt() && !grounds::earning::commanded(b) {
                 departed |= self.route_waiter(world, slot, now_ms);
             } else if b.must_leave_ground() {
@@ -589,8 +594,9 @@ impl LivingWorld {
             } else if b.hunt.is_none()
                 && b.mob_max_hp > 1.
                 && !grounds::earning::commanded(b)
-                && let Some(s) = self.hunt_index.safer(&self.spots, world, b)
+                && let Some(s) = self.hunt_index.safer(&self.spots, world, b, now_ms)
             {
+                self.bots[slot].reject_income_field(now_ms);
                 economy::travel_to_field(&mut self.bots[slot], s, now_ms);
                 departed = true;
             }

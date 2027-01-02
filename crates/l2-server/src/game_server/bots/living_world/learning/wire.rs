@@ -40,6 +40,9 @@ impl Journal {
         if self.pending.ms > 0 {
             out.serialize_entry("nativeRound", &self.pending)?;
         }
+        if self.discarded_round {
+            out.serialize_entry("nativeDiscardedRound", &true)?;
+        }
         Ok(())
     }
 
@@ -60,8 +63,9 @@ impl Journal {
         let data = stats.remove("huntEfficiency");
         let clock = stats.remove("huntClock");
         let pending = stats.remove("nativeRound");
+        let discarded = stats.remove("nativeDiscardedRound") == Some(Value::Bool(true));
         let stay = stats.remove("stay");
-        if data.is_none() && clock.is_none() && pending.is_none() && stay.is_none() {
+        if !discarded && data.is_none() && clock.is_none() && pending.is_none() && stay.is_none() {
             return None;
         }
         let mut rows = Vec::new();
@@ -98,13 +102,17 @@ impl Journal {
             });
         let pending = pending
             .and_then(|v| serde_json::from_value::<Pending>(v).ok())
-            .filter(|p| (1..=3_600_000).contains(&p.ms) && p.spot.len() <= 256 && p.cost >= 0.)
+            .filter(|p| p.ms > 0 && p.spot.len() <= 256 && p.cost >= 0.)
             .unwrap_or_default();
+        // Keep evidence of a stalled legacy hunter, never bill hours of
+        // invalid accumulated time or expenses to the next real fight.
+        let discarded_round = pending.ms > 3_600_000;
         Some(Box::new(Self {
             rows,
             stay,
             clock,
-            pending,
+            pending: if discarded_round { Pending::default() } else { pending },
+            discarded_round: discarded || discarded_round,
             context: None,
             skip_gap: true,
         }))

@@ -9,6 +9,7 @@
 
 pub(super) mod hunt;
 mod learning;
+mod recovery;
 mod situations;
 pub(super) use situations::Rebuff;
 mod risk;
@@ -3099,6 +3100,7 @@ impl LivingWorld {
                 restored_extra_stats.remove("hennas");
             }
             economy::restore_choice(&mut restored_extra_stats);
+            recovery::restore(&mut restored_extra_stats, rewind);
             let stat = |key: &str| restored_extra_stats.get(key);
             let kills = stat("kills").and_then(Value::as_u64).unwrap_or_default();
             let deaths = stat("deaths").and_then(Value::as_u64).unwrap_or_default();

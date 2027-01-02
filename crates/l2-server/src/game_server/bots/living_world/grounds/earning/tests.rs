@@ -102,4 +102,17 @@ fn a_real_solo_earning_search_travels_without_a_reward_and_respects_commands() {
     assert_eq!(b.activity, "traveling");
     assert!(b.errand.is_some());
     assert_eq!((b.adena, b.exp, b.kills, b.loc_x, b.loc_y), wealth);
+
+    let b = &mut l.bots[0];
+    b.reject_income_field(now + 10);
+    b.errand = None;
+    b.activity = "hunting".into();
+    b.activity_started_ms = now + RECHECK;
+    b.extra_stats.insert("nativeReconsider".into(), json!(true));
+    assert!(!eligible(b, b.activity_started_ms + 1));
+    assert_eq!(b.extra_stats["nativeRecovery"][0]["reason"], "unsafe_income_route");
+    assert!(eligible(b, b.activity_started_ms + RECHECK));
+    let mut stats = json!({"huntClock":{"at":b.activity_started_ms+10,"cycleMs":10.,"onSpot":10.,"total":10.}});
+    b.learning = learning::Journal::restore(stats.as_object_mut().unwrap(), b.activity_started_ms+11, 0);
+    assert!(eligible(b, b.activity_started_ms + 11));
 }

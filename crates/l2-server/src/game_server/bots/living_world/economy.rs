@@ -325,6 +325,23 @@ fn quantity(world: &LoadedWorldData, bot: &BotState, id: u32, price: i64, want: 
     ammo::capacity(world, bot, id, want.min(bot.adena / price))
 }
 
+// The normal half-load budget is a planning target. A stranded hunter
+// can buy a small working stack, never a full refill, below the next
+// weight threshold. The vendor checks again after travel and clearance.
+fn counter_quantity(world: &LoadedWorldData, b: &BotState, id: u32, price: i64, want: i64) -> i64 {
+    let regular = quantity(world, b, id, price, want);
+    if regular > 0 || price <= 0 || want <= 0 || b.adena < price
+        || !b.profile.as_ref().is_some_and(|p| p.ammo.arrow == id)
+        || !b.empty_quiver()
+    {
+        return regular;
+    }
+    if !world.item_wire.get(&id).is_some_and(|w| w.stackable && w.mass > 0.) {
+        return 0;
+    }
+    ammo::capacity_below(world, b, id, want.min(100).min(b.adena / price), 2. / 3.)
+}
+
 fn purchase(
     world: &LoadedWorldData,
     bot: &mut BotState,
@@ -332,7 +349,7 @@ fn purchase(
     offer: Offer,
     want: i64,
 ) -> i64 {
-    let qty = quantity(world, bot, offer.id, offer.price, want);
+    let qty = counter_quantity(world, bot, offer.id, offer.price, want);
     if qty == 0 {
         return 0;
     }

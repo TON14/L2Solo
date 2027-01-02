@@ -336,6 +336,7 @@ impl HuntingSpots {
         spots: &'a [BotSpot],
         world: &LoadedWorldData,
         bot: &BotState,
+        now: i64,
     ) -> Option<&'a BotSpot> {
         let p = bot.profile.as_deref()?;
         let current = world.npc_templates.get(&bot.mob_id)?;
@@ -359,6 +360,7 @@ impl HuntingSpots {
         if risk < 0.6 && time < 45. && !blocked {
             return None;
         }
+        let stalled = bot.stalled_spot(now).and_then(|key| self.saved(spots, key));
         let mut best = None;
         let mut score = f64::NEG_INFINITY;
         let seed = hash64(bot.id as u64 ^ bot.deaths.rotate_left(32));
@@ -370,6 +372,12 @@ impl HuntingSpots {
             for i in 0..indices.len().min(12) {
                 let k = hash64(seed.wrapping_add(i as u64)) as usize % indices.len();
                 let spot = &spots[indices[k]];
+                if stalled.is_some_and(|s| {
+                    (s.habitat.field != 0 && s.habitat.field == spot.habitat.field)
+                        || (s.x, s.y, s.z) == (spot.x, spot.y, spot.z)
+                }) {
+                    continue;
+                }
                 if spot.npc_id == bot.mob_id || spot.npc_level > bot.level as f64 + 2.
                     || !bot.risk.permits(self,spots,bot.level,spot) || !spot.habitat.ground.allows(bot) {
                     continue;

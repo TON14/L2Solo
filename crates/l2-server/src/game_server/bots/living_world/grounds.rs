@@ -261,7 +261,7 @@ impl LivingWorld {
         let b = &self.bots[slot];
         let level = b.risk.target(b.level);
         let evacuation = !b.ground.allows(b);
-        let choice = self.hunt_index.safer(&self.spots, world, b)
+        let choice = self.hunt_index.safer(&self.spots, world, b, now)
             .or_else(|| self.hunt_index.pick_available(
                 &self.spots, level, b.id as u64 ^ b.deaths,
                 |s| s.key != b.spot_id && s.habitat.ground.allows(b) && b.risk.permits(&self.hunt_index,&self.spots,b.level,s)));

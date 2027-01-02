@@ -34,7 +34,11 @@ fn distance(b: &BotState, s: &BotSpot) -> f64 {
 }
 
 impl LivingWorld {
-    fn washing_field<'a>(&'a self, w: &LoadedWorldData, b: &BotState) -> Option<&'a BotSpot> {
+    fn washing_field<'a>(
+        &'a self, w: &LoadedWorldData, b: &BotState, recovery: Option<&hunt::pulls::Roster>,
+    ) -> Option<&'a BotSpot> {
+        let change = recovery.is_some() && b.overdue_round();
+        let source = self.hunt_index.saved(&self.spots, &b.spot_id);
         let eligible = |s: &BotSpot| {
             s.npc_exp > 0.
                 && s.npc_level >= f64::from((b.level - 8).max(1))
@@ -43,14 +47,25 @@ impl LivingWorld {
                 && b.risk.permits(&self.hunt_index, &self.spots, b.level, s)
                 && !w.zones.is_in_peace_zone(s.x.into(), s.y.into(), Some(s.z))
                 && grounds::earning::local(b, s)
+                && recovery.is_none_or(|gate| {
+                    (!change || (s.key != b.spot_id
+                        && !source.is_some_and(|old| old.habitat.field != 0 && old.habitat.field == s.habitat.field)))
+                        && self.earning_index.opponent(s.npc_id)
+                            .is_some_and(|npc| gate.allows(npc, s.habitat.pulls.as_deref()))
+                })
         };
         let near = |s: &BotSpot| distance(b, s) < 4500.;
-        if let Some(own) = self.hunt_index.saved(&self.spots, &b.spot_id)
+        if let Some(own) = source
             && near(own)
             && !w
                 .zones
                 .is_in_peace_zone(b.loc_x.into(), b.loc_y.into(), Some(b.loc_z))
         {
+            // Keep a checked destination on arrival. The usual lowest-level
+            // sibling can be exactly the pack that refused the last pull.
+            if recovery.is_some() && eligible(own) {
+                return Some(own);
+            }
             // ColdKarmaPolicy.targetForSpot prefers the lowest eligible
             // level, then lowest NPC ID. A legacy point may lack siblings.
             if let Some(local) = self
@@ -118,8 +133,28 @@ impl LivingWorld {
         if busy || b.order_wait_until_ms > now {
             return;
         }
-        let Some(target) = self.washing_field(w, b) else {
+        // A red hunter cannot use the ordinary reroute through a town.
+        // Keep the karma policy, but check the next pull before walking.
+        let retry = b.recent_field_change("change_karma_field", now).is_some();
+        let recovering = (b.overdue_round() || retry) && b.phase == "cold"
+            && !self.bot_visibility.is_tracked(b.id) && !grounds::earning::commanded(b)
+            && !b.on_ambition() && !b.has_escrow() && !b.direct_hunt()
+            && !b.material_request() && !self.is_trading(b.id) && !self.changing_kit(b.id);
+        let gate = if recovering {
+            hunt::pulls::Roster::new(w, std::iter::once(b), now)
+        } else {
+            None
+        };
+        let checked = self.washing_field(w, b, gate.as_ref());
+        let exhausted = gate.is_some() && checked.is_none();
+        // If the pull check rejects every target, fall back to normal
+        // washing rules. A hunter on legal ground needs a real rest slice.
+        let target = if exhausted { self.washing_field(w, b, None) } else { checked };
+        let Some(target) = target else {
             let b = &mut self.bots[slot];
+            if exhausted {
+                b.end_stalled_round(now, "no_safe_field");
+            }
             b.order_wait_until_ms = now.saturating_add(30_000);
             reset_bot_resolve_window(b, now);
             self.work.karma_rests += 1;
@@ -129,13 +164,20 @@ impl LivingWorld {
             && !w
                 .zones
                 .is_in_peace_zone(b.loc_x.into(), b.loc_y.into(), Some(b.loc_z));
-        if near && b.spot_id == target.key && b.mob_id == target.npc_id {
-            return;
-        }
+        let stay = near && b.spot_id == target.key && b.mob_id == target.npc_id;
         let Some(s) = self.hunt_index.saved(&self.spots, &target.key) else {
             return;
         };
         let b = &mut self.bots[slot];
+        if exhausted {
+            b.end_stalled_round(now, "no_safe_field");
+        }
+        if stay {
+            return;
+        }
+        if gate.is_some() && b.overdue_round() {
+            b.end_stalled_round(now, "change_karma_field");
+        }
         if near {
             sync_bot_spot_location(b, s, false);
             reset_bot_resolve_window(b, now);

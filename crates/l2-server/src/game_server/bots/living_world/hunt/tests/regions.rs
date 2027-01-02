@@ -197,6 +197,106 @@ fn declining_a_pull_finds_another_species_without_charging_a_loss_or_warping() {
 }
 
 #[test]
+fn repeated_field_trips_before_the_first_outcome_keep_one_clock() {
+    let mut l = set_up(&[0]);
+    let b = &mut l.bots[0];
+    b.learning = None;
+    let goal = (b.spot_x, b.spot_y, b.spot_z);
+    economy::march(b, goal, 1000);
+    assert!(b.hunt_blockers(2000, 1000).is_empty());
+    b.errand = None;
+    b.activity = "hunting".into();
+    b.activity_started_ms = 800_000;
+    b.spot_x += 100;
+    let second = (b.spot_x, b.spot_y, b.spot_z);
+    economy::march(b, second, 900_000);
+    assert_eq!(b.hunt_blockers(1_801_000, 1000), &["no_hunt_progress"]);
+    b.errand = None;
+    b.activity = "hunting".into();
+    b.activity_started_ms = 1_802_000;
+    assert_eq!(b.hunt_blockers(1_803_000, 1000), &["no_hunt_progress"]);
+}
+
+#[test]
+fn recovery_history_is_bounded_and_rebased_without_counting_downtime() {
+    let mut l = set_up(&[0]);
+    let b = &mut l.bots[0];
+    b.activity_started_ms = 1000;
+    assert!(b.hunt_blockers(1_800_999, 0).is_empty());
+    assert!(b.hunt_blockers(1_801_000, 1_800_000).is_empty());
+    assert_eq!(b.hunt_blockers(1_801_000, 0), &["no_hunt_progress"]);
+    b.activity = "traveling".into();
+    assert!(b.hunt_blockers(1_801_000, 0).is_empty());
+    for item in 1..=6 {
+        b.record_recovery(1000 + i64::from(item), "empty_quiver", "visit_arrow_vendor", item);
+    }
+    b.record_recovery(1400, "empty_quiver", "visit_arrow_vendor", 6);
+    let mut image = saved(b);
+    crate::game_server::bots::living_world::recovery::restore(image.as_object_mut().unwrap(), 500);
+    let rows = image["nativeRecovery"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["at"], 506);
+    assert_eq!(rows[0]["lastAt"], 900);
+    assert_eq!(rows[0]["count"], 2);
+    assert_eq!(rows[3]["itemId"], 3);
+    let mut stats = json!({"huntClock":{"at":1000.,"cycleMs":1000.,"onSpot":1000.,"total":1000.}});
+    b.learning = learning::Journal::restore(stats.as_object_mut().unwrap(), 2_000_000, 0);
+    let goal = (b.spot_x, b.spot_y, b.spot_z);
+    economy::march(b, goal, 2_000_000);
+    assert_eq!(b.hunt_blockers(2_000_001, 0), &["no_hunt_progress"]);
+    assert!(b.hunt_blockers(2_000_001, 2_000_000).is_empty());
+}
+
+#[test]
+fn no_safe_alternative_keeps_the_hunter_eligible_and_bounds_retries() {
+    let mut l = refusing_party(true);
+    let b = &mut l.bots[0];
+    b.party_id = None;
+    let mut stats = json!({"nativeRound":{"spot":b.spot_id,"ms":600000}});
+    b.learning = learning::Journal::restore(stats.as_object_mut().unwrap(), 700000, 0);
+    assert!(!l.recover_round(world(), 0, 700000));
+    assert!(!l.recover_round(world(), 0, 701000));
+    let b = &l.bots[0];
+    assert!(!b.overdue_round());
+    assert!(b.errand.is_none());
+    let entry = &b.extra_stats["nativeRecovery"][0];
+    assert_eq!(entry["action"], "no_safe_field");
+    assert_eq!(entry["count"], 1);
+}
+
+#[test]
+fn unresolved_solo_round_changes_field_only_at_a_safe_boundary() {
+    let mut l = refusing_party(false);
+    let b = &mut l.bots[0];
+    let mut stats = json!({"nativeRound":{"spot":b.spot_id,"ms":600000}});
+    b.learning = learning::Journal::restore(stats.as_object_mut().unwrap(), 700000, 0);
+    assert!(!l.recover_round(world(), 0, 700000), "party");
+    let b = &mut l.bots[0];
+    b.party_id = None;
+    b.kill_progress = 0.5;
+    assert!(!l.recover_round(world(), 0, 700000), "current fight");
+    let b = &mut l.bots[0];
+    b.kill_progress = 0.;
+    b.extra_stats.insert("earning".into(), json!({"command":true}));
+    assert!(!l.recover_round(world(), 0, 700000), "player order");
+    let b = &mut l.bots[0];
+    b.extra_stats.remove("earning");
+    let before = (b.loc_x, b.loc_y, b.kills, b.exp);
+    assert_eq!(b.hunt_blockers(700000, 0), &["unresolved_round"]);
+    assert!(l.recover_round(world(), 0, 700000));
+    let b = &l.bots[0];
+    assert_eq!((b.loc_x, b.loc_y, b.kills, b.exp), before);
+    assert_eq!(b.spot_id, l.spots[2].key);
+    assert_eq!(b.activity, "traveling");
+    assert!(!b.overdue_round());
+    assert_eq!(saved(b)["nativeRecovery"][0]["action"], "change_field");
+    assert_eq!(b.stalled_spot(701000), Some(l.spots[0].key.as_str()));
+    assert_eq!(b.stalled_spot(2_500_000), None);
+    l.bots[0].kills += 1;
+    assert_eq!(l.bots[0].stalled_spot(702000), None);
+}
+
+#[test]
 fn remote_replacement_has_a_real_trip_and_skips_the_second_unsafe_field() {
     let mut l = refusing_party(false);
     let before = l.bots[0].loc_x;

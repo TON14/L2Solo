@@ -73,6 +73,7 @@ impl BotState {
     }
 
     pub(super) fn activate_actor(&mut self, now: i64) {
+        self.extra_stats.remove("nativeFirstFieldAt");
         if let Some(journal) = &mut self.learning {
             journal.pause();
         }

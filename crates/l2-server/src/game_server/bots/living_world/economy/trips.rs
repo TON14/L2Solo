@@ -235,7 +235,11 @@ impl Errand {
     }
 
     pub(in crate::game_server::bots::living_world) fn final_field_walk(&self, goal: Point) -> bool {
-        self.seller.is_none() && self.via.is_none() && !self.scroll && self.goal == goal
+        self.field_trip(goal) && self.via.is_none() && !self.scroll
+    }
+
+    pub(in crate::game_server::bots::living_world) fn field_trip(&self, goal: Point) -> bool {
+        self.seller.is_none() && self.goal == goal
     }
 
     pub(in crate::game_server::bots::living_world) fn plaza(&self) -> bool {
@@ -351,6 +355,13 @@ fn depart(b: &mut BotState, goal: Point, seller: Option<Seller>, route: Route, n
         hot: b.phase == "hot",
     });
     let target = trip.target(here(b));
+    if b.learning.as_ref().is_none_or(|j| j.last_outcome() == 0) {
+        if b.phase == "cold" && trip.field_trip((b.spot_x, b.spot_y, b.spot_z)) {
+            b.extra_stats.entry("nativeFirstFieldAt").or_insert(now.into());
+        } else {
+            b.extra_stats.remove("nativeFirstFieldAt");
+        }
+    }
     b.errand = Some(trip);
     "traveling".clone_into(&mut b.activity);
     b.activity_started_ms = now;
@@ -945,7 +956,12 @@ fn advance(
                         need.missing - need.minimum
                     };
                     let want = kit::allowed(b, q.id, q.price, want);
-                    if purchase(world, b, work, q, want)==0 && minimum && want>0
+                    let empty = minimum && need.id == needs[0].id && b.empty_quiver();
+                    let bought = purchase(world, b, work, q, want);
+                    if bought > 0 && empty {
+                        b.record_recovery(now, "empty_quiver", "bought_arrows", q.id);
+                    }
+                    if bought == 0 && minimum && want>0
                        && need.id==needs[1].id && q.price>b.adena && b.phase=="hot" {
                         chatter.local(b.id,crate::game_server::bots::chatter::Event::TooExpensive(q.id));
                     }
@@ -1033,7 +1049,7 @@ fn destination_with(
         && let Some(q) = shops.nearest(b, arrows.id)
         // The NPC clears surplus before selling supplies. A full bag
         // should travel to the arrow vendor, not a random potion shop.
-        && (quantity(world, b, q.id, q.price, arrows.missing) > 0
+        && (counter_quantity(world, b, q.id, q.price, arrows.missing) > 0
             || b.inventory_limits(world).is_some_and(|(slots, load, limit, max)| {
                 shops.sale_need(b, slots, load, limit, max).1
             }))
@@ -1543,7 +1559,7 @@ impl LivingWorld {
             if reviews >= 256 || self.bot_visibility.is_pve_active(b.id) {
                 continue;
             }
-            if (b.ordinary_party() || b.recruit_review.is_some()) && (b.kill_progress > 0.
+            if (b.ordinary_party() || b.recruit_review.is_some() || b.empty_quiver()) && (b.kill_progress > 0.
                 || b.hunt.as_ref().is_some_and(|m| m.engaged())
                 || self.bot_visibility.is_retaliating(b.id))
             {
@@ -1730,6 +1746,9 @@ impl LivingWorld {
                 }
                 let seller = q.seller();
                 if depart(b, q.at, Some(seller), route, now) {
+                    if b.empty_quiver() && b.profile.as_ref().is_some_and(|p| p.ammo.arrow == q.id) {
+                        b.record_recovery(now, "empty_quiver", "visit_arrow_vendor", q.id);
+                    }
                     if !mandatory {
                         room -= 1;
                     }

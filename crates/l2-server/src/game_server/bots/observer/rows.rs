@@ -13,6 +13,7 @@ pub(super) fn fill(
     rows: &mut [BotRow],
 ) -> (usize, usize) {
     let living = &state.sim.living;
+    let (now, started) = (living.last_tick_ms, living.started_ms);
     let leader_slot = living.hunt_leader_slots();
     let project = |(row, bot): (&mut BotRow, &BotState)| {
         let hp_pct = (bot_status_ratio(bot.hp, bot.max_hp) * 100.0).round();
@@ -52,6 +53,11 @@ pub(super) fn fill(
         row.merchant_title.clone_from(&bot.merchant_title);
         row.kills = bot.kills;
         row.deaths = bot.deaths;
+        row.hunt_blockers = bot.hunt_blockers(now, started);
+        let history = bot.extra_stats.get("nativeRecovery").filter(|v| v.is_array());
+        if row.recovery_history.as_ref() != history {
+            row.recovery_history = history.cloned();
+        }
         row.town.clone_from(&bot.town);
         row.hp_pct = hp_pct;
         row.mp_pct = mp_pct;
