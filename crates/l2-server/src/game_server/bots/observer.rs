@@ -59,6 +59,12 @@ pub(super) fn collect_observer_overlay(
         if bot.merchant_title.is_some() {
             merchants += 1;
         }
+        let now_i64 = now_ms.min(i64::MAX as u64) as i64;
+        let moving = !bot.dead
+            && (bot.loc_x, bot.loc_y) != (bot.target_x, bot.target_y)
+            && bot.move_ends_ms > bot.move_started_ms
+            && now_i64 < bot.move_ends_ms;
+        let stuck_ticks = u64::from(bot.move_stalled_samples);
         bots.push(json!({
             "id": bot.id,
             "name": bot.name,
@@ -84,7 +90,7 @@ pub(super) fn collect_observer_overlay(
             "target": if bot.observing_raid.is_some() { json!({"kind": "raid", "id": bot.observing_raid}) } else { Value::Null },
             "party": party,
             "clanId": bot.clan_id,
-            "movement": {"moving": false, "towards": bot.phase == "hot", "stuckTicks": 0},
+            "movement": {"moving": moving, "towards": bot.phase == "hot", "stuckTicks": stuck_ticks},
             "nearby": null,
             "trade": bot.merchant_title.as_ref().map(|title| json!({"title": title})),
             "blockers": [],
@@ -585,5 +591,154 @@ mod tests {
             overlay.market_stores[1]["source"].as_str(),
             Some("bot_merchant_fallback")
         );
+    }
+
+    #[test]
+    fn bot_observer_overlay_projects_live_movement_and_stuck_ticks() {
+        let world = LoadedWorldData::minimal_builtin();
+        let wall_clock = WallClock::new();
+        let start_ms = wall_clock.now_ms();
+        let mut state = WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::new(),
+            char_to_conn: HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: NpcWorld::new(start_ms),
+            ground_items: GroundItemWorld::new(),
+            geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(start_ms),
+            wall_clock,
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: start_ms,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let make_bot = |id: i64, name: &str| BotState {
+            id,
+            account: format!("bot_{id}"),
+            name: name.to_string(),
+            class_id: 0,
+            race: 0,
+            sex: 0,
+            level: 10,
+            exp: 0,
+            sp: 0,
+            adena: 0,
+            hp: 100.0,
+            max_hp: 100.0,
+            mp: 50.0,
+            max_mp: 50.0,
+            home_region: "human".to_string(),
+            current_region: "Talking Island".to_string(),
+            spot_id: String::new(),
+            spot_x: 0,
+            spot_y: 0,
+            spot_z: 0,
+            mob_id: 0,
+            mob_name: String::new(),
+            mob_level: 1.0,
+            mob_exp: 0.0,
+            mob_sp: 0.0,
+            mob_max_hp: 1.0,
+            activity: "hunting".to_string(),
+            phase: "hot".to_string(),
+            role: "dps".to_string(),
+            loc_x: 0,
+            loc_y: 0,
+            loc_z: 0,
+            target_x: 0,
+            target_y: 0,
+            target_z: 0,
+            kill_progress: 0.0,
+            next_resolve_ms: 0,
+            last_resolved_ms: 0,
+            activity_started_ms: 0,
+            clan_id: 0,
+            karma: 0,
+            pvp: 0,
+            party_id: None,
+            dead: false,
+            respawn_at_ms: 0,
+            kills: 0,
+            deaths: 0,
+            town: "Talking Island".to_string(),
+            merchant_title: None,
+            market_stock: None,
+            market_revision: 1,
+            move_started_ms: 0,
+            move_ends_ms: 0,
+            move_from: (0, 0, 0),
+            move_progress_sample_ms: 0,
+            move_progress_loc: (0, 0, 0),
+            move_stalled_samples: 0,
+            observing_raid: None,
+            route: Vec::new(),
+            next_ambient_move_ms: 0,
+            needs_geo_snap: false,
+            geo_snap_epoch: 0,
+            extra_stats: serde_json::Map::new(),
+            afk_shop: None,
+            afk_shop_backoff_until_ms: 0,
+        };
+
+        let mut active = make_bot(1, "MovingBot");
+        active.target_x = 120;
+        active.move_started_ms = 500;
+        active.move_ends_ms = 2_000;
+        active.move_stalled_samples = 2;
+
+        let mut finished = make_bot(2, "FinishedLegBot");
+        finished.target_x = 120;
+        finished.move_started_ms = 100;
+        finished.move_ends_ms = 1_000;
+        finished.move_stalled_samples = 3;
+
+        let mut dead = make_bot(3, "DeadBot");
+        dead.dead = true;
+        dead.target_x = 120;
+        dead.move_started_ms = 500;
+        dead.move_ends_ms = 2_000;
+
+        let mut held = make_bot(4, "UnapprovedLegBot");
+        held.phase = "cold".to_string();
+        held.target_x = 120;
+        held.move_started_ms = 1_000;
+        held.move_ends_ms = 1_000;
+
+        let stationary = make_bot(5, "StationaryBot");
+
+        for bot in [active, finished, dead, held, stationary] {
+            state.sim.living.add_bot(bot);
+        }
+
+        let overlay = collect_observer_overlay(&state, &world, 1_000);
+        let mv = |id: i64| -> &Value {
+            overlay
+                .bots
+                .iter()
+                .find(|b| b.get("id").and_then(Value::as_i64) == Some(id))
+                .unwrap()
+                .get("movement")
+                .unwrap()
+        };
+        assert_eq!(mv(1), &json!({"moving": true, "towards": true, "stuckTicks": 2}));
+        assert_eq!(mv(2), &json!({"moving": false, "towards": true, "stuckTicks": 3}));
+        assert_eq!(mv(3), &json!({"moving": false, "towards": true, "stuckTicks": 0}));
+        assert_eq!(mv(4), &json!({"moving": false, "towards": false, "stuckTicks": 0}));
+        assert_eq!(mv(5), &json!({"moving": false, "towards": true, "stuckTicks": 0}));
     }
 }

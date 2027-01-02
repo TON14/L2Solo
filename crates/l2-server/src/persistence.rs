@@ -6313,18 +6313,28 @@ impl WorldStore {
                 ])
                 .map_err(sql_err)?;
             }
-            // Mirror promoted class ids, live progression, world coordinates, and
-            // monotonically non-decreasing PvP counts into characters in the same
-            // transaction (no bot_life_state schema change). Never overwrite pk/karma.
+            // Mirror promoted class ids, live progression, world coordinates,
+            // baseline maxHp/maxMp (never zeroing with invalid values, clamping
+            // hp/mp only when above new max), and monotonically non-decreasing
+            // PvP counts into characters in the same transaction (no
+            // bot_life_state schema change). Never overwrite pk/karma.
             let mut class_stmt = tx
                 .prepare_cached(
                     "UPDATE characters SET classId = ?1, level = ?2, exp = ?3, sp = ?4, \
-                     locX = ?5, locY = ?6, locZ = ?7, pvp = MAX(COALESCE(pvp, 0), ?9) \
+                     locX = ?5, locY = ?6, locZ = ?7, pvp = MAX(COALESCE(pvp, 0), ?9), \
+                     maxHp = COALESCE(?10, maxHp), maxMp = COALESCE(?11, maxMp), \
+                     hp = MIN(hp, COALESCE(?10, maxHp)), mp = MIN(mp, COALESCE(?11, maxMp)) \
                      WHERE id = ?8 AND (classId <> ?1 OR level <> ?2 OR exp <> ?3 OR sp <> ?4 \
-                     OR locX <> ?5 OR locY <> ?6 OR locZ <> ?7 OR COALESCE(pvp, 0) < ?9)",
+                     OR locX <> ?5 OR locY <> ?6 OR locZ <> ?7 OR COALESCE(pvp, 0) < ?9 \
+                     OR (?10 IS NOT NULL AND maxHp <> ?10) \
+                     OR (?11 IS NOT NULL AND maxMp <> ?11) \
+                     OR (?10 IS NOT NULL AND hp > ?10) \
+                     OR (?11 IS NOT NULL AND mp > ?11))",
                 )
                 .map_err(sql_err)?;
             for row in rows {
+                let max_hp = (row.max_hp.is_finite() && row.max_hp > 0.0).then_some(row.max_hp);
+                let max_mp = (row.max_mp.is_finite() && row.max_mp > 0.0).then_some(row.max_mp);
                 class_stmt
                     .execute(params![
                         row.class_id,
@@ -6336,6 +6346,8 @@ impl WorldStore {
                         row.loc_z,
                         row.character_id,
                         row.pvp.max(0),
+                        max_hp,
+                        max_mp,
                     ])
                     .map_err(sql_err)?;
             }
@@ -27301,6 +27313,145 @@ mod native_persistence_tests {
         let ch = store.character_by_id(member).unwrap();
         assert_eq!((ch.pvp, ch.pk, ch.karma), (7, 2, 240));
         assert_eq!(store.load_bot_life_states()[0].pvp, 7);
+        let _ = fs::remove_file(&db);
+    }
+
+    #[test]
+    fn upsert_bot_life_states_syncs_max_vitals_skips_unchanged_and_spares_human() {
+        let db = temp_db("bot_max_vitals_sync");
+        let (mut store, _) = WorldStore::open(&db).unwrap();
+        let bot_id = store
+            .create_bot_character(
+                "bot_vital_1",
+                "LevelingBot",
+                0,
+                0,
+                0,
+                1,
+                (-84_000, 240_000, -3_730),
+                126.4,
+                126.4,
+                38.4,
+                38.4,
+            )
+            .unwrap();
+        let human_id = store
+            .create_bot_character(
+                "human_acc",
+                "BuffedHuman",
+                3,
+                1,
+                44,
+                8,
+                (-83_255, 238_663, -3_722),
+                1_000_000.0,
+                1_000_000.0,
+                500_000.0,
+                500_000.0,
+            )
+            .unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TABLE char_update_log (n INTEGER NOT NULL); \
+                 INSERT INTO char_update_log VALUES (0); \
+                 CREATE TRIGGER count_char_updates AFTER UPDATE ON characters \
+                 BEGIN UPDATE char_update_log SET n = n + 1; END;",
+            )
+            .unwrap();
+        let update_count = |s: &WorldStore| -> i64 {
+            s.conn
+                .query_row("SELECT n FROM char_update_log", [], |r| r.get(0))
+                .unwrap()
+        };
+
+        let mut row = BotLifeRow {
+            character_id: bot_id,
+            account_name: "bot_vital_1".to_string(),
+            character_name: "LevelingBot".to_string(),
+            level: 16,
+            class_id: 0,
+            pvp: 0,
+            exp: 500,
+            sp: 50,
+            adena: 100,
+            home_region: Some("human".to_string()),
+            current_region: Some("Talking Island".to_string()),
+            spot_id: Some("spot_1".to_string()),
+            activity: "hunting".to_string(),
+            phase: "hot".to_string(),
+            loc_x: -84_000,
+            loc_y: 240_000,
+            loc_z: -3_730,
+            hp: 428.338,
+            max_hp: 428.338,
+            mp: 151.296,
+            max_mp: 151.296,
+            party_id: None,
+            stats_json: "{}".to_string(),
+            activity_started_at: Some(100),
+            next_resolve_at: Some(200),
+            last_resolved_at: Some(150),
+            updated_at: 200,
+        };
+        store.upsert_bot_life_states(std::slice::from_ref(&row)).unwrap();
+        let bot_ch = store.character_by_id(bot_id).unwrap();
+        assert_eq!((bot_ch.level, bot_ch.max_hp, bot_ch.max_mp), (16, 428.338, 151.296));
+        assert_eq!((bot_ch.hp, bot_ch.mp), (126.4, 38.4));
+        assert_eq!(update_count(&store), 1);
+
+        // Re-upserting identical character-mirrored fields skips UPDATE characters.
+        row.updated_at = 300;
+        row.adena = 200;
+        store.upsert_bot_life_states(std::slice::from_ref(&row)).unwrap();
+        assert_eq!(update_count(&store), 1);
+
+        // Updating only maxHp/maxMp writes exactly once; invalid non-positive max values are ignored.
+        row.max_hp = 505.5;
+        row.max_mp = 190.25;
+        store.upsert_bot_life_states(std::slice::from_ref(&row)).unwrap();
+        let bot_ch = store.character_by_id(bot_id).unwrap();
+        assert_eq!((bot_ch.max_hp, bot_ch.max_mp), (505.5, 190.25));
+        assert_eq!(update_count(&store), 2);
+
+        let mut invalid = row.clone();
+        invalid.max_hp = 0.0;
+        invalid.max_mp = -1.0;
+        store.upsert_bot_life_states(&[invalid]).unwrap();
+        let bot_ch = store.character_by_id(bot_id).unwrap();
+        assert_eq!((bot_ch.max_hp, bot_ch.max_mp), (505.5, 190.25));
+        assert_eq!(update_count(&store), 2);
+
+        // NaN binds as SQL NULL and is rejected by bot_life_state.maxMp NOT NULL without mutating characters.
+        let mut nan_row = row.clone();
+        nan_row.max_mp = f64::NAN;
+        assert!(store.upsert_bot_life_states(&[nan_row]).is_err());
+        let bot_ch = store.character_by_id(bot_id).unwrap();
+        assert_eq!((bot_ch.max_hp, bot_ch.max_mp), (505.5, 190.25));
+        assert_eq!(update_count(&store), 2);
+
+        // When characters.hp/mp exceed lowered baseline maxHp/maxMp, clamp them down.
+        store
+            .conn
+            .execute(
+                "UPDATE characters SET hp = 900.0, mp = 400.0 WHERE id = ?1",
+                params![bot_id],
+            )
+            .unwrap();
+        assert_eq!(update_count(&store), 3);
+        row.max_hp = 450.0;
+        row.max_mp = 175.0;
+        store.upsert_bot_life_states(std::slice::from_ref(&row)).unwrap();
+        let bot_ch = store.character_by_id(bot_id).unwrap();
+        assert_eq!((bot_ch.hp, bot_ch.max_hp, bot_ch.mp, bot_ch.max_mp), (450.0, 450.0, 175.0, 175.0));
+        assert_eq!(update_count(&store), 4);
+
+        // Human character not in rows keeps its exact 1M/500K values untouched.
+        let human_ch = store.character_by_id(human_id).unwrap();
+        assert_eq!(
+            (human_ch.hp, human_ch.max_hp, human_ch.mp, human_ch.max_mp),
+            (1_000_000.0, 1_000_000.0, 500_000.0, 500_000.0)
+        );
         let _ = fs::remove_file(&db);
     }
 

@@ -944,6 +944,33 @@ fn snap_bot_to_walkable_stand_point_with_l2g2(
     snap_bot_to_walkable_stand_point_outcome(bot, gw, l2g2, loaded_regions) == SnapOutcome::Snapped
 }
 
+/// Maximum downward vertical snap (in world units) when dropping a bot
+/// floating above open walkable terrain (e.g. territory `bounds[0].maxZ` spawns).
+const TERRITORY_MAX_VERTICAL_DROP_Z: i32 = 1024;
+
+#[inline]
+fn resolve_loaded_floor_z(
+    x: i32,
+    y: i32,
+    z_hint: i32,
+    gw: &l2_geodata_core::GeodataWorld,
+    l2g2: Option<&l2_geodata_core::L2g2Backend>,
+    loaded_regions: &HashSet<(i32, i32)>,
+) -> Option<i32> {
+    let key = (
+        l2_geodata_core::region_x_of(x),
+        l2_geodata_core::region_y_of(y),
+    );
+    if !loaded_regions.contains(&key) {
+        return None;
+    }
+    if let Some(b) = l2g2.filter(|b| b.has_loaded_region(x, y)) {
+        b.floor_z(x, y, z_hint)
+    } else {
+        gw.floor_z(x, y, z_hint)
+    }
+}
+
 fn snap_bot_to_walkable_stand_point_outcome(
     bot: &mut BotState,
     gw: &l2_geodata_core::GeodataWorld,
@@ -1043,6 +1070,33 @@ fn snap_bot_to_walkable_stand_point_outcome(
                     return SnapOutcome::Snapped;
                 }
             }
+        }
+    }
+    // Vertical drop fallback for floating territory spawns (e.g. `bounds[0].maxZ`
+    // +199..+439u above open terrain) when the 128u local and 288u horizontal
+    // searches find no walkable cell at the elevated Z.
+    if !in_virtual
+        && region_loaded
+        && let Some(fz) = resolve_loaded_floor_z(
+            bot.loc_x,
+            bot.loc_y,
+            bot.loc_z,
+            gw,
+            l2g2,
+            loaded_regions,
+        )
+        && fz < bot.loc_z
+        && bot.loc_z.saturating_sub(fz) <= TERRITORY_MAX_VERTICAL_DROP_Z
+    {
+        let drop_walkable = if let Some(b) = reg_l2g2 {
+            b.stand_point_walkable(bot.loc_x, bot.loc_y, fz, 128, gw)
+        } else {
+            gw.stand_point_walkable(bot.loc_x, bot.loc_y, fz, 128)
+        };
+        if drop_walkable == Some(true) {
+            bot.loc_z = fz;
+            bot.move_from.2 = fz;
+            return SnapOutcome::Snapped;
         }
     }
     SnapOutcome::Failed
@@ -1707,6 +1761,10 @@ fn check_bot_segment_with_world_and_l2g2(
     }
 }
 
+/// Territory-derived `self.spots` entries awaiting lazy Z resolution when
+/// their geodata region finishes loading: `region_key -> [(spot_idx, max_z)]`.
+type PendingTerritorySpotSnaps = HashMap<(i32, i32), Vec<(usize, i32)>>;
+
 enum PersistCmd {
     Upsert(Vec<BotLifeRow>),
     Barrier(std::sync::mpsc::SyncSender<()>),
@@ -1793,6 +1851,7 @@ pub(in crate::game_server) struct LivingWorld {
     tick_geo_failed: HashSet<(i32, i32)>,
     tick_geo_ch_barriers_synced: bool,
     tick_geo_goe_barriers_synced: bool,
+    pending_territory_spot_snaps: PendingTerritorySpotSnaps,
     persist_tx: Option<std::sync::mpsc::Sender<PersistCmd>>,
     shutdown_flushed: bool,
     pub(super) geodata_cache: Option<crate::game_server::geodata::SharedRegionCache>,
@@ -1917,64 +1976,101 @@ pub(super) fn preset_multiplier(preset: &str) -> f64 {
     1.0
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn territory_spot_coord(bounds: &[crate::data_loader::NpcTerritoryBound]) -> Option<(i32, i32, i32)> {
+    territory_spot_coord_with_geo(bounds, None, None, &HashSet::new())
+}
+
+fn territory_spot_coord_with_geo(
+    bounds: &[crate::data_loader::NpcTerritoryBound],
+    geo_world: Option<&l2_geodata_core::GeodataWorld>,
+    geo_l2g2: Option<&l2_geodata_core::L2g2Backend>,
+    loaded_regions: &HashSet<(i32, i32)>,
+) -> Option<(i32, i32, i32)> {
     let first = bounds.first()?;
-    let z = l2_world_data::spawn::resolve_territory_spawn_z(first.max_z, None);
-    let pick_if_valid = |x: i32, y: i32| {
+    let pick_xy = |x: i32, y: i32| {
         if x == 0 && y == 0 {
             None
         } else {
-            Some((x, y, z))
+            Some((x, y))
         }
     };
-    if bounds.len() < 3 {
-        return pick_if_valid(first.loc_x, first.loc_y);
-    }
-    let mut sum_x: i64 = 0;
-    let mut sum_y: i64 = 0;
-    let mut min_x = first.loc_x;
-    let mut max_x = first.loc_x;
-    let mut min_y = first.loc_y;
-    let mut max_y = first.loc_y;
-    for b in bounds {
-        sum_x += i64::from(b.loc_x);
-        sum_y += i64::from(b.loc_y);
-        min_x = min_x.min(b.loc_x);
-        max_x = max_x.max(b.loc_x);
-        min_y = min_y.min(b.loc_y);
-        max_y = max_y.max(b.loc_y);
-    }
-    let count = bounds.len() as i64;
-    let cx = (sum_x / count) as i32;
-    let cy = (sum_y / count) as i32;
-    if crate::game_server::npc_world::point_in_polygon(f64::from(cx), f64::from(cy), bounds) {
-        if let Some(pt) = pick_if_valid(cx, cy) {
-            return Some(pt);
+    let chosen_xy = if bounds.len() < 3 {
+        pick_xy(first.loc_x, first.loc_y)
+    } else {
+        let mut sum_x: i64 = 0;
+        let mut sum_y: i64 = 0;
+        let mut min_x = first.loc_x;
+        let mut max_x = first.loc_x;
+        let mut min_y = first.loc_y;
+        let mut max_y = first.loc_y;
+        for b in bounds {
+            sum_x += i64::from(b.loc_x);
+            sum_y += i64::from(b.loc_y);
+            min_x = min_x.min(b.loc_x);
+            max_x = max_x.max(b.loc_x);
+            min_y = min_y.min(b.loc_y);
+            max_y = max_y.max(b.loc_y);
         }
-    }
-    // Concave territory polygons can put the vertex centroid outside bounds;
-    // probe a deterministic interior grid before falling back to a vertex.
-    let span_x = i64::from(max_x) - i64::from(min_x);
-    let span_y = i64::from(max_y) - i64::from(min_y);
-    for gx in 1..=5i64 {
-        for gy in 1..=5i64 {
-            let px = (i64::from(min_x) + (span_x * gx) / 6) as i32;
-            let py = (i64::from(min_y) + (span_y * gy) / 6) as i32;
-            if crate::game_server::npc_world::point_in_polygon(f64::from(px), f64::from(py), bounds)
-            {
-                if let Some(pt) = pick_if_valid(px, py) {
-                    return Some(pt);
+        let count = bounds.len() as i64;
+        let cx = (sum_x / count) as i32;
+        let cy = (sum_y / count) as i32;
+        let mut found = if crate::game_server::npc_world::point_in_polygon(
+            f64::from(cx),
+            f64::from(cy),
+            bounds,
+        ) {
+            pick_xy(cx, cy)
+        } else {
+            None
+        };
+        if found.is_none() {
+            // Concave territory polygons can put the vertex centroid outside bounds;
+            // probe a deterministic interior grid before falling back to a vertex.
+            let span_x = i64::from(max_x) - i64::from(min_x);
+            let span_y = i64::from(max_y) - i64::from(min_y);
+            'grid: for gx in 1..=5i64 {
+                for gy in 1..=5i64 {
+                    let px = (i64::from(min_x) + (span_x * gx) / 6) as i32;
+                    let py = (i64::from(min_y) + (span_y * gy) / 6) as i32;
+                    if crate::game_server::npc_world::point_in_polygon(
+                        f64::from(px),
+                        f64::from(py),
+                        bounds,
+                    ) && let Some(pt) = pick_xy(px, py)
+                    {
+                        found = Some(pt);
+                        break 'grid;
+                    }
                 }
             }
         }
-    }
-    pick_if_valid(first.loc_x, first.loc_y)
+        found.or_else(|| pick_xy(first.loc_x, first.loc_y))
+    };
+    let (x, y) = chosen_xy?;
+    let geodata_z = geo_world.and_then(|gw| {
+        resolve_loaded_floor_z(x, y, first.max_z, gw, geo_l2g2, loaded_regions)
+    });
+    let z = l2_world_data::spawn::resolve_territory_spawn_z(first.max_z, geodata_z);
+    Some((x, y, z))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_spots(world: &LoadedWorldData) -> Vec<BotSpot> {
+    build_spots_with_geo(world, None, None, &HashSet::new()).0
+}
+
+fn build_spots_with_geo(
+    world: &LoadedWorldData,
+    geo_world: Option<&l2_geodata_core::GeodataWorld>,
+    geo_l2g2: Option<&l2_geodata_core::L2g2Backend>,
+    loaded_regions: &HashSet<(i32, i32)>,
+) -> (Vec<BotSpot>, PendingTerritorySpotSnaps) {
     let mut spots = Vec::new();
+    let mut pending_territory_snaps: PendingTerritorySpotSnaps = HashMap::new();
     for area in &world.npc_spawns {
         let mut territory_coord_cache: Option<Option<(i32, i32, i32)>> = None;
+        let first_max_z = area.bounds.first().map(|b| b.max_z);
         for spawn in &area.spawns {
             let Some(tmpl) = world.npc_templates.get(&spawn.self_id) else {
                 continue;
@@ -1988,23 +2084,37 @@ fn build_spots(world: &LoadedWorldData) -> Vec<BotSpot> {
             {
                 continue;
             }
-            let (loc_x, loc_y, loc_z) = if let Some(coord) = spawn.coords.first() {
-                (coord.loc_x, coord.loc_y, coord.loc_z)
+            let (loc_x, loc_y, loc_z, from_territory) = if let Some(coord) = spawn.coords.first() {
+                (coord.loc_x, coord.loc_y, coord.loc_z, false)
             } else {
-                let cached = *territory_coord_cache
-                    .get_or_insert_with(|| territory_spot_coord(&area.bounds));
-                let Some(pt) = cached else {
+                let cached = *territory_coord_cache.get_or_insert_with(|| {
+                    territory_spot_coord_with_geo(&area.bounds, geo_world, geo_l2g2, loaded_regions)
+                });
+                let Some((x, y, z)) = cached else {
                     continue;
                 };
-                pt
+                (x, y, z, true)
             };
+            let spot_idx = spots.len();
+            if from_territory && let Some(max_z) = first_max_z {
+                let key = (
+                    l2_geodata_core::region_x_of(loc_x),
+                    l2_geodata_core::region_y_of(loc_y),
+                );
+                if !loaded_regions.contains(&key) {
+                    pending_territory_snaps
+                        .entry(key)
+                        .or_default()
+                        .push((spot_idx, max_z));
+                }
+            }
             // Cold bots hunt the same Strong Type-adjusted NPC values as the
             // hot-player path: apply the C4 level^2 factor (`calc_acquired_exp`)
             // once when building the spot so `mob_experience_rewards` receives
             // full base EXP rather than the raw per-level^2 coefficient.
             let max_hp_mul = tmpl.strong_type_max_hp_mul;
             spots.push(BotSpot {
-                key: format!("native_spot_{}_{}", spawn.self_id, spots.len()),
+                key: format!("native_spot_{}_{}", spawn.self_id, spot_idx),
                 x: loc_x,
                 y: loc_y,
                 z: loc_z,
@@ -2017,7 +2127,7 @@ fn build_spots(world: &LoadedWorldData) -> Vec<BotSpot> {
             });
         }
     }
-    spots
+    (spots, pending_territory_snaps)
 }
 
 fn is_mainland_spot(spot: &BotSpot) -> bool {
@@ -3568,6 +3678,113 @@ impl LivingWorld {
         })
     }
 
+    fn snap_bot_z_to_loaded_floor(&mut self, bot_idx: usize) {
+        let Some(gw) = self.tick_geo_world.as_ref() else {
+            return;
+        };
+        let Some(bot) = self.bots.get_mut(bot_idx) else {
+            return;
+        };
+        if bot.phase != "cold"
+            || bot.dead
+            || is_seated_bot(bot)
+            || bot.activity == "party_companion"
+            || bot.activity == "olympiad"
+        {
+            return;
+        }
+        if let Some(fz) = resolve_loaded_floor_z(
+            bot.loc_x,
+            bot.loc_y,
+            bot.loc_z,
+            gw,
+            self.tick_geo_l2g2.as_ref(),
+            &self.tick_geo_loaded,
+        ) && fz != bot.loc_z
+        {
+            let old_loc = (bot.loc_x, bot.loc_y);
+            bot.loc_z = fz;
+            bot.move_from.2 = fz;
+            bot.move_progress_loc.2 = fz;
+            if (bot.target_x, bot.target_y) == old_loc {
+                bot.target_z = fz;
+            }
+        }
+    }
+
+    fn resnap_loaded_territory_spots(&mut self) {
+        if self.pending_territory_spot_snaps.is_empty() || self.tick_geo_loaded.is_empty() {
+            return;
+        }
+        let Some(gw) = self.tick_geo_world.as_ref() else {
+            return;
+        };
+        let l2g2 = self.tick_geo_l2g2.as_ref();
+        let ready_keys: Vec<(i32, i32)> = self
+            .pending_territory_spot_snaps
+            .keys()
+            .copied()
+            .filter(|k| self.tick_geo_loaded.contains(k))
+            .collect();
+        if ready_keys.is_empty() {
+            return;
+        }
+        let mut changed_spots: HashMap<String, (i32, i32, i32, i32)> = HashMap::new();
+        for key in ready_keys {
+            let Some(entries) = self.pending_territory_spot_snaps.remove(&key) else {
+                continue;
+            };
+            for (spot_idx, max_z) in entries {
+                let Some(spot) = self.spots.get_mut(spot_idx) else {
+                    continue;
+                };
+                let old_z = spot.z;
+                let geodata_z =
+                    resolve_loaded_floor_z(spot.x, spot.y, max_z, gw, l2g2, &self.tick_geo_loaded);
+                let new_z = l2_world_data::spawn::resolve_territory_spawn_z(max_z, geodata_z);
+                if new_z != old_z {
+                    spot.z = new_z;
+                    changed_spots.insert(spot.key.clone(), (spot.x, spot.y, old_z, new_z));
+                }
+            }
+        }
+        if changed_spots.is_empty() {
+            return;
+        }
+        for meta in self.party_meta.values_mut() {
+            if let Some(&(sx, sy, old_z, new_z)) = changed_spots.get(&meta.spot_id)
+                && meta.anchor == (sx, sy, old_z)
+            {
+                meta.anchor.2 = new_z;
+            }
+        }
+        for bot in &mut self.bots {
+            let Some(&(sx, sy, old_z, new_z)) = changed_spots.get(&bot.spot_id) else {
+                continue;
+            };
+            if (bot.spot_x, bot.spot_y, bot.spot_z) == (sx, sy, old_z) {
+                bot.spot_z = new_z;
+            }
+            if (bot.target_x, bot.target_y, bot.target_z) == (sx, sy, old_z) {
+                bot.target_z = new_z;
+            }
+            if !bot.dead
+                && !is_seated_bot(bot)
+                && !is_non_hunting_town_activity(&bot.activity)
+                && bot.activity != "party_companion"
+                && bot.activity != "olympiad"
+                && (bot.loc_x, bot.loc_y, bot.loc_z) == (sx, sy, old_z)
+            {
+                bot.loc_z = new_z;
+                bot.move_from.2 = new_z;
+                bot.move_progress_loc.2 = new_z;
+                if bot.phase == "hot" {
+                    bot.geo_snap_epoch = bot.geo_snap_epoch.wrapping_add(1);
+                }
+            }
+        }
+    }
+
     fn align_bot_to_party_spot(&mut self, bot_idx: usize, now_ms: i64, relocate_cold: bool) -> bool {
         let Some(party_id) = self.bots.get(bot_idx).and_then(|b| b.party_id.clone()) else {
             return false;
@@ -3578,6 +3795,9 @@ impl LivingWorld {
         let bot_id = self.bots[bot_idx].id;
         let hot_move_owned = self.bot_visibility.is_hot_movement_owned(bot_id);
         sync_bot_to_shared_spot(&mut self.bots[bot_idx], &spec, relocate_cold, hot_move_owned, now_ms);
+        if relocate_cold && !hot_move_owned {
+            self.snap_bot_z_to_loaded_floor(bot_idx);
+        }
         true
     }
 
@@ -3599,6 +3819,9 @@ impl LivingWorld {
                     hot_move_owned,
                     now_ms,
                 );
+                if relocate_cold && !hot_move_owned {
+                    self.snap_bot_z_to_loaded_floor(bidx);
+                }
             }
         }
     }
@@ -3726,7 +3949,14 @@ impl LivingWorld {
         }
         self.started_ms = now_ms;
         self.initialized = true;
-        self.spots = build_spots(world);
+        let (spots, pending_snaps) = build_spots_with_geo(
+            world,
+            self.tick_geo_world.as_ref(),
+            self.tick_geo_l2g2.as_ref(),
+            &self.tick_geo_loaded,
+        );
+        self.spots = spots;
+        self.pending_territory_spot_snaps = pending_snaps;
         self.raid_bosses = build_raid_bosses(world, now_ms);
         self.hydrate_raid_boss_respawns(store, now_ms);
         self.next_clan_review_ms = now_ms + config.clan_simulation.resolve_interval_ms.max(1_000) as i64;
@@ -3947,6 +4177,14 @@ impl LivingWorld {
                 afk_shop: None,
                 afk_shop_backoff_until_ms: 0,
             };
+            // Re-arm per-bot geodata snap on startup so restored rows (including
+            // bots persisted with phase="hot" or shared flat/maxZ heights) self-heal
+            // individually against loaded terrain on first activation.
+            bot.needs_geo_snap = !restored_dead
+                && !is_seated_bot(&bot)
+                && bot.activity != "dead"
+                && bot.activity != "party_companion"
+                && bot.activity != "olympiad";
             if !is_non_hunting_town_activity(&bot.activity) {
                 if let Some(saved_spot) = bot
                     .party_id
@@ -4815,7 +5053,7 @@ impl LivingWorld {
         let mut new_life_rows = Vec::with_capacity(take);
         for _ in 0..take {
             let pending = self.pending_spawns.remove(0);
-            if let Some(bot) = make_bot_with_class(
+            if let Some(mut bot) = make_bot_with_class(
                 world,
                 &self.spots,
                 store,
@@ -4830,6 +5068,29 @@ impl LivingWorld {
                 self.geodata_cache.as_ref(),
                 self.geodata_barriers.as_ref(),
             ) {
+                if !bot.dead
+                    && !is_seated_bot(&bot)
+                    && bot.activity != "party_companion"
+                    && bot.activity != "olympiad"
+                    && let Some(gw) = self.tick_geo_world.as_ref()
+                    && let Some(fz) = resolve_loaded_floor_z(
+                        bot.loc_x,
+                        bot.loc_y,
+                        bot.loc_z,
+                        gw,
+                        self.tick_geo_l2g2.as_ref(),
+                        &self.tick_geo_loaded,
+                    )
+                    && fz != bot.loc_z
+                {
+                    let old_loc = (bot.loc_x, bot.loc_y);
+                    bot.loc_z = fz;
+                    bot.move_from.2 = fz;
+                    bot.move_progress_loc.2 = fz;
+                    if (bot.target_x, bot.target_y) == old_loc {
+                        bot.target_z = fz;
+                    }
+                }
                 // Persist initial bot_life_state rows immediately so newly spawned
                 // bots are visible to synchronous SQLite transactions (e.g.
                 // open_bot_afk_trade_shop and cold AFK settlements) before the next
@@ -5000,6 +5261,7 @@ impl LivingWorld {
         // Refresh cached geodata view once per tick before cold->hot activation
         // and hot-bot movement so both share the same loaded region snapshot.
         self.sync_tick_geo_world();
+        self.resnap_loaded_territory_spots();
 
         // Hot/cold "flashlight": players promote nearby bots to hot actors, and
         // single-hop co-promote eligible hunting party mates within 1500u (3D)
@@ -5232,6 +5494,7 @@ impl LivingWorld {
             .filter_map(|(i, b)| {
                 (!b.dead
                     && b.phase != "hot"
+                    && !self.bot_visibility.is_tracked(b.id)
                     && !is_non_hunting_town_activity(&b.activity)
                     && !is_seated_bot(b)
                     && b.activity != "party_companion"
@@ -5339,6 +5602,9 @@ impl LivingWorld {
                                             hot_move_owned,
                                             now_ms,
                                         );
+                                        if !hot_move_owned {
+                                            self.snap_bot_z_to_loaded_floor(midx);
+                                        }
                                     }
                                 }
                             }
@@ -5362,6 +5628,7 @@ impl LivingWorld {
                     bot.move_started_ms = now_ms;
                     bot.move_ends_ms = now_ms;
                     reset_move_progress(bot, now_ms);
+                    self.snap_bot_z_to_loaded_floor(slot);
                 }
             }
         }
@@ -5617,9 +5884,21 @@ impl LivingWorld {
                 let leg_finished =
                     now_ms >= bot.move_ends_ms && bot.move_ends_ms > bot.move_started_ms;
                 if leg_finished {
+                    let tgt_z = geo_world
+                        .and_then(|gw| {
+                            resolve_loaded_floor_z(
+                                bot.target_x,
+                                bot.target_y,
+                                bot.target_z,
+                                gw,
+                                geo_l2g2,
+                                loaded_regions,
+                            )
+                        })
+                        .unwrap_or(bot.target_z);
                     bot.loc_x = bot.target_x;
                     bot.loc_y = bot.target_y;
-                    bot.loc_z = bot.target_z;
+                    bot.loc_z = tgt_z;
                     bot.move_from = (bot.loc_x, bot.loc_y, bot.loc_z);
                     bot.move_started_ms = now_ms;
                     bot.move_ends_ms = now_ms;
@@ -18871,6 +19150,290 @@ mod tests {
         assert_eq!(
             living.bots[0].move_ends_ms, 19_000,
             "BA-03: mid-leg barrier change must re-validate and hold blocked leg"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn rc08_hot_bot_in_activation_radius_and_tracked_cold_bot_are_not_double_simulated() {
+        let (dir, store, world) = temp_dir("rc08_no_double_sim");
+        let now = 10_000i64;
+        let mut cfg = SimulationConfig::default();
+        cfg.bot_population.enabled = false;
+        cfg.bot_population.activation_radius = 25_000.0;
+        cfg.clan_simulation.enabled = false;
+        cfg.sieges.enabled = false;
+        cfg.seven_signs.enabled = false;
+        cfg.clan_wars.enabled = false;
+
+        let mut living = LivingWorld::default();
+        living.initialized = true;
+        living.next_wave_ms = i64::MAX;
+        living.next_persist_ms = i64::MAX;
+        living.next_party_ms = i64::MAX;
+        living.next_clan_review_ms = i64::MAX;
+        living.next_raid_review_ms = i64::MAX;
+        living.next_market_ms = i64::MAX;
+        living.next_siege_tick_ms = i64::MAX;
+
+        let make = |id: i64, x: i32| {
+            let mut b = cold_progress_bot(10, 10.0, 100.0, 10.0);
+            b.id = id;
+            b.loc_x = x;
+            b.loc_y = 0;
+            b.target_x = x;
+            b.target_y = 0;
+            b.last_resolved_ms = 0;
+            b.next_resolve_ms = 0;
+            b.kills = 0;
+            b.exp = 0;
+            b
+        };
+        living.add_bot(make(1, 10_000)); // inside activationRadius=25000 -> hot, no cold-sim
+        living.add_bot(make(2, 30_000)); // outside activationRadius=25000 -> cold-sim runs
+        living.tick(&world, &cfg, &store, now, &[(900_001, 0.0, 0.0)]);
+
+        let hot_bot = &living.bots[living.by_id[&1]];
+        assert_eq!(hot_bot.phase, "hot");
+        assert_eq!(hot_bot.kills, 0, "hot bot within activationRadius must not be cold-simulated");
+        assert_eq!(hot_bot.exp, 0);
+
+        let cold_bot = &living.bots[living.by_id[&2]];
+        assert_eq!(cold_bot.phase, "cold");
+        assert!(cold_bot.kills > 0, "cold bot outside activationRadius must resolve cold kills");
+
+        // Even when activation_radius < aoi_radius, a cold-phase bot tracked by
+        // bot_visibility must be skipped by cold-sim to avoid double-simulation.
+        cfg.bot_population.activation_radius = 2_000.0;
+        let mut tracked_cold = make(3, 2_500);
+        tracked_cold.phase = "cold".to_string();
+        living.add_bot(tracked_cold);
+        living.bot_visibility.insert_test_tracked(3);
+        living.tick(&world, &cfg, &store, now + 5_000, &[(900_001, 0.0, 0.0)]);
+        let b3 = &living.bots[living.by_id[&3]];
+        assert_eq!(b3.phase, "cold");
+        assert_eq!(b3.kills, 0, "tracked bot must never be double-simulated by cold-sim");
+        assert_eq!(b3.exp, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn rc01_territory_spot_snaps_to_loaded_geodata_including_16_25_drop() {
+        let (dir, store, world) = temp_dir("rc01_territory_snap");
+        let mut gw = l2_geodata_core::GeodataWorld::new();
+        let z_bytes = (-3_480i16).to_le_bytes();
+        let reg_16_25 = Arc::new(
+            l2_geodata_core::RegionData::new(vec![0i32; 65_536], vec![0u8, z_bytes[0], z_bytes[1]])
+                .unwrap(),
+        );
+        gw.register_shared_region(16, 25, reg_16_25).unwrap();
+        let loaded = HashSet::from([(16, 25)]);
+
+        let bounds = [
+            crate::data_loader::NpcTerritoryBound {
+                loc_x: -101_366,
+                loc_y: 251_981,
+                min_z: -3_662,
+                max_z: -3_112,
+            },
+            crate::data_loader::NpcTerritoryBound {
+                loc_x: -99_366,
+                loc_y: 251_981,
+                min_z: -3_662,
+                max_z: -3_112,
+            },
+            crate::data_loader::NpcTerritoryBound {
+                loc_x: -99_366,
+                loc_y: 253_981,
+                min_z: -3_662,
+                max_z: -3_112,
+            },
+            crate::data_loader::NpcTerritoryBound {
+                loc_x: -101_366,
+                loc_y: 253_981,
+                min_z: -3_662,
+                max_z: -3_112,
+            },
+        ];
+        assert_eq!(territory_spot_coord(&bounds), Some((-100_366, 252_981, -3_112)));
+        assert_eq!(
+            territory_spot_coord_with_geo(&bounds, Some(&gw), None, &loaded),
+            Some((-100_366, 252_981, -3_480)),
+            "RC-01: 16_25 territory centroid must snap from maxZ -3112 down to flat floor -3480"
+        );
+
+        // Floating bot at +368u above open flat 16_25.l2j drops cleanly via snap outcome.
+        let mut floating = cold_progress_bot(5, 5.0, 10.0, 1.0);
+        floating.id = 2001089;
+        floating.spot_id = "native_spot_326_11532".to_string();
+        floating.loc_x = -100_366;
+        floating.loc_y = 252_981;
+        floating.loc_z = -3_112;
+        floating.move_from = (-100_366, 252_981, -3_112);
+        assert_eq!(
+            snap_bot_to_walkable_stand_point_outcome(&mut floating, &gw, None, &loaded),
+            SnapOutcome::Snapped,
+            "RC-01: +368u floating bot above open flat terrain must snap vertically instead of failing"
+        );
+        assert_eq!(floating.loc_z, -3_480);
+
+        // Lazy re-snap updates pending territory spot, party_meta anchor, and cold bot.
+        let mut cfg = SimulationConfig::default();
+        cfg.bot_population.enabled = false;
+        cfg.clan_simulation.enabled = false;
+        cfg.sieges.enabled = false;
+        cfg.seven_signs.enabled = false;
+        cfg.clan_wars.enabled = false;
+        let mut living = LivingWorld::default();
+        living.initialized = true;
+        living.next_wave_ms = i64::MAX;
+        living.next_persist_ms = i64::MAX;
+        living.next_party_ms = i64::MAX;
+        living.next_clan_review_ms = i64::MAX;
+        living.next_raid_review_ms = i64::MAX;
+        living.next_market_ms = i64::MAX;
+        living.next_siege_tick_ms = i64::MAX;
+        living.spots.push(BotSpot {
+            key: "native_spot_326_11532".to_string(),
+            x: -100_366,
+            y: 252_981,
+            z: -3_112,
+            npc_id: 326,
+            npc_name: "Goblin Scout".to_string(),
+            npc_level: 5.0,
+            npc_exp: 10.0,
+            npc_sp: 1.0,
+            npc_max_hp: 100.0,
+        });
+        living
+            .pending_territory_spot_snaps
+            .insert((16, 25), vec![(0, -3_112)]);
+        let mut cold_shop = cold_progress_bot(5, 5.0, 10.0, 1.0);
+        cold_shop.id = 2001098;
+        cold_shop.spot_id = "native_spot_326_11532".to_string();
+        cold_shop.spot_x = -100_366;
+        cold_shop.spot_y = 252_981;
+        cold_shop.spot_z = -3_112;
+        cold_shop.loc_x = -100_366;
+        cold_shop.loc_y = 252_981;
+        cold_shop.loc_z = -3_112;
+        cold_shop.target_x = -100_366;
+        cold_shop.target_y = 252_981;
+        cold_shop.target_z = -3_112;
+        cold_shop.next_resolve_ms = i64::MAX;
+        living.add_bot(cold_shop);
+        living.party_meta.insert(
+            "native_party_37".to_string(),
+            SimPartyMeta {
+                leader_id: 2001098,
+                spot_id: "native_spot_326_11532".to_string(),
+                anchor: (-100_366, 252_981, -3_112),
+                loot_cursor: 0,
+            },
+        );
+        living.set_test_geo_world(gw, (16, 25));
+        living.tick(&world, &cfg, &store, 5_000, &[]);
+        assert_eq!(living.spots[0].z, -3_480);
+        assert_eq!(living.bots[0].spot_z, -3_480);
+        assert_eq!(living.bots[0].loc_z, -3_480);
+        assert_eq!(living.bots[0].target_z, -3_480);
+        assert_eq!(living.party_meta["native_party_37"].anchor.2, -3_480);
+        assert!(living.pending_territory_spot_snaps.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn anom3_sloped_cluster_bots_snap_individually_per_xy_and_leg_finish() {
+        let (dir, store, world) = temp_dir("anom3_per_bot_xy_snap");
+        // Synthetic 17_25 .l2g2 with two flat pads 33u apart (raw -3614 => srv -3588,
+        // raw -3581 => srv -3555), matching the 544_11454 slope step.
+        let tris = [
+            [[0.0f32, 0.0, -3_614.0], [512.0, 0.0, -3_614.0], [512.0, 512.0, -3_614.0]],
+            [[0.0f32, 0.0, -3_614.0], [512.0, 512.0, -3_614.0], [0.0, 512.0, -3_614.0]],
+            [[512.0f32, 0.0, -3_581.0], [1_024.0, 0.0, -3_581.0], [1_024.0, 512.0, -3_581.0]],
+            [[512.0f32, 0.0, -3_581.0], [1_024.0, 512.0, -3_581.0], [512.0, 512.0, -3_581.0]],
+        ];
+        let quads = [
+            (0u16, 0u16, 32u16, 32u16, -3_614i16, 0u8),
+            (32u16, 0u16, 64u16, 32u16, -3_581i16, 0u8),
+        ];
+        let reg = crate::game_server::siege::tests::build_synthetic_server_l2g2(
+            17,
+            25,
+            &tris,
+            &quads,
+            0,
+        );
+        let mut l2g2 = l2_geodata_core::L2g2Backend::new();
+        l2g2.register_shared_region(17, 25, reg);
+        let gw = l2_geodata_core::GeodataWorld::new();
+
+        let mut cfg = SimulationConfig::default();
+        cfg.bot_population.enabled = false;
+        cfg.bot_population.activation_radius = 25_000.0;
+        cfg.clan_simulation.enabled = false;
+        cfg.sieges.enabled = false;
+        cfg.seven_signs.enabled = false;
+        cfg.clan_wars.enabled = false;
+
+        let mut living = LivingWorld::default();
+        living.initialized = true;
+        living.next_wave_ms = i64::MAX;
+        living.next_persist_ms = i64::MAX;
+        living.next_party_ms = i64::MAX;
+        living.next_clan_review_ms = i64::MAX;
+        living.next_raid_review_ms = i64::MAX;
+        living.next_market_ms = i64::MAX;
+        living.next_siege_tick_ms = i64::MAX;
+        living.tick_geo_world = Some(gw);
+        living.tick_geo_l2g2 = Some(l2g2);
+        living.tick_geo_format = l2_geodata_core::GeodataFormat::L2g2;
+        living.tick_geo_loaded.insert((17, 25));
+        living.tick_geo_l2g2_loaded.insert((17, 25));
+        living.available_geo_regions.insert((17, 25));
+
+        let (ox, oy) = (-98_304i32, 229_376i32);
+        let make = |id: i64, x: i32, y: i32| {
+            let mut b = cold_progress_bot(5, 5.0, 10.0, 1.0);
+            b.id = id;
+            b.phase = "hot".to_string(); // simulate restored phase="hot" DB row
+            b.needs_geo_snap = true;
+            b.loc_x = x;
+            b.loc_y = y;
+            b.loc_z = -3_588; // shared flat Z across cluster
+            b.target_x = x;
+            b.target_y = y;
+            b.target_z = -3_588;
+            b.move_from = (x, y, -3_588);
+            b.next_resolve_ms = i64::MAX;
+            b
+        };
+        living.add_bot(make(1, ox + 256, oy + 256)); // pad A => -3588
+        living.add_bot(make(2, ox + 768, oy + 256)); // pad B => -3555 (+33u)
+
+        let mut runner = make(3, ox + 256, oy + 256);
+        runner.needs_geo_snap = false;
+        runner.target_x = ox + 768;
+        runner.target_y = oy + 256;
+        runner.target_z = -3_588; // stale shared flat target Z
+        runner.move_started_ms = 9_000;
+        runner.move_ends_ms = 9_500;
+        living.add_bot(runner);
+
+        living.tick(&world, &cfg, &store, 10_000, &[(900_001, f64::from(ox + 256), f64::from(oy + 256))]);
+        assert_eq!(living.bots[living.by_id[&1]].loc_z, -3_588);
+        assert_eq!(
+            living.bots[living.by_id[&2]].loc_z,
+            -3_555,
+            "ANOM-3: bot on elevated slope pad must snap to its own XY floor Z, not shared -3588"
+        );
+        assert_eq!(
+            living.bots[living.by_id[&3]].loc_z,
+            -3_555,
+            "ANOM-3: leg completion must snap loc_z to target XY floor instead of stale flat target_z"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -33,9 +33,6 @@ use crate::persistence::{AddItemSpec, CharacterRecord, ItemRecord, WorldStore};
 use super::living_world::{BotState, LivingWorld, SimClan};
 use crate::game_server::*;
 
-/// Extra distance beyond the AoI radius where a bot is kept hot, so a player
-/// walking toward a bot receives its CharInfo the moment it enters the view.
-pub(super) const BOT_AOI_MARGIN: f64 = 768.0;
 /// Maximum 3D distance from a triggering hunting party member for atomic AoI
 /// co-promotion into `hot_world` + `aoi_grid` (matches C4 party range).
 const PARTY_AOI_COPROMOTE_RADIUS: f64 = 1500.0;
@@ -66,8 +63,10 @@ pub(in crate::game_server) enum BotClick {
 /// construction sites (tests included) need new fields.
 #[derive(Default)]
 pub(in crate::game_server) struct BotVisibility {
-    /// Bots currently registered in `hot_world` + `aoi_grid` because a player
-    /// is near them. This map is the authoritative tracked-bot set.
+    /// Bots currently mirrored in `hot_world` + `aoi_grid`: all `phase == "hot"`
+    /// bots (within `activation_radius`), `party_companion`s, bots inside
+    /// `aoi_radius`, and 1-hop co-promoted hunting party mates. Player packets
+    /// remain strictly gated by `aoi_radius` in `aoi.rs` and `known_bots`.
     tracked: HashMap<i64, BotTrack>,
     /// Cached per-bot actor view built from the persisted `CharacterRecord`
     /// (real equipment, title, clan, speeds). Rebuilt only when level or clan
@@ -3152,11 +3151,19 @@ fn tick_single_bot_retaliation(
     }
 }
 
-fn should_track_bot(bot: &BotState, players: &[(f64, f64)], watch_sq: f64, aoi_sq: f64) -> bool {
+fn should_track_bot(bot: &BotState, players: &[(f64, f64)], aoi_sq: f64) -> bool {
     if players.is_empty() {
         return false;
     }
-    if bot.activity == "party_companion" {
+    // Every bot promoted to `phase == "hot"` by `LivingWorld` (within
+    // `activation_radius`, plus 1-hop party co-promotion) must stay mirrored in
+    // `tracked` so `hot_bot_combat::tick_bot_pve_combat` actively ticks it
+    // instead of freezing bots beyond `aoi_radius`. Player packet broadcasts
+    // stay strictly gated at `aoi_radius` via `aoi_grid.query_radius_into` and
+    // `session.known_bots`.
+    if bot.activity == "party_companion"
+        || (bot.phase == "hot" && !super::living_world::is_non_hunting_town_activity(&bot.activity))
+    {
         return true;
     }
     let bx = f64::from(bot.loc_x);
@@ -3170,9 +3177,7 @@ fn should_track_bot(bot: &BotState, players: &[(f64, f64)], watch_sq: f64, aoi_s
             nearest_sq = sq;
         }
     }
-    // Bots inside the client view are always eligible; bots in the approach
-    // margin are only kept hot when the living-world flashlight already did.
-    nearest_sq <= watch_sq && (bot.phase == "hot" || nearest_sq <= aoi_sq)
+    nearest_sq <= aoi_sq
 }
 
 fn is_party_copromote_eligible(bot: &BotState) -> bool {
@@ -3222,17 +3227,13 @@ pub(super) fn sync_visible_bots(
         ..
     } = state;
     let olympiad = &sim.olympiad;
-    let watch_radius = aoi_radius.max(0.0) + BOT_AOI_MARGIN;
-    let watch_sq = watch_radius * watch_radius;
     let aoi_sq = aoi_radius.max(0.0) * aoi_radius.max(0.0);
     // Never mirror a bot-account character that is currently a live player.
     let mut decisions: Vec<bool> = sim
         .living
         .bots
         .iter()
-        .map(|bot| {
-            !char_to_conn.contains_key(&bot.id) && should_track_bot(bot, &players, watch_sq, aoi_sq)
-        })
+        .map(|bot| !char_to_conn.contains_key(&bot.id) && should_track_bot(bot, &players, aoi_sq))
         .collect();
     // Atomic AoI co-promotion for eligible hunting bot-only parties: single-pass
     // O(N + sum of triggered party sizes) via LivingWorld's O(1) party indexes.
@@ -12152,6 +12153,7 @@ pub(in crate::game_server) mod tests {
         // Cold untracked bot far away in 17_25 stays baseline.
         let mut b_cold = make_test_bot(&world, 0, in_x + 20_000, in_y, z);
         b_cold.id = bot_cold;
+        b_cold.phase = "cold".to_string();
         b_cold.level = 10;
         b_cold.max_hp = base_hp;
         b_cold.max_mp = base_mp;
@@ -12375,5 +12377,170 @@ pub(in crate::game_server) mod tests {
         let buffed_dx = state.sim.living.bots[0].loc_x - x;
         assert_eq!(buffed_dx, 500, "buffed companion follow must move at 500 u/s");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_bot_at_10000u_is_tracked_and_ticks_without_player_aoi_leak() {
+        let world = real_world_data();
+        let (dir, store) = temp_store("rc08_hot_beyond_aoi");
+        let _dir_guard = RemoveDirOnDrop(dir);
+        let (bx, by, bz) = (120_000, 120_000, -3_000);
+        assert!(
+            !world.zones.is_in_peace_zone(f64::from(bx), f64::from(by), Some(bz)),
+            "fixture coordinates must be outside peace zone"
+        );
+        let mut state = empty_state(&world);
+        state.sim.manual_now_ms = Some(1_000);
+        state.sim.epoch_origin_ms = 1_000_000;
+        state.sim.config.bot_population.activation_radius = 25_000.0;
+        // Player sits 10,000u west of the hot bot: well inside activation_radius (25,000u)
+        // and far beyond aoi_radius (3,200u).
+        let px = bx - 10_000;
+        let _ = state
+            .hot_world
+            .set_position(PLAYER_ID as u32, px as f32, by as f32, bz as f32);
+        state
+            .aoi_grid
+            .upsert(PLAYER_ID as u32, f64::from(px), f64::from(by));
+
+        let hot_bot_id = 773_001i64;
+        let cold_bot_id = 773_002i64;
+        let mut hot_bot = make_test_bot(&world, 18, bx, by, bz);
+        hot_bot.id = hot_bot_id;
+        hot_bot.level = 5;
+        hot_bot.activity = "hunting".to_string();
+        hot_bot.phase = "hot".to_string();
+        hot_bot.next_resolve_ms = i64::MAX;
+        hot_bot.next_ambient_move_ms = i64::MAX;
+
+        let mut cold_bot = make_test_bot(&world, 18, bx, by + 500, bz);
+        cold_bot.id = cold_bot_id;
+        cold_bot.level = 5;
+        cold_bot.activity = "hunting".to_string();
+        cold_bot.phase = "cold".to_string();
+        cold_bot.next_resolve_ms = i64::MAX;
+        cold_bot.next_ambient_move_ms = i64::MAX;
+
+        state.sim.living.bots.push(hot_bot);
+        state.sim.living.by_id.insert(hot_bot_id, 0);
+        state.sim.living.bots.push(cold_bot);
+        state.sim.living.by_id.insert(cold_bot_id, 1);
+
+        let monster_tmpl = world
+            .npc_templates
+            .values()
+            .find(|t| {
+                t.kind == "Monster"
+                    && t.level >= 1
+                    && t.level <= 8
+                    && t.is_attackable()
+                    && t.is_killable()
+                    && !t.raid_boss
+                    && !l2_hot_world_core::aggro_rules::is_town_guard(&t.kind, &t.name, None)
+            })
+            .cloned()
+            .expect("real Lv1-8 monster template");
+        let mob_id = 1_001_773u32;
+        let mob_x = bx + 700;
+        state.npc_world.npcs.insert(
+            mob_id,
+            crate::game_server::npc_world::NpcInstance {
+                id: mob_id,
+                template: monster_tmpl,
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: false,
+                state_attack: false,
+                show_summon_animation: false,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: mob_x,
+                home_y: by,
+                home_z: bz,
+            },
+        );
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: mob_id,
+            flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+            hp: 5_000.0,
+            max_hp: 5_000.0,
+            mp: 50.0,
+            max_mp: 50.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: mob_x as f32,
+            y: by as f32,
+            z: bz as f32,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        state
+            .aoi_grid
+            .upsert(mob_id, f64::from(mob_x), f64::from(by));
+
+        let mut out = Vec::new();
+        sync_visible_bots(&world, &store, &mut state, 1_000, 3_200.0, &mut out);
+        crate::game_server::aoi::refresh_all_aoi(&mut state, 3_200.0, true, &mut out);
+
+        assert!(
+            state.sim.living.bot_visibility.is_tracked(hot_bot_id),
+            "hot bot at 10,000u must be tracked for hot PvE simulation"
+        );
+        assert!(state.hot_world.get_entity(hot_bot_id as u32).is_some());
+        assert!(
+            !state.sim.living.bot_visibility.is_tracked(cold_bot_id),
+            "cold bot outside aoi_radius must remain untracked"
+        );
+        assert!(state.hot_world.get_entity(cold_bot_id as u32).is_none());
+        assert!(
+            !state.sessions[&1].known_bots.contains(&hot_bot_id),
+            "player known_bots must stay strictly gated at aoi_radius (3,200u)"
+        );
+        assert!(
+            packets(&out).is_empty(),
+            "player 10,000u away must receive zero arrival/visibility packets for hot bot"
+        );
+
+        // Advance hot PvE ticks and verify the distant hot bot actively hunts and moves
+        // while still leaking zero packets to the distant player.
+        let mut combat_out = Vec::new();
+        for step in 1..=5u64 {
+            state.sim.manual_now_ms = Some(1_000 + step * 120);
+            tick_bot_combat_with_stats(&world, &store, &mut state, &mut combat_out);
+        }
+        assert_eq!(
+            state
+                .sim
+                .living
+                .bot_visibility
+                .pve
+                .get(&hot_bot_id)
+                .and_then(|p| p.target_npc_id),
+            Some(mob_id),
+            "hot bot at 10,000u must acquire the nearby mob"
+        );
+        assert!(
+            state.sim.living.bots[0].loc_x > bx,
+            "hot bot at 10,000u must move toward the mob (loc_x={})",
+            state.sim.living.bots[0].loc_x
+        );
+        assert!(
+            packets(&combat_out).is_empty(),
+            "player 10,000u away must receive zero MoveToLocation/Attack/StatusUpdate packets"
+        );
+
+        // Demoting the bot back to cold cleanly removes it from tracked and hot_world.
+        state.sim.living.bots[0].phase = "cold".to_string();
+        let mut demote_out = Vec::new();
+        sync_visible_bots(&world, &store, &mut state, 2_000, 3_200.0, &mut demote_out);
+        assert!(!state.sim.living.bot_visibility.is_tracked(hot_bot_id));
+        assert!(state.hot_world.get_entity(hot_bot_id as u32).is_none());
     }
 }

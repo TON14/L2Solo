@@ -1,6 +1,8 @@
 //! Hot living-world bot-vs-mob PvE combat loop (`#[cfg(feature = "bots")]`).
 //!
-//! Strictly bounded to **AoI-visible tracked hunting bots** (`bot_visibility.tracked`):
+//! Strictly bounded to **hot tracked hunting bots** (`bot_visibility.tracked`,
+//! covering `phase == "hot"` within `activation_radius` plus party co-promotion;
+//! player broadcasts stay strictly gated by `aoi_radius` and `known_bots`):
 //! - Acquires real alive spawned monster `NpcInstance`s from `state.npc_world` via
 //!   `state.hot_world.query_npcs_in_radius` (never town NPCs, guards, bosses, summons, or peace zones).
 //! - Approaches targets using wall-safe geodata pathing (`can_walk_straight` -> throttled `find_path`,
@@ -81,7 +83,9 @@ const PVE_MOVE_RETARGET_MIN_DIST: f64 = 32.0;
 const PVE_REST_HP_REGEN_FRAC_PER_S: f64 = 0.08;
 const PVE_REST_MP_REGEN_FRAC_PER_S: f64 = 0.08;
 const PVE_REST_BROADCAST_INTERVAL_MS: u64 = 1_000;
+const PVE_CLAIMED_BY_OTHER_PENALTY: f64 = 450.0;
 const COMPANION_TETHER_DIST: f64 = 900.0;
+const COMPANION_TETHER_RESUME_DIST: f64 = 650.0;
 const COMPANION_ASSIST_RADIUS: f64 = 600.0;
 const BOT_PARTY_LOOT_MODE_BY_TURN: i32 = 3;
 const BOT_PARTY_RESURRECT_RESTORE_FRAC: f64 = 0.70;
@@ -146,6 +150,7 @@ pub(super) struct BotPveState {
     stall_elapsed_ms: u64,
     stall_anchor_xy: (i32, i32),
     pub resting: bool,
+    tether_returning: bool,
     last_regen_ms: u64,
     last_regen_broadcast_ms: u64,
     blacklist: Vec<(u32, u64)>,
@@ -1392,6 +1397,18 @@ fn select_mob_target(
                 bot_offense_ratio: 0.0,
             })
             .unwrap_or(1.0);
+            let claimed_by_other = !attacking_me
+                && !attacking_mate
+                && !party_engaged
+                && npc
+                    .combat
+                    .as_ref()
+                    .is_some_and(|c| c.target_id != 0 && c.target_id != bot_entity);
+            let contention_penalty = if claimed_by_other {
+                PVE_CLAIMED_BY_OTHER_PENALTY
+            } else {
+                0.0
+            };
             let base_score = if party_engaged {
                 6_000.0 - dist
             } else if attacking_mate {
@@ -1399,7 +1416,11 @@ fn select_mob_target(
             } else if attacking_me {
                 5_000.0 - dist
             } else {
-                1_500.0 - dist - (f64::from(level_gap.abs()) * 90.0) + (power.clamp(0.4, 2.0) * 120.0)
+                1_500.0
+                    - dist
+                    - (f64::from(level_gap.abs()) * 90.0)
+                    + (power.clamp(0.4, 2.0) * 120.0)
+                    - contention_penalty
             };
             scored.push((
                 npc_id,
@@ -3034,11 +3055,27 @@ fn tick_single_bot_pve(
     };
 
     // Bot-only followers beyond the tether radius smoothly follow their leader/anchor
-    // back into range instead of stalling or roaming solo.
+    // back inside `COMPANION_TETHER_RESUME_DIST` before re-engaging (hysteresis avoids
+    // ping-ponging across the 900u tether boundary).
     if let Some(anchor) = bot_party_anchor.as_ref().filter(|a| a.is_follower) {
-        if distance_2d(f64::from(bot_snap.x), f64::from(bot_snap.y), anchor.x, anchor.y)
-            > COMPANION_TETHER_DIST
-        {
+        let anchor_dist =
+            distance_2d(f64::from(bot_snap.x), f64::from(bot_snap.y), anchor.x, anchor.y);
+        let tether_returning = {
+            let pve = state
+                .sim
+                .living
+                .bot_visibility
+                .pve
+                .entry(bot_id)
+                .or_default();
+            if anchor_dist > COMPANION_TETHER_DIST {
+                pve.tether_returning = true;
+            } else if anchor_dist <= COMPANION_TETHER_RESUME_DIST {
+                pve.tether_returning = false;
+            }
+            pve.tether_returning
+        };
+        if tether_returning {
             if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
                 pve.clear_target_and_rest();
             }
@@ -3056,6 +3093,10 @@ fn tick_single_bot_pve(
             );
             return;
         }
+    } else if !is_companion
+        && let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id)
+    {
+        pve.tether_returning = false;
     }
 
     // Copy only small scalar fields out of BotPveState (never clone route/blacklist Vecs).
@@ -8865,5 +8906,348 @@ mod tests {
         );
         let buffed_dx = state.sim.living.bots[idx].loc_x - x;
         assert_eq!(buffed_dx, 125, "500 u/s * 0.25s = 125u when admin-buffed");
+    }
+
+    #[test]
+    fn bot_only_party_tether_hysteresis_prevents_boundary_ping_pong() {
+        let (_temp, runtime) = super::super::super::teleport::tests::setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let (bx, by, bz) = (120_000, 120_000, -3_000);
+        assert!(
+            !runtime
+                .world_data
+                .zones
+                .is_in_peace_zone(f64::from(bx), f64::from(by), Some(bz)),
+            "fixture coordinates must be outside peace zone"
+        );
+        let spectator_conn = 109u64;
+        let _ = insert_hot_spectator(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            spectator_conn,
+            bx,
+            by,
+            bz,
+        );
+        let party_id = "native_party_tether_hyst";
+        let (leader_id, _lidx) = spawn_hot_party_bot(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            883_001,
+            0,
+            5,
+            (bx, by, bz),
+            Some(party_id),
+            "hunting",
+            spectator_conn,
+        );
+        let (follower_id, fidx) = spawn_hot_party_bot(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            883_002,
+            0,
+            5,
+            (bx + 940, by, bz),
+            Some(party_id),
+            "hunting",
+            spectator_conn,
+        );
+        seed_bot_only_party(
+            &mut state,
+            party_id,
+            vec![leader_id, follower_id],
+            (bx, by, bz),
+        );
+        let monster_tmpl = runtime
+            .world_data
+            .npc_templates
+            .values()
+            .find(|t| {
+                t.kind == "Monster"
+                    && t.level >= 1
+                    && t.level <= 8
+                    && t.is_attackable()
+                    && t.is_killable()
+                    && !t.raid_boss
+                    && !is_town_guard(&t.kind, &t.name, None)
+            })
+            .cloned()
+            .expect("real Lv1-8 monster template");
+        let mob_id = 1_001_883u32;
+        state.npc_world.npcs.insert(
+            mob_id,
+            crate::game_server::npc_world::NpcInstance {
+                id: mob_id,
+                template: monster_tmpl,
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: false,
+                state_attack: false,
+                show_summon_animation: false,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: bx + 800,
+                home_y: by,
+                home_z: bz,
+            },
+        );
+        let _ = state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: mob_id,
+            flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+            hp: 5_000.0,
+            max_hp: 5_000.0,
+            mp: 50.0,
+            max_mp: 50.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: (bx + 800) as f32,
+            y: by as f32,
+            z: bz as f32,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        state
+            .sim
+            .living
+            .bot_visibility
+            .pve
+            .entry(leader_id)
+            .or_default()
+            .target_npc_id = Some(mob_id);
+
+        let mut out = Vec::new();
+        let mut budget = BotPveBudget::unlimited();
+        // Step 1: outside 900u tether -> latch tether_returning and follow leader.
+        tick_single_bot_pve(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            follower_id,
+            50_000,
+            50_000,
+            &mut out,
+            &mut budget,
+        );
+        assert!(state.sim.living.bot_visibility.pve[&follower_id].tether_returning);
+        assert_eq!(
+            state.sim.living.bot_visibility.pve[&follower_id].target_npc_id,
+            None
+        );
+        assert!(state.sim.living.bots[fidx].loc_x < bx + 940);
+
+        // Step 2: just inside 900u (880u, still > 650u resume threshold) -> must keep
+        // returning rather than re-acquiring mob_id and ping-ponging across 900u.
+        state.sim.living.bots[fidx].loc_x = bx + 880;
+        let _ = state
+            .hot_world
+            .set_position(follower_id as u32, (bx + 880) as f32, by as f32, bz as f32);
+        tick_single_bot_pve(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            follower_id,
+            50_150,
+            50_150,
+            &mut out,
+            &mut budget,
+        );
+        assert!(state.sim.living.bot_visibility.pve[&follower_id].tether_returning);
+        assert_eq!(
+            state.sim.living.bot_visibility.pve[&follower_id].target_npc_id,
+            None
+        );
+        assert!(state.sim.living.bots[fidx].loc_x < bx + 880);
+
+        // Step 3: inside 650u resume threshold (640u) -> clears hysteresis and assists leader.
+        state.sim.living.bots[fidx].loc_x = bx + 640;
+        let _ = state
+            .hot_world
+            .set_position(follower_id as u32, (bx + 640) as f32, by as f32, bz as f32);
+        tick_single_bot_pve(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            follower_id,
+            50_300,
+            50_300,
+            &mut out,
+            &mut budget,
+        );
+        assert!(!state.sim.living.bot_visibility.pve[&follower_id].tether_returning);
+        assert_eq!(
+            state.sim.living.bot_visibility.pve[&follower_id].target_npc_id,
+            Some(mob_id)
+        );
+    }
+
+    #[test]
+    fn select_mob_target_prefers_unclaimed_mob_over_mob_claimed_by_other_bot() {
+        let (_temp, runtime) = super::super::super::teleport::tests::setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let (bx, by, bz) = (120_000, 120_000, -3_000);
+        let monster_tmpl = runtime
+            .world_data
+            .npc_templates
+            .values()
+            .find(|t| {
+                t.kind == "Monster"
+                    && t.level >= 1
+                    && t.level <= 8
+                    && t.is_attackable()
+                    && t.is_killable()
+                    && !t.raid_boss
+                    && !is_town_guard(&t.kind, &t.name, None)
+            })
+            .cloned()
+            .expect("real Lv1-8 monster template");
+        let bot_id = 884_001i64;
+        let bot_entity = bot_id as u32;
+        let external_bot_entity = 884_999u32;
+        let mob_claimed = 1_001_884u32;
+        let mob_free = 1_001_885u32;
+        let mk_spec = |id: u32, x: i32| l2_hot_world_core::EntitySpec {
+            entity_id: id,
+            flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+            hp: 5_000.0,
+            max_hp: 5_000.0,
+            mp: 50.0,
+            max_mp: 50.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: x as f32,
+            y: by as f32,
+            z: bz as f32,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        };
+        state.npc_world.npcs.insert(
+            mob_claimed,
+            crate::game_server::npc_world::NpcInstance {
+                id: mob_claimed,
+                template: monster_tmpl.clone(),
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: true,
+                state_attack: true,
+                show_summon_animation: false,
+                combat: Some(crate::game_server::npc_world::NpcCombatState {
+                    target_id: external_bot_entity,
+                    combat_start_at_ms: 0,
+                    combat_active_at_ms: 0,
+                    swing_end_ms: 0,
+                    pending_hit: None,
+                    unreachable_since_ms: None,
+                }),
+                spoil: None,
+                sown: None,
+                home_x: bx + 300,
+                home_y: by,
+                home_z: bz,
+            },
+        );
+        state.npc_world.npcs.insert(
+            mob_free,
+            crate::game_server::npc_world::NpcInstance {
+                id: mob_free,
+                template: monster_tmpl,
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: false,
+                state_attack: false,
+                show_summon_animation: false,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: bx + 450,
+                home_y: by,
+                home_z: bz,
+            },
+        );
+        let _ = state.hot_world.upsert_entity(mk_spec(mob_claimed, bx + 300));
+        let _ = state.hot_world.upsert_entity(mk_spec(mob_free, bx + 450));
+        let bot_loc = BotPveLocSnap {
+            loc_x: bx,
+            loc_y: by,
+            loc_z: bz,
+            level: 5,
+            max_hp: 200.0,
+        };
+        let cached = BotPveActorSnap {
+            class_id: 0,
+            level: 5,
+            radius: 8.0,
+            run_speed: 120,
+            cast_spd: 300,
+            p_atk: 20.0,
+            p_atk_rnd: 0.1,
+            m_atk: 20.0,
+            p_def: 20.0,
+            accur: 30.0,
+            crit_rate: 40.0,
+            crit_damage_mul: 2.0,
+            crit_damage_add: 0.0,
+            m_crit_rate_mul: 1.0,
+            m_crit_rate_add: 0.0,
+            wit: 20,
+            atk_spd: 300,
+            reuse_delay: 0.0,
+            attack_range: 40.0,
+            weapon_kind: l2_hot_combat_core::WeaponKind::Sword,
+            weapon_grade_flag: 0,
+            skill: None,
+            admin_buffed: false,
+        };
+
+        assert_eq!(
+            select_mob_target(
+                &runtime.world_data,
+                &mut state,
+                bot_id,
+                bot_entity,
+                bot_loc,
+                &cached,
+                1_000,
+                None,
+                None,
+            ),
+            Some(mob_free),
+            "unclaimed mob at 450u must outscore external-bot-claimed mob at 300u"
+        );
+
+        // When no unclaimed mob remains, still fall back to the claimed mob so bots never stall.
+        state.npc_world.npcs.remove(&mob_free);
+        state.hot_world.remove_entity(mob_free);
+        assert_eq!(
+            select_mob_target(
+                &runtime.world_data,
+                &mut state,
+                bot_id,
+                bot_entity,
+                bot_loc,
+                &cached,
+                1_000,
+                None,
+                None,
+            ),
+            Some(mob_claimed),
+            "must still fall back to claimed mob when no unclaimed mob is in range"
+        );
     }
 }

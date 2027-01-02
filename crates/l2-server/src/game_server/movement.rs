@@ -9,9 +9,11 @@ const CONSOLE_FALL_DAMAGE: i32 = 296;
 const CONSOLE_DROWN_DAMAGE: i32 = 297;
 const BREATH_GAUGE_COLOR: i32 = 2;
 /// Maximum upward snap distance when correcting unshifted `RawUe2` (`-26u`)
-/// client Z reports onto walkable `.l2g2` dry-land `floor_z` (matches
-/// `L2G2_FLOOR_PROBE_UP = 32.0` without touching `FALL_THROUGH_TOLERANCE = 100`).
-const L2G2_RAW_Z_SNAP_MAX_UP: i64 = 32;
+/// client Z reports onto walkable `.l2g2` dry-land `floor_z` (`-26u` plus up
+/// to `10u` slope/quantization margin, e.g. `32.08..32.89u` on shoreline
+/// slopes, while staying below `46u` standing clearance and
+/// `FALL_THROUGH_TOLERANCE = 100`).
+const L2G2_RAW_Z_SNAP_MAX_UP: i64 = 36;
 
 #[inline]
 fn surface_to_i32(sh: f64) -> i32 {
@@ -91,7 +93,7 @@ fn is_dry_ground_above_water(
 }
 
 /// Snaps an accepted dry-land client `loc_z` on an `.l2g2` region up to walkable
-/// `floor_z` when the client reported unshifted `RawUe2` Z (`1..=32u` below
+/// `floor_z` when the client reported unshifted `RawUe2` Z (`1..=36u` below
 /// `floor_z`), leaving pure/fallback `.l2j` regions, `FALL_THROUGH_TOLERANCE`,
 /// falling trajectories, and upper roofs (`> 100u` above `cur_z`) untouched.
 #[inline]
@@ -6593,5 +6595,112 @@ mod tests {
             .forward_dock_probe((-85_520, 240_937, -3_754), (-85_420, 240_937, -3_740), 128.0)
             .expect("forward_dock_probe should step onto dry dock deck");
         assert!(hit.0 >= -85_504 && hit.2 == -3_740, "unexpected dock hit: {hit:?}");
+    }
+
+    #[test]
+    fn shoreline_slope_raw_z_snaps_without_water_clamp_or_breath_gauge() {
+        let (_tmp, base_rt) = super::super::clan::tests::setup_clan_runtime("anom4_shoreline");
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data = Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load data"));
+        let mut state = base_rt.state.into_inner().unwrap();
+        state.geodata = geodata::NativeGeodata::new_with_format(
+            std::path::PathBuf::new(),
+            geodata::GeodataFormat::L2g2,
+        );
+        // 16u-aligned synthetic quads matching the Talking Island shoreline slope
+        // around (-83255, 238663) and (-84129, 238971) against RWV1 sea -3753.993 srv.
+        let region = build_test_l2g2_rwv1_region(
+            17,
+            25,
+            -4_682,
+            &[
+                // (-83255, 238663): raw -3748.0 -> srv -3722 (dz=32 from raw -3754).
+                (-83_584.0, 238_464.0, -83_072.0, 238_720.0, -3_748.0),
+                // Nearby upslope (-83255, 238760): raw -3747.0 -> srv -3721 (dz=33 from raw -3754).
+                (-83_584.0, 238_720.0, -83_072.0, 238_976.0, -3_747.0),
+                // (-84129, 238971): raw -3740.0 -> srv -3714 (dz=29 from raw -3743).
+                (-84_352.0, 238_848.0, -83_840.0, 239_104.0, -3_740.0),
+            ],
+            -4_779.993_164_062_5,
+            -3_779.993_164_062_5,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+        let runtime = GameRuntime {
+            opts: base_rt.opts,
+            world_data,
+            store: base_rt.store,
+            admissions: base_rt.admissions,
+            state: Mutex::new(state),
+            tcp: base_rt.tcp,
+            tick_stop: base_rt.tick_stop,
+            perf: base_rt.perf,
+        };
+        let char_id = {
+            let mut st = runtime.state.lock().unwrap();
+            let cid = super::super::clan::tests::spawn_clan_player(
+                &runtime,
+                &mut st,
+                1,
+                "headless-anom4",
+                "ShoreHero",
+                20,
+            );
+            if let Some(s) = st.sessions.get_mut(&1) {
+                s.pending_appear = None;
+                s.teleport_pending_until_ms = 0;
+                s.falling_until_ms = 0;
+            }
+            cid
+        };
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        let mut out = Vec::new();
+
+        // 1. (-84129, 238971, -3743): dz=29 below dry floor -3714 snaps cleanly and stays dry.
+        let _ = state.hot_world.set_position(pid, -84_100.0, 238_971.0, -3_714.0);
+        runtime.on_stop_move(&mut state, 1, -84_129, 238_971, -3_743, 100, &mut out);
+        assert_eq!(packet_pos_xyz(&out, 1, 0x47), Some((-84_129, 238_971, -3_714)));
+        assert!(!state.sessions[&1].in_water);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+
+        // 2. (-83255, 238663, -3754): 0.007u inside RWV1 (-3753.993) and dz=32 below floor -3722
+        //    snaps to -3722, stays Dry, and emits no breath gauge.
+        let _ = state.hot_world.set_position(pid, -83_200.0, 238_663.0, -3_722.0);
+        out.clear();
+        runtime.on_stop_move(&mut state, 1, -83_255, 238_663, -3_754, 100, &mut out);
+        assert_eq!(packet_pos_xyz(&out, 1, 0x47), Some((-83_255, 238_663, -3_722)));
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -83_255, 238_663, -3_754, 100, 0, &mut out);
+        assert_eq!(packet_pos_xyz(&out, 1, 0x61), Some((-83_255, 238_663, -3_722)));
+        out.clear();
+        sync_water_state(
+            &runtime.world_data,
+            &mut state,
+            1,
+            -83_255,
+            238_663,
+            -3_754,
+            1_000,
+            &mut out,
+        );
+        assert!(!state.sessions[&1].in_water);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Dry);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+
+        // 3. Upslope (-83255, 238760, -3754): dz=33 below floor -3721 (past old 32u cap)
+        //    now snaps via navmesh fallback + L2G2_RAW_Z_SNAP_MAX_UP=36 and stays Dry.
+        let _ = state.hot_world.set_position(pid, -83_200.0, 238_760.0, -3_721.0);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -83_255, 238_760, -3_754, 100, 0, &mut out);
+        assert_eq!(packet_pos_xyz(&out, 1, 0x61), Some((-83_255, 238_760, -3_721)));
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().z, -3_721.0);
+        assert!(!state.sessions[&1].in_water);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+
+        // 4. Negative control: dz=37 (> L2G2_RAW_Z_SNAP_MAX_UP=36) does not snap upward.
+        let _ = state.hot_world.set_position(pid, -83_255.0, 238_760.0, -3_758.0);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -83_255, 238_760, -3_758, 100, 0, &mut out);
+        assert_eq!(packet_pos_xyz(&out, 1, 0x61), Some((-83_255, 238_760, -3_758)));
     }
 }
