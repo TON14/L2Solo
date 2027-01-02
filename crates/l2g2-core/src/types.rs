@@ -22,6 +22,8 @@ pub const SECTION_KIND_NAVMESH: u16 = 0x0003;
 pub const SECTION_KIND_WATER_VOLUMES: u16 = 0x0004;
 pub const SECTION_KIND_METADATA_JSON: u16 = 0x0005;
 pub const SECTION_KIND_NAVMESH_DETAIL: u16 = 0x0006;
+/// Optional directed one-way drop-links section (`RDO1`, never `SEC_FLAG_REQUIRED`).
+pub const SECTION_KIND_DROP_LINKS: u16 = 0x0007;
 
 /// Region width/height in raw UE2 world units.
 pub const REGION_WORLD_SIZE: i32 = 32_768;

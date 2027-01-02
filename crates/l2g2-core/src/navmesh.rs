@@ -25,6 +25,10 @@ pub const RNM1_FLAG_HAS_SKY_OCCLUDED: u8 = 1 << 1;
 /// Known `RNM1` header `flags` bits.
 pub const RNM1_KNOWN_FLAGS: u8 = RNM1_FLAG_HAS_SOURCE_KIND | RNM1_FLAG_HAS_SKY_OCCLUDED;
 
+/// `PolyMeta.flags` bit `0`: written by the builder when a polygon originated from the flat-chunk
+/// shortcut (`is_flat_shortcut`). Reserved — do NOT reuse. `RDO1` consumes zero `PolyMeta.flags`
+/// bits; bits `5..=7` remain free.
+pub const POLY_FLAG_FLAT_SHORTCUT: u8 = 1 << 0;
 /// Bit shift of the 3-bit [`PolySourceKind`] field inside `PolyMeta.flags`.
 pub const POLY_FLAG_SOURCE_KIND_SHIFT: u8 = 1;
 /// Bit mask of the 3-bit [`PolySourceKind`] field inside `PolyMeta.flags` (`bits 1..=3`).
@@ -1800,13 +1804,28 @@ impl NavMeshData {
     /// `min_polys` safe-landing polygons (`Walkable | Ramp | Bridge`) linked via
     /// shared polygon edges or portals. Stops immediately once `min_polys` is reached.
     pub fn is_in_safe_component(&self, start_pid: u32, min_polys: usize) -> bool {
+        self.is_in_component_matching(start_pid, min_polys, |t| t.is_safe_landing())
+    }
+
+    /// Returns `true` when `start_pid` belongs to a connected component of at least
+    /// `min_polys` walkable polygons (`Walkable | Ramp | Bridge | WaterBed`) linked via
+    /// shared polygon edges or portals. Unlike [`Self::is_in_safe_component`], this accepts
+    /// `WaterBed` polygons for `RDO1` `WaterJump` validation.
+    pub fn is_in_walkable_component(&self, start_pid: u32, min_polys: usize) -> bool {
+        self.is_in_component_matching(start_pid, min_polys, |t| t.is_walkable())
+    }
+
+    fn is_in_component_matching<F>(&self, start_pid: u32, min_polys: usize, allow: F) -> bool
+    where
+        F: Fn(SurfaceTag) -> bool,
+    {
         let Some(start_meta) = self.poly_meta.get(start_pid as usize) else {
             return false;
         };
         let Ok(start_tag) = SurfaceTag::from_u8(start_meta.surface_tag) else {
             return false;
         };
-        if !start_tag.is_safe_landing() {
+        if !allow(start_tag) {
             return false;
         }
         if min_polys <= 1 {
@@ -1824,9 +1843,7 @@ impl NavMeshData {
                 let Some(meta) = self.poly_meta.get(nbr as usize) else {
                     continue;
                 };
-                if !SurfaceTag::from_u8(meta.surface_tag)
-                    .is_ok_and(|t| t.is_safe_landing())
-                {
+                if !SurfaceTag::from_u8(meta.surface_tag).is_ok_and(&allow) {
                     continue;
                 }
                 visited.insert(nbr);
@@ -1843,9 +1860,7 @@ impl NavMeshData {
                 let Some(meta) = self.poly_meta.get(nbr as usize) else {
                     continue;
                 };
-                if !SurfaceTag::from_u8(meta.surface_tag)
-                    .is_ok_and(|t| t.is_safe_landing())
-                {
+                if !SurfaceTag::from_u8(meta.surface_tag).is_ok_and(&allow) {
                     continue;
                 }
                 visited.insert(nbr);

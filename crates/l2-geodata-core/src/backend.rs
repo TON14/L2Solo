@@ -9,7 +9,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use l2g2_core::{
-    DismountOutcome, L2g2Region, MIN_RELOCATE_COMPONENT_POLYS, REGION_WORLD_SIZE, SurfaceTag,
+    DROP_FLAG_BOT_ALLOWED, DismountOutcome, DropKind, DropRecord, L2g2Region,
+    MIN_RELOCATE_COMPONENT_POLYS, NavMeshData, NavMeshDetail, REGION_WORLD_SIZE, SurfaceTag,
+    edge_endpoints_and_outward_normal_xy, raw_to_server_z, server_to_raw_z,
 };
 
 use crate::{
@@ -52,6 +54,194 @@ const CEILING_FLOOR_SNAP_MAX_UP: f32 = 8.0;
 const WATER_SEABED_BELOW_TOL: f32 = 8.0;
 /// Maximum regions traversed in a stitched multi-region `.l2g2` path.
 const MAX_MULTI_REGION_HOPS: usize = 8;
+/// Minimum XY dot product between movement direction and outward drop-edge normal.
+const DROP_DIR_DOT_MIN: f32 = 0.35;
+/// Vertical clearance offset (UE2 units) added to drop arc endpoints/apex.
+const DROP_ARC_CLEARANCE_Z_U: f32 = 24.0;
+/// Outward horizontal scan distance (UE2 units) for crest-aware brow height sampling.
+const DROP_BROW_SCAN_DIST_U: f32 = 24.0;
+/// Maximum brow rise (UE2 units) above edge Z considered part of the launch crest.
+const DROP_BROW_MAX_RISE_U: f32 = 28.0;
+/// Swept-sphere clearance radius (UE2 units) for coastal `NO_POLY` drop checks.
+const DROP_SPHERE_RADIUS_U: f32 = 16.0;
+/// Maximum horizontal bound (UE2 units) for bounded mid-slope `NO_POLY` click fallback.
+const MID_SLOPE_MAX_HORIZ_U: f32 = 160.0;
+/// Maximum lateral corridor distance (UE2 units) for mid-slope `NO_POLY` click fallback.
+const MID_SLOPE_MAX_PERP_U: f32 = 64.0;
+/// Maximum horizontal shelf span (UE2 units) for coastal `NO_POLY` drop fallback into `RWV1`.
+pub const COASTAL_DROP_MAX_HORIZ_U: f32 = 48.0;
+/// Maximum vertical drop (UE2 units) from coastal `NO_POLY` shelf to `RWV1` water surface.
+pub const COASTAL_DROP_MAX_VERT_U: f32 = 160.0;
+/// Maximum sequential `RDO1` drops allowed in a single straight-walk query.
+const MAX_DROP_HOPS: usize = 4;
+
+/// Metadata describing an `RDO1` drop-link traversed during a player straight walk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropStepInfo {
+    pub from_poly: u32,
+    pub to_poly: u32,
+    pub kind: DropKind,
+    pub drop_height_u: u16,
+    pub water_depth_u: u16,
+    pub land_pos_raw: [f32; 3],
+}
+
+/// Result of [`L2g2Backend::walk_straight_end_with_drops`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeoWalkResult {
+    pub reached: bool,
+    pub end_pos: [f64; 3],
+    pub drop_used: Option<DropStepInfo>,
+}
+
+#[inline]
+fn point_to_segment_dist_xy(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let abx = b[0] - a[0];
+    let aby = b[1] - a[1];
+    let len_sq = abx * abx + aby * aby;
+    let t = if len_sq > 1e-6 {
+        (((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cx = a[0] + abx * t;
+    let cy = a[1] + aby * t;
+    (p[0] - cx).hypot(p[1] - cy)
+}
+
+#[inline]
+fn crest_aware_brow_z_raw(
+    region: &L2g2Region,
+    origin_xy: [f32; 2],
+    entry_z: f32,
+    dir_xy: [f32; 2],
+) -> f32 {
+    let mut max_brow_z = entry_z;
+    for d in [8.0f32, 16.0, DROP_BROW_SCAN_DIST_U] {
+        let px = origin_xy[0] + dir_xy[0] * d;
+        let py = origin_xy[1] + dir_xy[1] * d;
+        if let Some((fz, _tag)) = region.floor_z_raw(px, py, entry_z, DROP_BROW_MAX_RISE_U)
+            && fz.is_finite()
+            && fz <= entry_z + DROP_BROW_MAX_RISE_U
+            && fz > max_brow_z
+        {
+            max_brow_z = fz;
+        }
+    }
+    max_brow_z
+}
+
+#[inline]
+fn drop_arc_barriers_clear(
+    start_raw: [f32; 3],
+    land_raw: [f32; 3],
+    max_brow_z: f32,
+    dynamic_world: &GeodataWorld,
+    barriers: DynamicBarriers<'_>,
+) -> bool {
+    let launch_z = max_brow_z + DROP_ARC_CLEARANCE_Z_U;
+    let apex_z = max_brow_z.max(land_raw[2]) + DROP_ARC_CLEARANCE_Z_U;
+    let land_z = land_raw[2] + DROP_ARC_CLEARANCE_Z_U;
+    let p_start = [start_raw[0], start_raw[1], raw_to_server_z(launch_z)];
+    let p_apex = [land_raw[0], land_raw[1], raw_to_server_z(apex_z)];
+    let p_land = [land_raw[0], land_raw[1], raw_to_server_z(land_z)];
+    !dynamic_world.dynamic_barriers_block_segment(
+        f64::from(p_start[0]),
+        f64::from(p_start[1]),
+        f64::from(p_start[2]),
+        f64::from(p_apex[0]),
+        f64::from(p_apex[1]),
+        f64::from(p_apex[2]),
+        barriers,
+        false,
+    ) && !dynamic_world.dynamic_barriers_block_segment(
+        f64::from(p_apex[0]),
+        f64::from(p_apex[1]),
+        f64::from(p_apex[2]),
+        f64::from(p_land[0]),
+        f64::from(p_land[1]),
+        f64::from(p_land[2]),
+        barriers,
+        false,
+    )
+}
+
+#[inline]
+fn resolve_drop_land_pos_raw(
+    rec: &DropRecord,
+    nm: &NavMeshData,
+    detail: Option<&NavMeshDetail>,
+) -> [f32; 3] {
+    let [lx, ly] = rec.land_world_xy(nm);
+    let rec_z = f32::from(rec.land_z_raw);
+    let surf_z = nm.poly_surface_z_at_xy(rec.to_poly, lx, ly, detail);
+    let lz = if surf_z.is_finite() && (surf_z - rec_z).abs() <= l2g2_core::LAND_Z_MATCH_TOL_U {
+        surf_z
+    } else {
+        rec_z
+    };
+    [lx, ly, lz]
+}
+
+#[inline]
+fn drop_severity(kind: DropKind) -> u8 {
+    match kind {
+        DropKind::DamagingDrop => 3,
+        DropKind::WaterJump => 2,
+        DropKind::SafeDrop => 1,
+        DropKind::SlopeSlide => 0,
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn is_mid_slope_click_for_drop(
+    rec: &DropRecord,
+    nm: &NavMeshData,
+    detail: Option<&NavMeshDetail>,
+    stop_raw: [f32; 3],
+    entry_raw: [f32; 3],
+    land_raw: [f32; 3],
+    target_raw: [f32; 3],
+    max_step_dz: f32,
+) -> bool {
+    if !matches!(rec.kind, DropKind::SlopeSlide | DropKind::SafeDrop) {
+        return false;
+    }
+    if nm
+        .find_poly_containing_xy_near_z_with_detail(target_raw, max_step_dz, detail)
+        .is_some()
+    {
+        return false;
+    }
+    // Strictly downward: never snap upward clicks or climbs onto a drop link.
+    if target_raw[2] > stop_raw[2] + 4.0 || land_raw[2] >= stop_raw[2] - 20.0 {
+        return false;
+    }
+    let cs = f32::from(nm.cs).max(8.0);
+    let entry_to_land = (land_raw[0] - entry_raw[0]).hypot(land_raw[1] - entry_raw[1]);
+    let stop_to_target = (target_raw[0] - stop_raw[0]).hypot(target_raw[1] - stop_raw[1]);
+    let target_to_land = (land_raw[0] - target_raw[0]).hypot(land_raw[1] - target_raw[1]);
+    if entry_to_land > MID_SLOPE_MAX_HORIZ_U + cs
+        || stop_to_target > MID_SLOPE_MAX_HORIZ_U
+        || target_to_land > MID_SLOPE_MAX_HORIZ_U + cs
+    {
+        return false;
+    }
+    let ddx = land_raw[0] - stop_raw[0];
+    let ddy = land_raw[1] - stop_raw[1];
+    let drop_len = ddx.hypot(ddy);
+    if !drop_len.is_finite() || drop_len < 1e-3 {
+        return false;
+    }
+    let ux = ddx / drop_len;
+    let uy = ddy / drop_len;
+    let tx = target_raw[0] - stop_raw[0];
+    let ty = target_raw[1] - stop_raw[1];
+    let proj = tx * ux + ty * uy;
+    let perp = (tx * uy - ty * ux).abs();
+    proj >= -cs && proj <= drop_len + cs * 2.0 && perp <= MID_SLOPE_MAX_PERP_U
+}
 /// Maximum region states expanded during multi-region best-first search.
 const MAX_MULTI_REGION_EXPANDED: usize = 32;
 /// Maximum distinct region chains attempted per multi-region query.
@@ -1012,6 +1202,544 @@ impl L2g2Backend {
             last_ok = stop_i;
         }
         (true, to)
+    }
+
+    /// Traces a straight-line walk in server coordinates with optional directed `RDO1`
+    /// drop-link traversal and bounded player-only mid-slope `NO_POLY` click snapping.
+    ///
+    /// When `allow_drops == false`, delegates directly to [`Self::walk_straight_end`] so
+    /// bots, NPCs, combat, and fear-flee remain strictly cliff-safe.
+    #[allow(clippy::too_many_arguments)]
+    pub fn walk_straight_end_with_drops(
+        &self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        allow_drops: bool,
+        is_player: bool,
+        dynamic_world: &GeodataWorld,
+        barriers: DynamicBarriers<'_>,
+    ) -> GeoWalkResult {
+        if !allow_drops {
+            let (reached, end) = self.walk_straight_end(from, to, dynamic_world, barriers);
+            return GeoWalkResult {
+                reached,
+                end_pos: [f64::from(end.0), f64::from(end.1), f64::from(end.2)],
+                drop_used: None,
+            };
+        }
+
+        let (fx, fy, fz) = (f64::from(from.0), f64::from(from.1), f64::from(from.2));
+        let (tx, ty, tz) = (f64::from(to.0), f64::from(to.1), f64::from(to.2));
+        let seg_len = (tx - fx).hypot(ty - fy).max(1.0);
+        let crossed = collect_crossed_regions(fx, fy, tx, ty);
+        let mut last_ok = [fx, fy, fz];
+        let mut cur_z = fz as f32;
+        let mut drop_used: Option<DropStepInfo> = None;
+
+        let horiz_blocked = |a_raw: [f32; 3], b_raw: [f32; 3]| -> bool {
+            let az = raw_to_server_z(a_raw[2]);
+            let bz = raw_to_server_z(b_raw[2]);
+            dynamic_world.dynamic_barriers_block_segment(
+                f64::from(a_raw[0]),
+                f64::from(a_raw[1]),
+                f64::from(az),
+                f64::from(b_raw[0]),
+                f64::from(b_raw[1]),
+                f64::from(bz),
+                barriers,
+                false,
+            ) || dynamic_world.virtual_obstacles_block_segment(
+                f64::from(a_raw[0]),
+                f64::from(a_raw[1]),
+                f64::from(b_raw[0]),
+                f64::from(b_raw[1]),
+            )
+        };
+
+        for (idx, &(rx, ry, t0, t1)) in crossed.iter().enumerate() {
+            let Some(region) = self.get_region(rx, ry) else {
+                if self.fail_closed_missing_regions {
+                    return GeoWalkResult {
+                        reached: false,
+                        end_pos: last_ok,
+                        drop_used,
+                    };
+                }
+                let nx = fx + (tx - fx) * t1;
+                let ny = fy + (ty - fy) * t1;
+                let nz = fz + (tz - fz) * t1;
+                cur_z = nz as f32;
+                last_ok = [nx, ny, nz];
+                continue;
+            };
+
+            let eps_t = (0.5 / seg_len).min((t1 - t0) * 0.25);
+            let a_t = if idx > 0 { t0 + eps_t } else { t0 };
+            let b_t = if idx + 1 < crossed.len() {
+                t1 - eps_t
+            } else {
+                t1
+            };
+            let p0_x = (fx + (tx - fx) * a_t) as f32;
+            let p0_y = (fy + (ty - fy) * a_t) as f32;
+            let p0_z = if idx > 0 {
+                region
+                    .floor_z_server(p0_x, p0_y, cur_z, L2G2_FLOOR_PROBE_UP)
+                    .map_or((fz + (tz - fz) * a_t) as f32, |(gz, _)| gz)
+            } else {
+                (fz + (tz - fz) * a_t) as f32
+            };
+            let mut cur_raw = [p0_x, p0_y, server_to_raw_z(p0_z)];
+            let target_raw = [
+                (fx + (tx - fx) * b_t) as f32,
+                (fy + (ty - fy) * b_t) as f32,
+                server_to_raw_z((fz + (tz - fz) * b_t) as f32),
+            ];
+            let mut visited = [u32::MAX; MAX_DROP_HOPS];
+            let mut hops = 0usize;
+
+            loop {
+                let (reached, stop_raw, stop_poly) = region.walk_straight_end_with_stop_poly_raw(
+                    cur_raw,
+                    target_raw,
+                    self.min_walk_clearance,
+                );
+                let moved_horiz = (stop_raw[0] - cur_raw[0]).hypot(stop_raw[1] - cur_raw[1]);
+                if moved_horiz > 1e-3 && horiz_blocked(cur_raw, stop_raw) {
+                    return GeoWalkResult {
+                        reached: false,
+                        end_pos: [
+                            f64::from(cur_raw[0]),
+                            f64::from(cur_raw[1]),
+                            f64::from(raw_to_server_z(cur_raw[2])),
+                        ],
+                        drop_used,
+                    };
+                }
+                if reached {
+                    if horiz_blocked(cur_raw, stop_raw) {
+                        return GeoWalkResult {
+                            reached: false,
+                            end_pos: [
+                                f64::from(cur_raw[0]),
+                                f64::from(cur_raw[1]),
+                                f64::from(raw_to_server_z(cur_raw[2])),
+                            ],
+                            drop_used,
+                        };
+                    }
+                    let stop_srv_z = raw_to_server_z(stop_raw[2]);
+                    cur_z = stop_srv_z;
+                    last_ok = [
+                        f64::from(stop_raw[0]),
+                        f64::from(stop_raw[1]),
+                        f64::from(stop_srv_z),
+                    ];
+                    break;
+                }
+
+                // If the player stops right in front of a closed door/obelisk before the rim,
+                // never bypass it via a drop link.
+                if (target_raw[0] - stop_raw[0]).hypot(target_raw[1] - stop_raw[1]) > 1e-3
+                    && dynamic_world.dynamic_barriers_block_segment(
+                        f64::from(cur_raw[0]),
+                        f64::from(cur_raw[1]),
+                        f64::from(raw_to_server_z(cur_raw[2])),
+                        f64::from(target_raw[0]),
+                        f64::from(target_raw[1]),
+                        f64::from(raw_to_server_z(target_raw[2])),
+                        barriers,
+                        false,
+                    )
+                    && region.drop_links().is_none()
+                {
+                    return GeoWalkResult {
+                        reached: false,
+                        end_pos: [
+                            f64::from(stop_raw[0]),
+                            f64::from(stop_raw[1]),
+                            f64::from(raw_to_server_z(stop_raw[2])),
+                        ],
+                        drop_used,
+                    };
+                }
+
+                let stop_srv = [
+                    f64::from(stop_raw[0]),
+                    f64::from(stop_raw[1]),
+                    f64::from(raw_to_server_z(stop_raw[2])),
+                ];
+                let Some(drop_links) = region.drop_links() else {
+                    return GeoWalkResult {
+                        reached: false,
+                        end_pos: stop_srv,
+                        drop_used,
+                    };
+                };
+                let Some(nm) = region.navmesh() else {
+                    return GeoWalkResult {
+                        reached: false,
+                        end_pos: stop_srv,
+                        drop_used,
+                    };
+                };
+                if hops >= MAX_DROP_HOPS {
+                    return GeoWalkResult {
+                        reached: false,
+                        end_pos: stop_srv,
+                        drop_used,
+                    };
+                }
+                let Some(last_pid) = stop_poly else {
+                    return GeoWalkResult {
+                        reached: false,
+                        end_pos: stop_srv,
+                        drop_used,
+                    };
+                };
+                if visited[..hops].contains(&last_pid) {
+                    return GeoWalkResult {
+                        reached: false,
+                        end_pos: stop_srv,
+                        drop_used,
+                    };
+                }
+                let dir_x = target_raw[0] - stop_raw[0];
+                let dir_y = target_raw[1] - stop_raw[1];
+                let dir_len = dir_x.hypot(dir_y);
+                if !dir_len.is_finite() || dir_len < 1e-3 {
+                    return GeoWalkResult {
+                        reached: false,
+                        end_pos: stop_srv,
+                        drop_used,
+                    };
+                }
+                let move_dir = [dir_x / dir_len, dir_y / dir_len];
+                let edge_dist_max = f32::from(nm.cs).max(8.0) * 2.0;
+                let max_step_dz =
+                    f32::from(nm.max_climb).max(20.0) + f32::from(nm.cs).max(8.0);
+                let detail = region.detail_mesh();
+
+                let mut best: Option<(f32, f32, DropStepInfo, bool)> = None;
+                for rec in drop_links.drops_from_poly(last_pid) {
+                    if !is_player && (rec.flags & DROP_FLAG_BOT_ALLOWED) == 0 {
+                        continue;
+                    }
+                    if visited[..hops].contains(&rec.to_poly) {
+                        continue;
+                    }
+                    let Some((p0, p1, out_n)) = edge_endpoints_and_outward_normal_xy(
+                        nm,
+                        last_pid,
+                        usize::from(rec.from_edge_idx),
+                    ) else {
+                        continue;
+                    };
+                    // Match `stop_raw` against the full source edge segment `(p0, p1)` so long
+                    // subdivided edges (e.g. `entry_t_q16` at 0.25/0.75) still match mid-edge crossings.
+                    let edge_dist = point_to_segment_dist_xy(
+                        [stop_raw[0], stop_raw[1]],
+                        [p0[0], p0[1]],
+                        [p1[0], p1[1]],
+                    );
+                    if edge_dist > edge_dist_max {
+                        continue;
+                    }
+                    if move_dir[0] * out_n[0] + move_dir[1] * out_n[1] <= DROP_DIR_DOT_MIN {
+                        continue;
+                    }
+                    let Some((entry_raw, _)) = rec.entry_point_and_outward_normal(nm, detail)
+                    else {
+                        continue;
+                    };
+                    let land_raw = resolve_drop_land_pos_raw(rec, nm, detail);
+                    // Only allow non-zero vertical descent on drops.
+                    if land_raw[2] >= stop_raw[2] - 20.0 && !rec.kind.is_water() {
+                        continue;
+                    }
+                    let max_brow_z = crest_aware_brow_z_raw(
+                        region,
+                        [stop_raw[0], stop_raw[1]],
+                        entry_raw[2].max(stop_raw[2]),
+                        out_n,
+                    );
+                    // Check dynamic barriers on BOTH arc segments (`stop -> apex -> land`).
+                    // Never run Z-blind 2D `virtual_obstacles_block_segment` across vertical drops.
+                    if !drop_arc_barriers_clear(
+                        stop_raw,
+                        land_raw,
+                        max_brow_z,
+                        dynamic_world,
+                        barriers,
+                    ) {
+                        continue;
+                    }
+                    let mid_slope_snap = is_player
+                        && is_mid_slope_click_for_drop(
+                            rec,
+                            nm,
+                            detail,
+                            stop_raw,
+                            entry_raw,
+                            land_raw,
+                            target_raw,
+                            max_step_dz,
+                        );
+                    let entry_dist =
+                        (stop_raw[0] - entry_raw[0]).hypot(stop_raw[1] - entry_raw[1]);
+                    let info = DropStepInfo {
+                        from_poly: rec.from_poly,
+                        to_poly: rec.to_poly,
+                        kind: rec.kind,
+                        drop_height_u: rec.drop_height_u,
+                        water_depth_u: rec.water_depth_u,
+                        land_pos_raw: land_raw,
+                    };
+                    let replace = match best {
+                        None => true,
+                        Some((best_edge, best_entry, _, best_mid)) => {
+                            (mid_slope_snap && !best_mid)
+                                || (mid_slope_snap == best_mid
+                                    && (edge_dist < best_edge - 0.5
+                                        || ((edge_dist - best_edge).abs() <= 0.5
+                                            && entry_dist < best_entry)))
+                        }
+                    };
+                    if replace {
+                        best = Some((edge_dist, entry_dist, info, mid_slope_snap));
+                    }
+                }
+
+                let Some((_, _, chosen, mid_slope_snap)) = best else {
+                    return GeoWalkResult {
+                        reached: false,
+                        end_pos: stop_srv,
+                        drop_used,
+                    };
+                };
+
+                visited[hops] = last_pid;
+                hops += 1;
+                drop_used = Some(match drop_used {
+                    Some(prev) if drop_severity(prev.kind) > drop_severity(chosen.kind) => prev,
+                    _ => chosen,
+                });
+
+                let land_raw = chosen.land_pos_raw;
+                let land_srv = [
+                    f64::from(land_raw[0]),
+                    f64::from(land_raw[1]),
+                    f64::from(raw_to_server_z(land_raw[2])),
+                ];
+                if chosen.kind.is_water() {
+                    let close_to_target = idx + 1 == crossed.len()
+                        && (target_raw[0] - land_raw[0]).hypot(target_raw[1] - land_raw[1])
+                            <= edge_dist_max;
+                    return GeoWalkResult {
+                        reached: close_to_target,
+                        end_pos: land_srv,
+                        drop_used,
+                    };
+                }
+                if mid_slope_snap {
+                    return GeoWalkResult {
+                        reached: true,
+                        end_pos: land_srv,
+                        drop_used,
+                    };
+                }
+                let rem_horiz =
+                    (target_raw[0] - land_raw[0]).hypot(target_raw[1] - land_raw[1]);
+                if rem_horiz <= f32::from(nm.cs).max(8.0) {
+                    cur_z = raw_to_server_z(land_raw[2]);
+                    last_ok = land_srv;
+                    break;
+                }
+                cur_raw = land_raw;
+            }
+
+            // Bridge the `+-0.5u` tile-inset gap against `region`'s BVH so thin static
+            // walls sitting right on a region border cannot be slipped through.
+            if crossed.len() > 1 {
+                let probe_h = (self.min_walk_clearance * 0.5).clamp(4.0, 24.0);
+                let pad_t = (1.5 / seg_len).min(0.25);
+                if idx + 1 < crossed.len() {
+                    let s0 = (t1 - pad_t).max(0.0);
+                    let s1 = (t1 + pad_t).min(1.0);
+                    let a = [
+                        (fx + (tx - fx) * s0) as f32,
+                        (fy + (ty - fy) * s0) as f32,
+                        (fz + (tz - fz) * s0) as f32 + probe_h,
+                    ];
+                    let b = [
+                        (fx + (tx - fx) * s1) as f32,
+                        (fy + (ty - fy) * s1) as f32,
+                        (fz + (tz - fz) * s1) as f32 + probe_h,
+                    ];
+                    if region.raycast_server(a, b).is_some() {
+                        return GeoWalkResult {
+                            reached: false,
+                            end_pos: last_ok,
+                            drop_used,
+                        };
+                    }
+                }
+                if idx > 0 {
+                    let s0 = (t0 - pad_t).max(0.0);
+                    let s1 = (t0 + pad_t).min(1.0);
+                    let a = [
+                        (fx + (tx - fx) * s0) as f32,
+                        (fy + (ty - fy) * s0) as f32,
+                        (fz + (tz - fz) * s0) as f32 + probe_h,
+                    ];
+                    let b = [
+                        (fx + (tx - fx) * s1) as f32,
+                        (fy + (ty - fy) * s1) as f32,
+                        (fz + (tz - fz) * s1) as f32 + probe_h,
+                    ];
+                    if region.raycast_server(a, b).is_some() {
+                        return GeoWalkResult {
+                            reached: false,
+                            end_pos: last_ok,
+                            drop_used,
+                        };
+                    }
+                }
+            }
+        }
+
+        GeoWalkResult {
+            reached: true,
+            end_pos: if drop_used.is_some() {
+                last_ok
+            } else {
+                [tx, ty, tz]
+            },
+            drop_used,
+        }
+    }
+
+    /// Validates a bounded coastal `NO_POLY` drop from `shelf_start` across `<= 48u`
+    /// horizontal shelf into an `RWV1` water volume (`<= 160u` vertical drop) using
+    /// crest-aware `sphere_cast(r=16)` and 3D `dynamic_barriers_block_segment` on both
+    /// arc segments. Returns the cleared water-entry `(x, y)` in server coordinates.
+    pub fn check_coastal_no_poly_drop(
+        &self,
+        shelf_start: (i32, i32, i32),
+        edge_wet: (i32, i32),
+        dst: (i32, i32),
+        entry_sh_server: f64,
+        dynamic_world: &GeodataWorld,
+        barriers: DynamicBarriers<'_>,
+    ) -> Option<(i32, i32)> {
+        if !entry_sh_server.is_finite() {
+            return None;
+        }
+        let srx = region_x_of(shelf_start.0);
+        let sry = region_y_of(shelf_start.1);
+        let region = self.get_region(srx, sry)?;
+        let nm = region.navmesh()?;
+        let detail = region.detail_mesh();
+
+        let dx_edge = f64::from(edge_wet.0 - shelf_start.0);
+        let dy_edge = f64::from(edge_wet.1 - shelf_start.1);
+        let shelf_dist = dx_edge.hypot(dy_edge);
+        if !shelf_dist.is_finite() || shelf_dist > f64::from(COASTAL_DROP_MAX_HORIZ_U) {
+            return None;
+        }
+        let vert_drop = f64::from(shelf_start.2) - entry_sh_server;
+        if !vert_drop.is_finite()
+            || vert_drop < -1.0
+            || vert_drop > f64::from(COASTAL_DROP_MAX_VERT_U)
+        {
+            return None;
+        }
+
+        let shelf_raw = [
+            shelf_start.0 as f32,
+            shelf_start.1 as f32,
+            server_to_raw_z(shelf_start.2 as f32),
+        ];
+        let entry_sh_raw = server_to_raw_z(entry_sh_server as f32);
+        let max_step_dz = f32::from(nm.max_climb).max(20.0) + f32::from(nm.cs).max(8.0);
+        // Must genuinely involve an unmeshed `NO_POLY` coastal shelf (either at `shelf_start`
+        // or the midpoint toward `edge_wet`).
+        let mid_raw = [
+            (shelf_start.0 + edge_wet.0) as f32 * 0.5,
+            (shelf_start.1 + edge_wet.1) as f32 * 0.5,
+            shelf_raw[2],
+        ];
+        let shelf_is_no_poly = nm
+            .find_poly_containing_xy_near_z_with_detail(shelf_raw, max_step_dz, detail)
+            .is_none()
+            || nm
+                .find_poly_containing_xy_near_z_with_detail(mid_raw, max_step_dz, detail)
+                .is_none();
+        if !shelf_is_no_poly {
+            return None;
+        }
+        // Require a real upward-facing slab beneath `shelf_start`.
+        if region
+            .floor_z_raw(shelf_raw[0], shelf_raw[1], shelf_raw[2], 32.0)
+            .is_none()
+        {
+            return None;
+        }
+
+        let dir_dst_x = f64::from(dst.0 - edge_wet.0);
+        let dir_dst_y = f64::from(dst.1 - edge_wet.1);
+        let rem_len = dir_dst_x.hypot(dir_dst_y);
+        let (ux, uy) = if rem_len > 1e-3 {
+            (dir_dst_x / rem_len, dir_dst_y / rem_len)
+        } else if shelf_dist > 1e-3 {
+            (dx_edge / shelf_dist, dy_edge / shelf_dist)
+        } else {
+            return None;
+        };
+        let dir_f = [ux as f32, uy as f32];
+        let max_brow_z =
+            crest_aware_brow_z_raw(region, [shelf_raw[0], shelf_raw[1]], shelf_raw[2], dir_f);
+
+        for extra in [0.0f64, 16.0, 24.0] {
+            let adv = extra.min(rem_len.max(0.0));
+            let cx = edge_wet.0.saturating_add((ux * adv).round() as i32);
+            let cy = edge_wet.1.saturating_add((uy * adv).round() as i32);
+            let total_d = f64::from(cx - shelf_start.0).hypot(f64::from(cy - shelf_start.1));
+            if total_d > f64::from(COASTAL_DROP_MAX_HORIZ_U) {
+                continue;
+            }
+            let land_region = self.get_region(region_x_of(cx), region_y_of(cy))?;
+            if dynamic_world.is_in_virtual_obstacle(cx, cy) {
+                continue;
+            }
+            if land_region
+                .water_volume_at_server(cx as f32, cy as f32, entry_sh_server as f32)
+                .is_none()
+            {
+                continue;
+            }
+            let land_raw = [cx as f32, cy as f32, entry_sh_raw];
+            let p_start = [shelf_raw[0], shelf_raw[1], max_brow_z + DROP_ARC_CLEARANCE_Z_U];
+            let apex_z = max_brow_z.max(entry_sh_raw) + DROP_ARC_CLEARANCE_Z_U;
+            let p_apex = [land_raw[0], land_raw[1], apex_z];
+            let p_water = [land_raw[0], land_raw[1], entry_sh_raw + DROP_ARC_CLEARANCE_Z_U];
+            if region
+                .bvh()
+                .sphere_cast(p_start, p_apex, DROP_SPHERE_RADIUS_U)
+                .is_some()
+                || land_region
+                    .bvh()
+                    .sphere_cast(p_apex, p_water, DROP_SPHERE_RADIUS_U)
+                    .is_some()
+            {
+                continue;
+            }
+            if !drop_arc_barriers_clear(shelf_raw, land_raw, max_brow_z, dynamic_world, barriers) {
+                continue;
+            }
+            return Some((cx, cy));
+        }
+        None
     }
 
     /// Computes the BVH ray height for floating/swimming checks: lifts feet Z by
@@ -2468,5 +3196,353 @@ mod tests {
         assert!(stop.is_some(), "dry-shore climb above water surface must stop");
         let s = stop.unwrap();
         assert!(s.2 <= 50, "last_ok Z must stay at or below surface, got {s:?}");
+    }
+
+    fn make_drop_test_region(
+        with_rdo1: bool,
+        bot_allowed: bool,
+        include_coastal_shelf: bool,
+    ) -> Arc<L2g2Region> {
+        use l2g2_core::{
+            DROP_FLAG_BOT_ALLOWED, DropKind, DropLinksData, DropRecord, NO_POLY_NEIGHBOR,
+            NavMeshData, NavVertex, PolyMeta, SECTION_KIND_DROP_LINKS, SECTION_KIND_NAVMESH,
+            SECTION_KIND_WATER_VOLUMES, WaterKind, WaterVolumeRecord, WaterVolumeShape,
+            WaterVolumesData, crc32,
+        };
+        let cs = 8u8;
+        // Region (20, 18) starts at (0, 0).
+        // poly 0: high plateau x=[16..96], y=[16..96], raw z=0 (srv 26)
+        // poly 1: lower plateau x=[240..320], y=[16..96], raw z=-270 (srv -244)
+        //   (NO_POLY gap x=[96..240] = 144u, drop=270u -> SlopeSlide)
+        // poly 2: deep dry cliff bottom x=[448..528], y=[16..96], raw z=-610 (srv -584)
+        //   (from poly 1 x=320 to poly 2 x=448 = 128u, drop=340u -> DamagingDrop)
+        let vertices = vec![
+            // poly 0 (0..4)
+            NavVertex { x_cell: 2, y_cell: 2, z: 0 },
+            NavVertex { x_cell: 12, y_cell: 2, z: 0 },
+            NavVertex { x_cell: 12, y_cell: 12, z: 0 },
+            NavVertex { x_cell: 2, y_cell: 12, z: 0 },
+            // poly 1 (4..8)
+            NavVertex { x_cell: 30, y_cell: 2, z: -270 },
+            NavVertex { x_cell: 40, y_cell: 2, z: -270 },
+            NavVertex { x_cell: 40, y_cell: 12, z: -270 },
+            NavVertex { x_cell: 30, y_cell: 12, z: -270 },
+            // poly 2 (8..12)
+            NavVertex { x_cell: 56, y_cell: 2, z: -610 },
+            NavVertex { x_cell: 66, y_cell: 2, z: -610 },
+            NavVertex { x_cell: 66, y_cell: 12, z: -610 },
+            NavVertex { x_cell: 56, y_cell: 12, z: -610 },
+        ];
+        let nm = NavMeshData {
+            rx: 20,
+            ry: 18,
+            cs,
+            ch: 2,
+            flags: 0,
+            max_climb: 20,
+            min_clearance: 46,
+            spatial_grid_side: 1,
+            vertices,
+            poly_vert_offsets: vec![0, 4, 8, 12],
+            poly_verts: vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            poly_neighbors: vec![NO_POLY_NEIGHBOR; 12],
+            poly_meta: vec![
+                PolyMeta { surface_tag: SurfaceTag::Walkable.as_u8(), flags: 0, band_id: 0 };
+                3
+            ],
+            portals: Vec::new(),
+            spatial_offsets: vec![0, 3],
+            spatial_polys: vec![0, 1, 2],
+            band_count: 1,
+            max_layers_observed: 1,
+            max_raw_layers_in_section: 1,
+            layers_dropped: 0,
+            neighbor_links: 0,
+            vertical_portals: 0,
+            seam_portals: 0,
+        };
+        let mut nm_bytes = Vec::new();
+        nm.encode_payload(&mut nm_bytes);
+        let nm_crc = crc32(&nm_bytes);
+        let mut extra = vec![(SECTION_KIND_NAVMESH, 0, nm_bytes)];
+
+        if with_rdo1 {
+            let flags = if bot_allowed { DROP_FLAG_BOT_ALLOWED } else { 0 };
+            let recs = vec![
+                // poly 0 e[1] (x=96, y=16..96) -> poly 1 (x=240, y=56, z=-270) SlopeSlide (144u)
+                DropRecord {
+                    from_poly: 0,
+                    to_poly: 1,
+                    from_edge_idx: 1,
+                    kind: DropKind::SlopeSlide,
+                    flags,
+                    entry_t_q16: 16_384,
+                    drop_height_u: 270,
+                    land_x_cell: 30,
+                    land_y_cell: 7,
+                    land_z_raw: -270,
+                    water_depth_u: 0,
+                },
+                // poly 1 e[1] (x=320, y=16..96) -> poly 2 (x=448, y=56, z=-610) DamagingDrop (128u)
+                DropRecord {
+                    from_poly: 1,
+                    to_poly: 2,
+                    from_edge_idx: 1,
+                    kind: DropKind::DamagingDrop,
+                    flags,
+                    entry_t_q16: 32_768,
+                    drop_height_u: 340,
+                    land_x_cell: 56,
+                    land_y_cell: 7,
+                    land_z_raw: -610,
+                    water_depth_u: 0,
+                },
+            ];
+            let drops = DropLinksData::new(3, nm_crc, recs).expect("valid synthetic RDO1");
+            let mut rdo_bytes = Vec::new();
+            drops.encode_payload(&mut rdo_bytes);
+            extra.push((SECTION_KIND_DROP_LINKS, 0, rdo_bytes));
+        }
+
+        let mut verts = vec![
+            // poly 0 floor
+            [16.0, 16.0, 0.0],
+            [96.0, 16.0, 0.0],
+            [96.0, 96.0, 0.0],
+            [16.0, 96.0, 0.0],
+            // poly 1 floor
+            [240.0, 16.0, -270.0],
+            [320.0, 16.0, -270.0],
+            [320.0, 96.0, -270.0],
+            [240.0, 96.0, -270.0],
+            // poly 2 floor
+            [448.0, 16.0, -610.0],
+            [528.0, 16.0, -610.0],
+            [528.0, 96.0, -610.0],
+            [448.0, 96.0, -610.0],
+        ];
+        let mut indices = vec![
+            [0, 1, 2],
+            [0, 2, 3],
+            [4, 5, 6],
+            [4, 6, 7],
+            [8, 9, 10],
+            [8, 10, 11],
+        ];
+
+        if include_coastal_shelf {
+            // Coastal NO_POLY slab at x=[16..48], y=[300..360], raw z=-100 (srv -74),
+            // RWV1 water covering y=[360..512], z=[-400..-134] (surface raw -134 -> srv -108).
+            let b = verts.len() as u32;
+            verts.extend_from_slice(&[
+                [16.0, 300.0, -100.0],
+                [80.0, 300.0, -100.0],
+                [80.0, 360.0, -100.0],
+                [16.0, 360.0, -100.0],
+            ]);
+            indices.push([b, b + 1, b + 2]);
+            indices.push([b, b + 2, b + 3]);
+            // Water seabed at raw z=-210 (depth=76u > 48u).
+            let sb = verts.len() as u32;
+            verts.extend_from_slice(&[
+                [0.0, 360.0, -210.0],
+                [128.0, 360.0, -210.0],
+                [128.0, 512.0, -210.0],
+                [0.0, 512.0, -210.0],
+            ]);
+            indices.push([sb, sb + 1, sb + 2]);
+            indices.push([sb, sb + 2, sb + 3]);
+
+            let wv = WaterVolumesData {
+                rx: 20,
+                ry: 18,
+                flags: 0,
+                volumes: vec![WaterVolumeRecord {
+                    min: [0.0, 360.0, -400.0],
+                    max: [128.0, 512.0, -134.0],
+                    kind: WaterKind::Sea,
+                    shape: WaterVolumeShape::ConvexPrism {
+                        z_ref: -134.0,
+                        slope_x: 0.0,
+                        slope_y: 0.0,
+                        verts_xy: vec![[0.0, 360.0], [128.0, 360.0], [128.0, 512.0], [0.0, 512.0]],
+                    },
+                }],
+            };
+            let mut wv_bytes = Vec::new();
+            wv.encode_payload(&mut wv_bytes);
+            extra.push((SECTION_KIND_WATER_VOLUMES, 0, wv_bytes));
+        }
+
+        make_synthetic_bvh_region(
+            20,
+            18,
+            [0.0, 0.0, -700.0],
+            [600.0, 520.0, 200.0],
+            verts,
+            indices,
+            extra,
+        )
+    }
+
+    #[test]
+    fn rdo1_drops_player_mid_slope_asymmetry_door_and_bot_isolation() {
+        let region = make_drop_test_region(true, false, true);
+        let mut backend = L2g2Backend::new();
+        backend.register_shared_region(20, 18, Arc::clone(&region));
+        let mut world = GeodataWorld::new();
+        let open = DynamicBarriers {
+            garden_closed: false,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+
+        // Player walks poly 0 -> poly 1 across edge (x=96) far from entry_t_q16=0.25 (y=36) at y=84.
+        let down = backend.walk_straight_end_with_drops(
+            (40, 84, 26),
+            (280, 84, -244),
+            true,
+            true,
+            &world,
+            open,
+        );
+        assert!(down.reached, "player must traverse SlopeSlide edge segment");
+        assert_eq!(down.drop_used.map(|d| (d.from_poly, d.to_poly, d.kind)), Some((0, 1, DropKind::SlopeSlide)));
+
+        // Mid-slope NO_POLY click (x=140, y=84, srv z=-35) snaps down to poly 1 landing.
+        let mid = backend.walk_straight_end_with_drops(
+            (40, 84, 26),
+            (140, 84, -35),
+            true,
+            true,
+            &world,
+            open,
+        );
+        assert!(mid.reached, "player mid-slope NO_POLY click must snap down to poly 1");
+        assert_eq!(mid.drop_used.map(|d| d.to_poly), Some(1));
+        assert!(mid.end_pos[0] >= 239.0 && mid.end_pos[2] <= -243.0);
+
+        // Reverse upward moves (poly 1 -> poly 0 and mid-slope -> poly 0) strictly blocked.
+        let up = backend.walk_straight_end_with_drops(
+            (280, 84, -244),
+            (40, 84, 26),
+            true,
+            true,
+            &world,
+            open,
+        );
+        assert!(!up.reached && up.drop_used.is_none());
+
+        // DamagingDrop poly 1 -> poly 2 (>333u).
+        let dmg = backend.walk_straight_end_with_drops(
+            (280, 56, -244),
+            (480, 56, -584),
+            true,
+            true,
+            &world,
+            open,
+        );
+        assert!(dmg.reached);
+        assert_eq!(dmg.drop_used.map(|d| d.kind), Some(DropKind::DamagingDrop));
+
+        // Bot/NPC isolation: allow_drops=false AND (!is_player with bot_allowed=0) both refuse drop.
+        assert!(
+            !backend.walk_straight_end((40, 84, 26), (280, 84, -244), &world, open).0,
+            "default walk_straight_end (allow_drops=false) must never drop"
+        );
+        let bot_no_flag = backend.walk_straight_end_with_drops(
+            (40, 84, 26),
+            (280, 84, -244),
+            true,
+            false,
+            &world,
+            open,
+        );
+        assert!(!bot_no_flag.reached && bot_no_flag.drop_used.is_none());
+
+        // Opt-in bot_allowed=1 allows !is_player.
+        let mut bot_backend = L2g2Backend::new();
+        bot_backend.register_shared_region(20, 18, make_drop_test_region(true, true, false));
+        let bot_ok = bot_backend.walk_straight_end_with_drops(
+            (40, 84, 26),
+            (280, 84, -244),
+            true,
+            false,
+            &world,
+            open,
+        );
+        assert!(bot_ok.reached && bot_ok.drop_used.is_some());
+
+        // Closed dynamic door across the drop arc blocks traversal.
+        world
+            .set_garden_of_eva_doors(vec![[160.0, 0.0, -400.0, 160.0, 120.0, 100.0]])
+            .unwrap();
+        let closed = DynamicBarriers {
+            garden_closed: true,
+            siege_masks: &[],
+            clan_hall_closed_mask: 0,
+        };
+        let blocked_door = backend.walk_straight_end_with_drops(
+            (40, 84, 26),
+            (280, 84, -244),
+            true,
+            true,
+            &world,
+            closed,
+        );
+        assert!(!blocked_door.reached && blocked_door.drop_used.is_none());
+
+        // Coastal NO_POLY drop: clear inside <=48u / <=160u; blocked by closed door and >48u shelf.
+        let cleared = backend.check_coastal_no_poly_drop(
+            (48, 350, -74),
+            (48, 362),
+            (48, 450),
+            -108.0,
+            &world,
+            open,
+        );
+        assert!(cleared.is_some(), "coastal NO_POLY drop <=48u/<=160u must clear");
+        assert!(
+            backend
+                .check_coastal_no_poly_drop(
+                    (48, 300, -74),
+                    (48, 362),
+                    (48, 450),
+                    -108.0,
+                    &world,
+                    open,
+                )
+                .is_none(),
+            "coastal shelf >48u must be rejected"
+        );
+        assert!(
+            backend
+                .check_coastal_no_poly_drop(
+                    (48, 350, 80),
+                    (48, 362),
+                    (48, 450),
+                    -108.0,
+                    &world,
+                    open,
+                )
+                .is_none(),
+            "coastal vertical drop >160u must be rejected"
+        );
+        world
+            .set_garden_of_eva_doors(vec![[0.0, 358.0, -200.0, 128.0, 358.0, 50.0]])
+            .unwrap();
+        assert!(
+            backend
+                .check_coastal_no_poly_drop(
+                    (48, 350, -74),
+                    (48, 362),
+                    (48, 450),
+                    -108.0,
+                    &world,
+                    closed,
+                )
+                .is_none(),
+            "closed dynamic door must block coastal NO_POLY drop"
+        );
     }
 }

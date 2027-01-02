@@ -22,7 +22,8 @@ use l2_geodata_core::{
 };
 pub(super) use l2_geodata_core::backend::los_eye_offset_for_size;
 pub(super) use l2_geodata_core::{
-    DismountOutcome, GeodataFormat, L2g2Region, ShadowMismatchSample, ShadowOp, SurfaceTag,
+    DismountOutcome, GeoWalkResult, GeodataFormat, L2g2Region, ShadowMismatchSample, ShadowOp,
+    SurfaceTag,
 };
 use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF};
 
@@ -1160,6 +1161,76 @@ impl NativeGeodata {
         self.l2g2.water_column_server(x, y, z)
     }
 
+    /// Returns `true` when `(x, y)` is covered by a loaded `.l2g2` region containing `RNM1`.
+    pub(super) fn has_l2g2_navmesh(&mut self, x: i32, y: i32) -> bool {
+        if self.format != GeodataFormat::L2g2 {
+            return false;
+        }
+        let rx = l2_geodata_core::region_x_of(x);
+        let ry = l2_geodata_core::region_y_of(y);
+        matches!(self.ensure_hybrid_region(rx, ry), Some(true))
+            && self
+                .l2g2
+                .get_region(rx, ry)
+                .is_some_and(|r| r.navmesh().is_some())
+    }
+
+    /// Returns `true` when any active dynamic door barrier blocks the 3D segment `(from -> to)`.
+    pub(super) fn dynamic_barriers_block_segment(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+    ) -> bool {
+        let (garden_closed, siege_masks, clan_hall_closed_mask) = self.barrier_snapshot();
+        let barriers = DynamicBarriers {
+            garden_closed,
+            siege_masks: &siege_masks,
+            clan_hall_closed_mask,
+        };
+        self.world.dynamic_barriers_block_segment(
+            f64::from(from.0),
+            f64::from(from.1),
+            f64::from(from.2),
+            f64::from(to.0),
+            f64::from(to.1),
+            f64::from(to.2),
+            barriers,
+            false,
+        )
+    }
+
+    /// Validates a bounded coastal `NO_POLY` drop (`<= 48u` horizontal, `<= 160u` vertical)
+    /// into an `RWV1` water volume via crest-aware `sphere_cast(r=16)` and 3D dynamic barriers.
+    pub(super) fn check_coastal_no_poly_drop(
+        &mut self,
+        shelf_start: (i32, i32, i32),
+        edge_wet: (i32, i32),
+        dst: (i32, i32),
+        entry_sh_server: f64,
+    ) -> Option<(i32, i32)> {
+        if self.format != GeodataFormat::L2g2 {
+            return None;
+        }
+        let _ = self.ensure_hybrid_regions_along(
+            shelf_start,
+            (dst.0, dst.1, entry_sh_server.round() as i32),
+        );
+        let (garden_closed, siege_masks, clan_hall_closed_mask) = self.barrier_snapshot();
+        let barriers = DynamicBarriers {
+            garden_closed,
+            siege_masks: &siege_masks,
+            clan_hall_closed_mask,
+        };
+        self.l2g2.check_coastal_no_poly_drop(
+            shelf_start,
+            edge_wet,
+            dst,
+            entry_sh_server,
+            &self.world,
+            barriers,
+        )
+    }
+
     /// Probes a short forward step from water onto walkable dry ground/dock strictly
     /// above the starting `RWV1` water surface (excluding virtual obstacles).
     pub(super) fn forward_dock_probe(
@@ -2266,6 +2337,85 @@ impl NativeGeodata {
         };
         self.record_perf_since(t0);
         (can_walk, end_pos)
+    }
+
+    /// Traces a straight-line walk with optional `RDO1` drop-links (`allow_drops = true`
+    /// is reserved strictly for player handlers; bots/NPCs/combat/fear-flee MUST keep
+    /// using [`Self::walk_straight_end`] which stays at `allow_drops = false`).
+    pub(super) fn walk_straight_end_with_drops(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        allow_drops: bool,
+        is_player: bool,
+    ) -> GeoWalkResult {
+        if !allow_drops {
+            let (reached, end) = self.walk_straight_end(from, to);
+            return GeoWalkResult {
+                reached,
+                end_pos: [f64::from(end.0), f64::from(end.1), f64::from(end.2)],
+                drop_used: None,
+            };
+        }
+        let t0 = self.perf_start();
+        let (garden_closed, siege_masks, clan_hall_closed_mask) = self.barrier_snapshot();
+        let barriers = DynamicBarriers {
+            garden_closed,
+            siege_masks: &siege_masks,
+            clan_hall_closed_mask,
+        };
+        let res = match self.format {
+            GeodataFormat::L2g2 => {
+                let _ = self.ensure_hybrid_regions_along(from, to);
+                let crossed = collect_crossed_regions(
+                    f64::from(from.0),
+                    f64::from(from.1),
+                    f64::from(to.0),
+                    f64::from(to.1),
+                );
+                let any_l2g2 = crossed
+                    .iter()
+                    .any(|&(rx, ry, _, _)| self.l2g2.get_region(rx, ry).is_some());
+                let any_l2j = crossed
+                    .iter()
+                    .any(|&(rx, ry, _, _)| self.l2g2.get_region(rx, ry).is_none());
+                if any_l2g2 && !any_l2j {
+                    self.l2g2.walk_straight_end_with_drops(
+                        from,
+                        to,
+                        true,
+                        is_player,
+                        &self.world,
+                        barriers,
+                    )
+                } else if !any_l2g2 {
+                    let (reached, end) = self.l2j_walk_straight_end_inner(from, to, barriers);
+                    GeoWalkResult {
+                        reached,
+                        end_pos: [f64::from(end.0), f64::from(end.1), f64::from(end.2)],
+                        drop_used: None,
+                    }
+                } else {
+                    let (reached, end) =
+                        self.hybrid_walk_straight_end_inner(from, to, &crossed, barriers);
+                    GeoWalkResult {
+                        reached,
+                        end_pos: [f64::from(end.0), f64::from(end.1), f64::from(end.2)],
+                        drop_used: None,
+                    }
+                }
+            }
+            GeodataFormat::L2j | GeodataFormat::AbShadow => {
+                let (reached, end) = self.walk_straight_end(from, to);
+                GeoWalkResult {
+                    reached,
+                    end_pos: [f64::from(end.0), f64::from(end.1), f64::from(end.2)],
+                    drop_used: None,
+                }
+            }
+        };
+        self.record_perf_since(t0);
+        res
     }
 
     fn l2j_walk_straight_end_inner(

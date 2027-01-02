@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::bvh::{BvhData, BvhStats};
 use crate::crc32::crc32;
 use crate::detail::{DETAIL_DEFAULT_DRAPE_EPS_U, NavMeshDetail};
+use crate::drops::DropLinksData;
 use crate::error::{L2g2Error, Result};
 use crate::navmesh::{
     MIN_RELOCATE_COMPONENT_POLYS, NavMeshData, NavPathResult, NavPathSummary, PolyInfo,
@@ -16,10 +17,11 @@ use crate::navmesh::{
 use crate::types::{
     DismountOutcome, L2G2_DIR_ENTRY_LEN, L2G2_HEADER_LEN, L2G2_MAGIC, L2G2_SCHEMA_MAJOR,
     L2G2_SECTION_ALIGN, MAX_REGION_BYTES, REGION_WORLD_SIZE, RayHit,
-    SEC_FLAG_COMPRESSED, SEC_FLAG_REQUIRED, SEC_KNOWN_FLAGS, SECTION_KIND_METADATA_JSON,
-    SECTION_KIND_NAVMESH, SECTION_KIND_NAVMESH_DETAIL, SECTION_KIND_SPAN_GRID,
-    SECTION_KIND_STATIC_LOS_BVH, SECTION_KIND_WATER_VOLUMES, SectionDirEntry, SurfaceTag, ZFrame,
-    align_up, raw_to_server_z, read_i32, read_u16, read_u32, read_u64, server_to_raw_z,
+    SEC_FLAG_COMPRESSED, SEC_FLAG_REQUIRED, SEC_KNOWN_FLAGS, SECTION_KIND_DROP_LINKS,
+    SECTION_KIND_METADATA_JSON, SECTION_KIND_NAVMESH, SECTION_KIND_NAVMESH_DETAIL,
+    SECTION_KIND_SPAN_GRID, SECTION_KIND_STATIC_LOS_BVH, SECTION_KIND_WATER_VOLUMES,
+    SectionDirEntry, SurfaceTag, ZFrame, align_up, raw_to_server_z, read_i32, read_u16, read_u32,
+    read_u64, server_to_raw_z,
 };
 use crate::water::{WaterKind, WaterVolumesData};
 
@@ -384,6 +386,7 @@ pub struct L2g2Region {
     bvh: BvhData,
     navmesh: Option<NavMeshData>,
     navmesh_detail: Option<NavMeshDetail>,
+    drop_links: Option<DropLinksData>,
     water_volumes: Option<WaterVolumesData>,
     water_volumes_raw: Option<Vec<u8>>,
     metadata_json: Option<Vec<u8>>,
@@ -410,6 +413,7 @@ impl L2g2Region {
         let mut navmesh_opt: Option<NavMeshData> = None;
         let mut navmesh_crc32_opt: Option<u32> = None;
         let mut navmesh_detail_opt: Option<NavMeshDetail> = None;
+        let mut drop_links_opt: Option<DropLinksData> = None;
         let mut water_parsed_opt: Option<WaterVolumesData> = None;
         let mut water_opt: Option<Vec<u8>> = None;
         let mut meta_opt: Option<Vec<u8>> = None;
@@ -431,6 +435,9 @@ impl L2g2Region {
                 }
                 SECTION_KIND_NAVMESH_DETAIL => {
                     navmesh_detail_opt = Some(NavMeshDetail::decode_payload(payload)?);
+                }
+                SECTION_KIND_DROP_LINKS => {
+                    drop_links_opt = Some(DropLinksData::decode_payload(payload)?);
                 }
                 SECTION_KIND_WATER_VOLUMES => {
                     water_parsed_opt = Some(WaterVolumesData::decode_payload(payload)?);
@@ -460,12 +467,22 @@ impl L2g2Region {
             detail.validate_against_rnm1_crc(nm.poly_count(), nm_crc)?;
         }
 
+        if let Some(drops) = &drop_links_opt {
+            let (Some(nm), Some(nm_crc)) = (&navmesh_opt, navmesh_crc32_opt) else {
+                return Err(L2g2Error::format(
+                    "L2G2 contains DROP_LINKS (RDO1) without NAVMESH (RNM1)",
+                ));
+            };
+            drops.validate_against_rnm1_crc(nm, nm_crc, navmesh_detail_opt.as_ref())?;
+        }
+
         Ok(Self {
             header: verified.header,
             sections: verified.sections,
             bvh,
             navmesh: navmesh_opt,
             navmesh_detail: navmesh_detail_opt,
+            drop_links: drop_links_opt,
             water_volumes: water_parsed_opt,
             water_volumes_raw: water_opt,
             metadata_json: meta_opt,
@@ -566,6 +583,18 @@ impl L2g2Region {
     #[inline]
     pub fn detail_mesh(&self) -> Option<&NavMeshDetail> {
         self.navmesh_detail.as_ref()
+    }
+
+    /// Returns `true` when optional `RDO1` (`SECTION_KIND_DROP_LINKS = 0x0007`) is loaded.
+    #[inline]
+    pub fn has_drop_links(&self) -> bool {
+        self.drop_links.is_some()
+    }
+
+    /// Returns the optional `RDO1` directed one-way drop-links paired with `NAVMESH`.
+    #[inline]
+    pub fn drop_links(&self) -> Option<&DropLinksData> {
+        self.drop_links.as_ref()
     }
 
     /// Evaluates exact detail-mesh Z at `(x, y)` for `poly_id`, falling back to
@@ -695,6 +724,10 @@ impl L2g2Region {
                 .navmesh_detail
                 .as_ref()
                 .map_or(0, NavMeshDetail::ram_bytes)
+            + self
+                .drop_links
+                .as_ref()
+                .map_or(0, DropLinksData::ram_bytes)
             + self
                 .water_volumes
                 .as_ref()
@@ -1339,14 +1372,29 @@ impl L2g2Region {
     /// BVH rays and performs `~128u` ground-following LOS segment checks (splitting automatically
     /// at hill crests/valleys). Without `RDM1`, tracks local BVH floor heights per step with
     /// horizontal wall-LOS segment checks and guarded `i == 0` bowed-terrain start recovery.
+    #[inline]
     pub fn walk_straight_end_raw(
         &self,
         from_raw: [f32; 3],
         to_raw: [f32; 3],
         min_clearance: f32,
     ) -> (bool, [f32; 3]) {
+        let (reached, end, _) =
+            self.walk_straight_end_with_stop_poly_raw(from_raw, to_raw, min_clearance);
+        (reached, end)
+    }
+
+    /// Traces a straight-line walk in `RawUe2` coordinates, returning
+    /// `(reached, stop_point_raw, last_poly_id)` where `last_poly_id` is the last walkable
+    /// `RNM1` polygon occupied before stopping (or reaching `to_raw`).
+    pub fn walk_straight_end_with_stop_poly_raw(
+        &self,
+        from_raw: [f32; 3],
+        to_raw: [f32; 3],
+        min_clearance: f32,
+    ) -> (bool, [f32; 3], Option<u32>) {
         let Some(nm) = &self.navmesh else {
-            return (false, from_raw);
+            return (false, from_raw, None);
         };
         let detail = self.navmesh_detail.as_ref();
         let dx = to_raw[0] - from_raw[0];
@@ -1358,7 +1406,7 @@ impl L2g2Region {
         let probe_h = (min_clearance * 0.5).clamp(4.0, 24.0);
 
         if detail.is_some() {
-            let check_los_seg = |start: [f32; 3], end: [f32; 3]| -> Option<[f32; 3]> {
+            let check_los_seg = |start: [f32; 3], end: [f32; 3]| -> Option<([f32; 3], Option<u32>)> {
                 let a = [start[0], start[1], start[2] + probe_h];
                 let b = [end[0], end[1], end[2] + probe_h];
                 let hit = self.bvh.raycast_segment(a, b)?;
@@ -1374,30 +1422,32 @@ impl L2g2Region {
                 let stop_x = start[0] + sdx * safe_t;
                 let stop_y = start[1] + sdy * safe_t;
                 let hint_z = start[2] + sdz * safe_t;
-                let stop_z = nm
-                    .find_poly_containing_xy_near_z_with_detail(
-                        [stop_x, stop_y, hint_z],
-                        max_step_dz,
-                        detail,
-                    )
+                let stop_pid = nm.find_poly_containing_xy_near_z_with_detail(
+                    [stop_x, stop_y, hint_z],
+                    max_step_dz,
+                    detail,
+                );
+                let stop_z = stop_pid
                     .map_or(start[2], |pid| nm.poly_surface_z_at_xy(pid, stop_x, stop_y, detail));
-                Some([stop_x, stop_y, stop_z])
+                Some(([stop_x, stop_y, stop_z], stop_pid))
             };
 
             let mut prev_z = from_raw[2];
             let mut prev_dz = 0.0f32;
             let mut last_ok = from_raw;
+            let mut last_pid: Option<u32> = None;
             let mut los_anchor = from_raw;
             const DETAIL_LOS_SEG_LEN: f32 = 128.0;
 
-            let fail_stop = |anchor: [f32; 3], ok: [f32; 3]| -> (bool, [f32; 3]) {
-                if ok != anchor
-                    && let Some(stop) = check_los_seg(anchor, ok)
-                {
-                    return (false, stop);
-                }
-                (false, ok)
-            };
+            let fail_stop =
+                |anchor: [f32; 3], ok: [f32; 3], ok_pid: Option<u32>| -> (bool, [f32; 3], Option<u32>) {
+                    if ok != anchor
+                        && let Some((stop, stop_pid)) = check_los_seg(anchor, ok)
+                    {
+                        return (false, stop, stop_pid.or(ok_pid));
+                    }
+                    (false, ok, ok_pid)
+                };
 
             for i in 0..=steps {
                 let t = i as f32 / steps as f32;
@@ -1418,23 +1468,23 @@ impl L2g2Region {
                         )
                     })
                 else {
-                    return fail_stop(los_anchor, last_ok);
+                    return fail_stop(los_anchor, last_ok, last_pid);
                 };
                 let Ok(tag) = SurfaceTag::from_u8(nm.poly_meta[pid as usize].surface_tag) else {
-                    return fail_stop(los_anchor, last_ok);
+                    return fail_stop(los_anchor, last_ok, last_pid);
                 };
                 if !tag.is_walkable() {
-                    return fail_stop(los_anchor, last_ok);
+                    return fail_stop(los_anchor, last_ok, last_pid);
                 }
                 let z = nm.poly_surface_z_at_xy(pid, px, py, detail);
                 if i > 0 && (z - prev_z).abs() > max_step_dz {
-                    return fail_stop(los_anchor, last_ok);
+                    return fail_stop(los_anchor, last_ok, last_pid);
                 }
                 if min_clearance > 0.0
                     && (min_clearance > f32::from(nm.min_clearance) || i == 0 || i == steps)
                     && !self.has_headroom_at_navmesh_point_raw([px, py, z], min_clearance)
                 {
-                    return fail_stop(los_anchor, last_ok);
+                    return fail_stop(los_anchor, last_ok, last_pid);
                 }
 
                 let cur_pt = [px, py, z];
@@ -1444,15 +1494,15 @@ impl L2g2Region {
                     let cur_dz = z - prev_z;
                     // Flush segment at slope reversal (hill crest/valley trough) before advancing.
                     if cur_dz * prev_dz < 0.0 && last_ok != los_anchor {
-                        if let Some(stop) = check_los_seg(los_anchor, last_ok) {
-                            return (false, stop);
+                        if let Some((stop, stop_pid)) = check_los_seg(los_anchor, last_ok) {
+                            return (false, stop, stop_pid.or(last_pid));
                         }
                         los_anchor = last_ok;
                     }
                     let anchor_dist = (px - los_anchor[0]).hypot(py - los_anchor[1]);
                     if anchor_dist >= DETAIL_LOS_SEG_LEN || i == steps {
-                        if let Some(stop) = check_los_seg(los_anchor, cur_pt) {
-                            return (false, stop);
+                        if let Some((stop, stop_pid)) = check_los_seg(los_anchor, cur_pt) {
+                            return (false, stop, stop_pid.or(last_pid));
                         }
                         los_anchor = cur_pt;
                     }
@@ -1463,8 +1513,9 @@ impl L2g2Region {
 
                 prev_z = z;
                 last_ok = cur_pt;
+                last_pid = Some(pid);
             }
-            return (true, last_ok);
+            return (true, last_ok, last_pid);
         }
 
         // Legacy / non-RDM1 path: ground-following per-step BVH floor + wall-LOS checks
@@ -1475,6 +1526,7 @@ impl L2g2Region {
         let mut prev_py = from_raw[1];
         let mut prev_floor_z = from_raw[2];
         let mut last_ok = from_raw;
+        let mut last_pid: Option<u32> = None;
         for i in 0..=steps {
             let t = i as f32 / steps as f32;
             let px = from_raw[0] + dx * t;
@@ -1497,30 +1549,30 @@ impl L2g2Region {
                     }
                 })
             else {
-                return (false, last_ok);
+                return (false, last_ok, last_pid);
             };
             let Ok(tag) = SurfaceTag::from_u8(nm.poly_meta[pid as usize].surface_tag) else {
-                return (false, last_ok);
+                return (false, last_ok, last_pid);
             };
             if !tag.is_walkable() {
-                return (false, last_ok);
+                return (false, last_ok, last_pid);
             }
             let z = nm.poly_z_at_xy(pid, px, py);
             if i > 0 && (z - prev_z).abs() > max_step_dz {
-                return (false, last_ok);
+                return (false, last_ok, last_pid);
             }
             let cur_floor_z = self.resolve_navmesh_bvh_floor_raw([px, py, z], floor_probe_up);
             if min_clearance > 0.0
                 && (min_clearance > f32::from(nm.min_clearance) || i == 0 || i == steps)
                 && self.has_ceiling_within_raw([px, py, cur_floor_z], min_clearance)
             {
-                return (false, last_ok);
+                return (false, last_ok, last_pid);
             }
             if i > 0 {
                 let a = [prev_px, prev_py, prev_floor_z + probe_h];
                 let b = [px, py, cur_floor_z + probe_h];
                 if self.bvh.raycast_segment(a, b).is_some() {
-                    return (false, last_ok);
+                    return (false, last_ok, last_pid);
                 }
             }
             prev_z = z;
@@ -1529,9 +1581,10 @@ impl L2g2Region {
             prev_floor_z = cur_floor_z;
             if !used_bowed_start_fallback {
                 last_ok = [px, py, z];
+                last_pid = Some(pid);
             }
         }
-        (true, last_ok)
+        (true, last_ok, last_pid)
     }
 
     /// Bounded 3-tier off-mesh recovery in `RawUe2` coordinates (`0` heap allocations on T0/T1;

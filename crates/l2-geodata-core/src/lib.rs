@@ -22,14 +22,18 @@ pub mod backend;
 pub mod liquid;
 pub mod wyvern;
 pub use backend::{
-    AbShadowStats, GeodataBackend, GeodataFormat, L2G2_DISMOUNT_SEARCH_RADIUS,
-    L2G2_FLOOR_PROBE_UP, L2G2_LOS_EYE_OFFSET, L2G2_MIN_WALK_CLEARANCE, L2g2Backend,
-    L2g2WithBarriers, LegacyL2jBackend, SHADOW_SAMPLE_CAP, ShadowMismatchSample, ShadowOp,
-    collect_crossed_regions, los_eye_offset_for_size,
+    AbShadowStats, COASTAL_DROP_MAX_HORIZ_U, COASTAL_DROP_MAX_VERT_U, DropStepInfo, GeoWalkResult,
+    GeodataBackend, GeodataFormat, L2G2_DISMOUNT_SEARCH_RADIUS, L2G2_FLOOR_PROBE_UP,
+    L2G2_LOS_EYE_OFFSET, L2G2_MIN_WALK_CLEARANCE, L2g2Backend, L2g2WithBarriers, LegacyL2jBackend,
+    SHADOW_SAMPLE_CAP, ShadowMismatchSample, ShadowOp, collect_crossed_regions,
+    los_eye_offset_for_size,
 };
 pub use liquid::*;
 pub use wyvern::*;
-pub use l2g2_core::{DismountOutcome, L2g2Region, SERVER_Z_OFFSET, SurfaceTag, WaterKind};
+pub use l2g2_core::{
+    DROP_FLAG_BOT_ALLOWED, DROP_FLAG_WATER_DEEP, DROP_FLAG_WATER_SHALLOW, DismountOutcome,
+    DropKind, DropLinksData, DropRecord, L2g2Region, SERVER_Z_OFFSET, SurfaceTag, WaterKind,
+};
 
 pub const REGION_OFFSET_X: i32 = 20;
 pub const REGION_OFFSET_Y: i32 = 18;

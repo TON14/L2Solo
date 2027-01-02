@@ -1470,40 +1470,103 @@ fn trace_partial_water_move(
             } else {
                 start_cell_z
             };
+            let mut wet_start = (edge_wet_x, edge_wet_y, entry_sh_i);
+            let mut coastal_drop_cleared = false;
             if has_geo_from && dry_dist >= 1.0 {
-                let (dry_ok, dry_stop) = geo.walk_straight_end(
+                let dry_res = geo.walk_straight_end_with_drops(
                     (cur.0, cur.1, start_cell_z),
                     (last_dry_x, last_dry_y, last_dry_floor),
+                    true,
+                    true,
                 );
-                if !dry_ok {
-                    let step_dist = (f64::from(dry_stop.0 - cur.0))
-                        .hypot(f64::from(dry_stop.1 - cur.1));
-                    if step_dist < 16.0 || geo.is_in_virtual_obstacle(dry_stop.0, dry_stop.1) {
-                        return PartialWaterTrace::Rejected;
+                if dry_res.drop_used.is_some_and(|d| d.kind.is_water()) {
+                    let land_x = f64_to_i32(dry_res.end_pos[0].round());
+                    let land_y = f64_to_i32(dry_res.end_pos[1].round());
+                    let water_sh = query_water_surface_height(
+                        geo,
+                        water_zones,
+                        land_x,
+                        land_y,
+                        wet_dst_z,
+                        0,
+                    )
+                    .unwrap_or(entry_sh);
+                    wet_start = (land_x, land_y, surface_to_i32(water_sh));
+                    coastal_drop_cleared = true;
+                } else if !dry_res.reached {
+                    let dry_stop = (
+                        f64_to_i32(dry_res.end_pos[0].round()),
+                        f64_to_i32(dry_res.end_pos[1].round()),
+                        f64_to_i32(dry_res.end_pos[2].round()),
+                    );
+                    if let Some((cx, cy)) = geo.check_coastal_no_poly_drop(
+                        dry_stop,
+                        (edge_wet_x, edge_wet_y),
+                        (dst.0, dst.1),
+                        entry_sh,
+                    ) {
+                        let water_sh = query_water_surface_height(
+                            geo,
+                            water_zones,
+                            cx,
+                            cy,
+                            wet_dst_z,
+                            0,
+                        )
+                        .unwrap_or(entry_sh);
+                        wet_start = (cx, cy, surface_to_i32(water_sh));
+                        coastal_drop_cleared = true;
+                    } else {
+                        let step_dist = (f64::from(dry_stop.0 - cur.0))
+                            .hypot(f64::from(dry_stop.1 - cur.1));
+                        if step_dist < 16.0 || geo.is_in_virtual_obstacle(dry_stop.0, dry_stop.1) {
+                            return PartialWaterTrace::Rejected;
+                        }
+                        return PartialWaterTrace::Clamped(dry_stop, false);
                     }
-                    return PartialWaterTrace::Clamped(dry_stop, false);
                 }
             }
-            // Always verify no railing, wall, cliff, or closed door sits right at the
-            // waterline edge before entering the water volume.
-            let edge_z = last_dry_floor.max(entry_sh_i).saturating_add(16);
-            let (edge_ok, _) = geo.walk_straight_floating_end(
-                (last_dry_x, last_dry_y, edge_z),
-                (edge_wet_x, edge_wet_y, edge_z),
-                None,
-            );
-            if !edge_ok {
-                let step_dist = (f64::from(last_dry_x - cur.0))
-                    .hypot(f64::from(last_dry_y - cur.1));
-                if step_dist < 16.0 || geo.is_in_virtual_obstacle(last_dry_x, last_dry_y) {
-                    return PartialWaterTrace::Rejected;
-                }
-                return PartialWaterTrace::Clamped(
-                    (last_dry_x, last_dry_y, last_dry_floor),
-                    false,
+            if !coastal_drop_cleared {
+                // Always verify no railing, wall, cliff, or closed door sits right at the
+                // waterline edge before entering the water volume.
+                let edge_z = last_dry_floor.max(entry_sh_i).saturating_add(16);
+                let (edge_ok, _) = geo.walk_straight_floating_end(
+                    (last_dry_x, last_dry_y, edge_z),
+                    (edge_wet_x, edge_wet_y, edge_z),
+                    None,
                 );
+                if !edge_ok {
+                    if has_geo_from
+                        && let Some((cx, cy)) = geo.check_coastal_no_poly_drop(
+                            (last_dry_x, last_dry_y, last_dry_floor),
+                            (edge_wet_x, edge_wet_y),
+                            (dst.0, dst.1),
+                            entry_sh,
+                        )
+                    {
+                        let water_sh = query_water_surface_height(
+                            geo,
+                            water_zones,
+                            cx,
+                            cy,
+                            wet_dst_z,
+                            0,
+                        )
+                        .unwrap_or(entry_sh);
+                        wet_start = (cx, cy, surface_to_i32(water_sh));
+                    } else {
+                        let step_dist = (f64::from(last_dry_x - cur.0))
+                            .hypot(f64::from(last_dry_y - cur.1));
+                        if step_dist < 16.0 || geo.is_in_virtual_obstacle(last_dry_x, last_dry_y) {
+                            return PartialWaterTrace::Rejected;
+                        }
+                        return PartialWaterTrace::Clamped(
+                            (last_dry_x, last_dry_y, last_dry_floor),
+                            false,
+                        );
+                    }
+                }
             }
-            let wet_start = (edge_wet_x, edge_wet_y, entry_sh_i);
             let (wet_ok, wet_stop) = geo.walk_straight_floating_end(
                 wet_start,
                 (dst.0, dst.1, wet_dst_z),
@@ -1898,25 +1961,51 @@ pub(super) fn start_player_move_to(
         _ => None,
     };
     let max_z_diff = if in_water_zone { u32::MAX } else { 128 };
-    if state.geodata.is_in_virtual_obstacle(dst_x, dst_y)
-        || (within_geo_cap
-            && !state.geodata.is_walkable_stand_point_with_z_diff(
-                dst_x,
-                dst_y,
-                effective_dst_z,
-                max_z_diff,
-            ))
-    {
+    let mut mid_slope_drop_dest: Option<(i32, i32, i32)> = None;
+    if state.geodata.is_in_virtual_obstacle(dst_x, dst_y) {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return false;
+    }
+    if within_geo_cap
+        && !state.geodata.is_walkable_stand_point_with_z_diff(
+            dst_x,
+            dst_y,
+            effective_dst_z,
+            max_z_diff,
+        )
+    {
+        if has_geo_from && has_geo_to && !in_water_zone && !start_in_water_zone {
+            let res = state.geodata.walk_straight_end_with_drops(
+                (cur_x, cur_y, start_cell_z),
+                (dst_x, dst_y, end_cell_z),
+                true,
+                true,
+            );
+            if res.reached && res.drop_used.is_some() {
+                mid_slope_drop_dest = Some((
+                    f64_to_i32(res.end_pos[0].round()),
+                    f64_to_i32(res.end_pos[1].round()),
+                    f64_to_i32(res.end_pos[2].round()),
+                ));
+            }
+        }
+        if mid_slope_drop_dest.is_none() {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return false;
+        }
     }
 
     let both_wading_only =
         both_in_water && !start_liquid.is_swimming() && !end_liquid.is_swimming();
     let mut use_swim_speed = both_in_water && end_liquid.is_swimming();
     let (mut dst_x, mut dst_y, mut dst_z) = (dst_x, dst_y, effective_dst_z);
-    if has_geo_from && has_geo_to && start_in_water_zone != in_water_zone {
+    if let Some((lx, ly, lz)) = mid_slope_drop_dest {
+        dst_x = lx;
+        dst_y = ly;
+        dst_z = lz;
+    } else if has_geo_from && has_geo_to && start_in_water_zone != in_water_zone {
         match trace_partial_water_move(
             &mut state.geodata,
             water_zones,
@@ -1950,51 +2039,67 @@ pub(super) fn start_player_move_to(
             }
         }
     } else {
-        let (can_walk_straight, clamped_end) = if has_geo_from && has_geo_to {
+        let (can_walk_straight, clamped_end, used_drop) = if has_geo_from && has_geo_to {
             if both_in_water && !both_wading_only {
-                state.geodata.walk_straight_floating_end(
+                let (ok, end) = state.geodata.walk_straight_floating_end(
                     (cur_x, cur_y, start_effective_z),
                     (dst_x, dst_y, dst_z),
                     swim_surface_height,
-                )
+                );
+                (ok, end, false)
             } else {
-                state
-                    .geodata
-                    .walk_straight_end((cur_x, cur_y, start_cell_z), (dst_x, dst_y, end_cell_z))
+                let res = state.geodata.walk_straight_end_with_drops(
+                    (cur_x, cur_y, start_cell_z),
+                    (dst_x, dst_y, end_cell_z),
+                    true,
+                    true,
+                );
+                let end = (
+                    f64_to_i32(res.end_pos[0].round()),
+                    f64_to_i32(res.end_pos[1].round()),
+                    f64_to_i32(res.end_pos[2].round()),
+                );
+                (res.reached, end, res.drop_used.is_some())
             }
         } else {
-            (true, (dst_x, dst_y, dst_z))
+            (true, (dst_x, dst_y, dst_z), false)
         };
-        let resolved = l2_world_data::movement::resolve_player_move_destination(
-            &l2_world_data::movement::PlayerMoveDestInput {
-                from_x: cur_x,
-                from_y: cur_y,
-                from_z: cur_z,
-                to_x: dst_x,
-                to_y: dst_y,
-                dst_z: f64::from(if both_wading_only { end_cell_z } else { dst_z }),
-                // Only apply collision-height offset when geodata is loaded to snap back to floor_z;
-                // without `.l2j` regions or while swimming, adding `actor.size` floats actors upward.
-                size: if has_geo_from && has_geo_to && (!both_in_water || both_wading_only) {
-                    actor_size
-                } else {
-                    0.0
+        if used_drop && can_walk_straight {
+            dst_x = clamped_end.0;
+            dst_y = clamped_end.1;
+            dst_z = clamped_end.2;
+        } else {
+            let resolved = l2_world_data::movement::resolve_player_move_destination(
+                &l2_world_data::movement::PlayerMoveDestInput {
+                    from_x: cur_x,
+                    from_y: cur_y,
+                    from_z: cur_z,
+                    to_x: dst_x,
+                    to_y: dst_y,
+                    dst_z: f64::from(if both_wading_only { end_cell_z } else { dst_z }),
+                    // Only apply collision-height offset when geodata is loaded to snap back to floor_z;
+                    // without `.l2j` regions or while swimming, adding `actor.size` floats actors upward.
+                    size: if has_geo_from && has_geo_to && (!both_in_water || both_wading_only) {
+                        actor_size
+                    } else {
+                        0.0
+                    },
+                    has_geo_from,
+                    has_geo_to,
+                    start_cell_z,
+                    end_cell_z,
+                    can_walk_straight,
+                    flying: false,
+                    state_water: false,
+                    in_water: both_in_water && !both_wading_only,
+                    boat: false,
+                    boat_id: 0,
                 },
-                has_geo_from,
-                has_geo_to,
-                start_cell_z,
-                end_cell_z,
-                can_walk_straight,
-                flying: false,
-                state_water: false,
-                in_water: both_in_water && !both_wading_only,
-                boat: false,
-                boat_id: 0,
-            },
-        );
-        dst_x = resolved.0;
-        dst_y = resolved.1;
-        dst_z = resolved.2;
+            );
+            dst_x = resolved.0;
+            dst_y = resolved.1;
+            dst_z = resolved.2;
+        }
         if let Some(end_sh) = end_water_surface
             && !both_wading_only
         {
@@ -2113,10 +2218,18 @@ pub(super) fn start_player_move_to(
                     }
                 }
             } else {
-                let (reached, (sx, sy, sz)) = state
-                    .geodata
-                    .walk_straight_end((cur_x, cur_y, scz), (probe_x, probe_y, pcz));
-                if !reached {
+                let res = state.geodata.walk_straight_end_with_drops(
+                    (cur_x, cur_y, scz),
+                    (probe_x, probe_y, pcz),
+                    true,
+                    true,
+                );
+                let (sx, sy, sz) = (
+                    f64_to_i32(res.end_pos[0].round()),
+                    f64_to_i32(res.end_pos[1].round()),
+                    f64_to_i32(res.end_pos[2].round()),
+                );
+                if !res.reached {
                     let step_dist =
                         (f64::from(sx) - f64::from(cur_x)).hypot(f64::from(sy) - f64::from(cur_y));
                     if step_dist < 16.0 || state.geodata.is_in_virtual_obstacle(sx, sy) {
@@ -2127,10 +2240,14 @@ pub(super) fn start_player_move_to(
                     dst_x = sx;
                     dst_y = sy;
                     dst_z = sz;
-                } else if state.geodata.is_in_virtual_obstacle(probe_x, probe_y) {
+                } else if state.geodata.is_in_virtual_obstacle(sx, sy) {
                     let fail = encode_action_failed();
                     queue_send(&mut state.sessions, conn_id, &fail, outbound);
                     return false;
+                } else if res.drop_used.is_some() {
+                    dst_x = sx;
+                    dst_y = sy;
+                    dst_z = sz;
                 } else {
                     dst_x = probe_x;
                     dst_y = probe_y;
@@ -2485,10 +2602,18 @@ impl GameRuntime {
                         if has_from_geo && has_to_geo && !state_water && !in_water_zone {
                             let start_fz = state.geodata.floor_z(cur_x, cur_y, cur_z).unwrap_or(cur_z);
                             let end_fz = state.geodata.floor_z(ax, ay, az).unwrap_or(az);
-                            let (ok, end) = state
-                                .geodata
-                                .walk_straight_end((cur_x, cur_y, start_fz), (ax, ay, end_fz));
-                            if !ok {
+                            let res = state.geodata.walk_straight_end_with_drops(
+                                (cur_x, cur_y, start_fz),
+                                (ax, ay, end_fz),
+                                true,
+                                true,
+                            );
+                            if !res.reached {
+                                let end = (
+                                    f64_to_i32(res.end_pos[0].round()),
+                                    f64_to_i32(res.end_pos[1].round()),
+                                    f64_to_i32(res.end_pos[2].round()),
+                                );
                                 let step_dist = (f64::from(end.0 - cur_x))
                                     .hypot(f64::from(end.1 - cur_y));
                                 if step_dist < 16.0
@@ -2720,7 +2845,7 @@ impl GameRuntime {
             (loc_x, loc_y, loc_z),
         );
 
-        let (has_geodata, target_x, target_y, target_z) = if within_tol {
+        let (has_geodata, target_x, target_y, target_z, step_accepted) = if within_tol {
             if is_flying {
                 let Some((vx, vy, vz)) = validate_wyvern_step(
                     &mut state.geodata,
@@ -2733,7 +2858,7 @@ impl GameRuntime {
                     broadcast_to_player_and_viewers(state, conn_id, &stop_pkt, outbound);
                     return;
                 };
-                (state.geodata.has_region_for(vx, vy), vx, vy, vz)
+                (state.geodata.has_region_for(vx, vy), vx, vy, vz, true)
             } else {
                 if state.geodata.is_in_virtual_obstacle(loc_x, loc_y) {
                     let _ = state.hot_world.stop_movement(entity_id);
@@ -2743,6 +2868,7 @@ impl GameRuntime {
                     return;
                 }
                 let has_geodata = state.geodata.has_region_for(loc_x, loc_y);
+                let has_from_geo = state.geodata.has_region_for(cur_x, cur_y);
                 let state_water = state.sessions.get(&conn_id).is_some_and(|s| s.in_water);
                 let in_water_zone = is_point_in_water(
                     &mut state.geodata,
@@ -2813,13 +2939,76 @@ impl GameRuntime {
                 } else {
                     loc_z
                 };
-                (has_geodata, loc_x, loc_y, snapped_z)
+                // Keep dry-land `ValidatePosition (0x48)` consistent with `Move (0x01/0x4c)`:
+                // reject horizontal steps across `NO_POLY`, unapproved cliffs, closed doors,
+                // or upward climbs when `walk_straight_end_with_drops(..., true, true)` fails,
+                // while allowing smooth mid-slide progress toward an active server destination.
+                let horiz = f64::from(loc_x - cur_x).hypot(f64::from(loc_y - cur_y));
+                let mut accepted = true;
+                if auth_vehicle_id == 0
+                    && !state_water
+                    && !in_water_zone
+                    && has_from_geo
+                    && has_geodata
+                    && horiz > 16.0
+                    && state.geodata.has_l2g2_navmesh(cur_x, cur_y)
+                {
+                    let start_fz = state.geodata.floor_z(cur_x, cur_y, cur_z).unwrap_or(cur_z);
+                    let end_fz = state
+                        .geodata
+                        .floor_z(loc_x, loc_y, snapped_z)
+                        .unwrap_or(snapped_z);
+                    let res = state.geodata.walk_straight_end_with_drops(
+                        (cur_x, cur_y, start_fz),
+                        (loc_x, loc_y, end_fz),
+                        true,
+                        true,
+                    );
+                    if !res.reached {
+                        let moving_along_approved_dest = (snap.flags & FLAG_MOVING) != 0
+                            && i64::from(snapped_z) <= i64::from(cur_z) + GROUNDED_FLOOR_TOLERANCE_U
+                            && !state
+                                .geodata
+                                .dynamic_barriers_block_segment(
+                                    (cur_x, cur_y, cur_z),
+                                    (loc_x, loc_y, snapped_z),
+                                )
+                            && {
+                                let dest_x = f64::from(snap.dest_x);
+                                let dest_y = f64::from(snap.dest_y);
+                                let abx = dest_x - f64::from(cur_x);
+                                let aby = dest_y - f64::from(cur_y);
+                                let ab_len_sq = abx * abx + aby * aby;
+                                let t = if ab_len_sq > 1e-6 {
+                                    (((f64::from(loc_x) - f64::from(cur_x)) * abx
+                                        + (f64::from(loc_y) - f64::from(cur_y)) * aby)
+                                        / ab_len_sq)
+                                        .clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let px = f64::from(cur_x) + abx * t;
+                                let py = f64::from(cur_y) + aby * t;
+                                let seg_dist =
+                                    (f64::from(loc_x) - px).hypot(f64::from(loc_y) - py);
+                                let cur_to_dest =
+                                    (dest_x - f64::from(cur_x)).hypot(dest_y - f64::from(cur_y));
+                                let loc_to_dest =
+                                    (dest_x - f64::from(loc_x)).hypot(dest_y - f64::from(loc_y));
+                                seg_dist <= 48.0 && loc_to_dest <= cur_to_dest + 8.0
+                            };
+                        if !moving_along_approved_dest {
+                            accepted = false;
+                        }
+                    }
+                }
+                (has_geodata, loc_x, loc_y, snapped_z, accepted)
             }
         } else {
-            (false, loc_x, loc_y, loc_z)
+            (false, loc_x, loc_y, loc_z, false)
         };
 
-        let (reply_x, reply_y, reply_z) = if within_tol {
+        let (reply_x, reply_y, reply_z) = if step_accepted {
             let _ = state.hot_world.set_position(
                 entity_id,
                 target_x as f32,
@@ -2872,7 +3061,7 @@ impl GameRuntime {
             outbound,
         );
 
-        if within_tol {
+        if step_accepted {
             if is_flying {
                 if let Some(session) = state.sessions.get_mut(&conn_id) {
                     session.fall_start_z = None;
@@ -3064,7 +3253,7 @@ impl GameRuntime {
             }
         }
 
-        let reply_head = if within_tol { head } else { current_head };
+        let reply_head = if step_accepted { head } else { current_head };
         let pkt = encode_validate_location(char_id as i32, reply_x, reply_y, reply_z, reply_head);
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
         sync_environmental_zones(
@@ -8251,5 +8440,452 @@ mod tests {
         out.clear();
         super::session::despawn_session_actor(&mut state, &runtime.store, 1, &mut out);
         assert_eq!(state.sessions[&1].fall_start_z, None);
+    }
+
+    type TestDropSpec = (u32, u32, u8, u8, u8, u16, u16, f32, f32, i16, u16);
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_test_l2g2_rdo1_region(
+        rx: u8,
+        ry: u8,
+        origin_z: i32,
+        quads: &[(f32, f32, f32, f32, f32, u8)],
+        extra_bvh_tris: &[[[f32; 3]; 3]],
+        drops: &[TestDropSpec],
+        water_min_raw_z: f32,
+        water_max_raw_z: f32,
+    ) -> Arc<super::geodata::L2g2Region> {
+        let crc32 = |bytes: &[u8]| -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+                }
+            }
+            !crc
+        };
+        let wx_f = ((i32::from(rx) - 20) * 32_768) as f32;
+        let wy_f = ((i32::from(ry) - 18) * 32_768) as f32;
+        let mut verts: Vec<[f32; 3]> = Vec::new();
+        let mut idxs: Vec<[u32; 3]> = Vec::new();
+        let mut min_b = [f32::INFINITY; 3];
+        let mut max_b = [f32::NEG_INFINITY; 3];
+        let mut push_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+            let base = verts.len() as u32;
+            for p in [a, b, c] {
+                for k in 0..3 {
+                    min_b[k] = min_b[k].min(p[k]);
+                    max_b[k] = max_b[k].max(p[k]);
+                }
+                verts.push(p);
+            }
+            idxs.push([base, base + 1, base + 2]);
+        };
+        for &(x0, y0, x1, y1, z, _tag) in quads {
+            push_tri([x0, y0, z], [x1, y0, z], [x1, y1, z]);
+            push_tri([x0, y0, z], [x1, y1, z], [x0, y1, z]);
+        }
+        for tri in extra_bvh_tris {
+            push_tri(tri[0], tri[1], tri[2]);
+        }
+        let mut bvh = Vec::new();
+        bvh.extend_from_slice(&(verts.len() as u32).to_le_bytes());
+        bvh.extend_from_slice(&(idxs.len() as u32).to_le_bytes());
+        bvh.extend_from_slice(&1u32.to_le_bytes());
+        bvh.extend_from_slice(&(0x02u32 | 0x04u32).to_le_bytes());
+        for c in min_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in max_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0.0f32.to_le_bytes());
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        for v in &verts {
+            for c in v {
+                bvh.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        for i in 0..verts.len() as u32 {
+            bvh.extend_from_slice(&i.to_le_bytes());
+        }
+        for c in min_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in max_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        bvh.extend_from_slice(&(idxs.len() as u32).to_le_bytes());
+
+        let cs = 8.0f32;
+        let n_quads = quads.len() as u32;
+        let mut nm = Vec::new();
+        nm.extend_from_slice(b"RNM1");
+        nm.extend_from_slice(&[1, rx, ry, 8, 2, 0]);
+        nm.extend_from_slice(&20u16.to_le_bytes());
+        nm.extend_from_slice(&46u16.to_le_bytes());
+        nm.extend_from_slice(&1u16.to_le_bytes());
+        nm.extend_from_slice(&(n_quads * 4).to_le_bytes());
+        nm.extend_from_slice(&n_quads.to_le_bytes());
+        nm.extend_from_slice(&(n_quads * 4).to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&n_quads.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        for &(x0, y0, x1, y1, z, _tag) in quads {
+            let zq = z.round() as i16;
+            for (px, py) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                let xc = ((px - wx_f) / cs).round() as u16;
+                let yc = ((py - wy_f) / cs).round() as u16;
+                nm.extend_from_slice(&xc.to_le_bytes());
+                nm.extend_from_slice(&yc.to_le_bytes());
+                nm.extend_from_slice(&zq.to_le_bytes());
+            }
+        }
+        for i in 0..=n_quads {
+            nm.extend_from_slice(&(i * 4).to_le_bytes());
+        }
+        for i in 0..(n_quads * 4) {
+            nm.extend_from_slice(&i.to_le_bytes());
+        }
+        for _ in 0..(n_quads * 4) {
+            nm.extend_from_slice(&u32::MAX.to_le_bytes());
+        }
+        for &(_x0, _y0, _x1, _y1, _z, tag) in quads {
+            nm.extend_from_slice(&[tag, 0, 0, 0]);
+        }
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&n_quads.to_le_bytes());
+        for i in 0..n_quads {
+            nm.extend_from_slice(&i.to_le_bytes());
+        }
+        let nm_crc = crc32(&nm);
+
+        let wx = (i32::from(rx) - 20) * 32_768;
+        let wy = (i32::from(ry) - 18) * 32_768;
+        let mut rwv1 = Vec::new();
+        rwv1.extend_from_slice(b"RWV1");
+        rwv1.extend_from_slice(&[1u8, rx, ry, 0]);
+        rwv1.extend_from_slice(&1u32.to_le_bytes());
+        rwv1.extend_from_slice(&0u32.to_le_bytes());
+        for v in [wx_f, wy_f, water_min_raw_z, wx_f + 32_768.0, wy_f + 32_768.0, water_max_raw_z] {
+            rwv1.extend_from_slice(&v.to_le_bytes());
+        }
+        rwv1.extend_from_slice(&[0u8, 0, 0, 0]);
+        rwv1.extend_from_slice(&water_max_raw_z.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&4u32.to_le_bytes());
+        for [px, py] in [
+            [wx_f, wy_f],
+            [wx_f + 32_768.0, wy_f],
+            [wx_f + 32_768.0, wy_f + 32_768.0],
+            [wx_f, wy_f + 32_768.0],
+        ] {
+            rwv1.extend_from_slice(&px.to_le_bytes());
+            rwv1.extend_from_slice(&py.to_le_bytes());
+        }
+
+        let mut rdo1 = Vec::new();
+        rdo1.extend_from_slice(b"RDO1");
+        rdo1.extend_from_slice(&[1u8, 0u8, 0u8, 0u8]);
+        rdo1.extend_from_slice(&n_quads.to_le_bytes());
+        rdo1.extend_from_slice(&nm_crc.to_le_bytes());
+        rdo1.extend_from_slice(&(drops.len() as u32).to_le_bytes());
+        rdo1.extend_from_slice(&0u32.to_le_bytes());
+        for &(from_p, to_p, edge_idx, kind, flags, t_q16, dh, lx, ly, lz, wd) in drops {
+            let lxc = ((lx - wx_f) / cs).round() as u16;
+            let lyc = ((ly - wy_f) / cs).round() as u16;
+            rdo1.extend_from_slice(&from_p.to_le_bytes());
+            rdo1.extend_from_slice(&to_p.to_le_bytes());
+            rdo1.extend_from_slice(&[edge_idx, kind, flags, 0]);
+            rdo1.extend_from_slice(&t_q16.to_le_bytes());
+            rdo1.extend_from_slice(&dh.to_le_bytes());
+            rdo1.extend_from_slice(&lxc.to_le_bytes());
+            rdo1.extend_from_slice(&lyc.to_le_bytes());
+            rdo1.extend_from_slice(&lz.to_le_bytes());
+            rdo1.extend_from_slice(&wd.to_le_bytes());
+        }
+
+        let sections: Vec<(u16, u16, Vec<u8>)> = if drops.is_empty() {
+            vec![(0x0002, 1, bvh), (0x0003, 0, nm), (0x0004, 0, rwv1)]
+        } else {
+            vec![
+                (0x0002, 1, bvh),
+                (0x0003, 0, nm),
+                (0x0004, 0, rwv1),
+                (0x0007, 0, rdo1),
+            ]
+        };
+
+        let dir_end = 64 + sections.len() * 24;
+        let mut cursor = dir_end;
+        let mut entries = Vec::new();
+        for (kind, flags, payload) in &sections {
+            let off = (cursor + 7) & !7;
+            entries.push((*kind, *flags, crc32(payload), off as u64, payload.len() as u32));
+            cursor = off + payload.len();
+        }
+        let mut out = vec![0u8; cursor];
+        for (e, (_, _, payload)) in entries.iter().zip(sections.iter()) {
+            let s = e.3 as usize;
+            out[s..s + payload.len()].copy_from_slice(payload);
+        }
+        let payload_crc = crc32(&out[dir_end..]);
+        for (i, e) in entries.iter().enumerate() {
+            let p = 64 + i * 24;
+            out[p..p + 2].copy_from_slice(&e.0.to_le_bytes());
+            out[p + 2..p + 4].copy_from_slice(&e.1.to_le_bytes());
+            out[p + 4..p + 8].copy_from_slice(&e.2.to_le_bytes());
+            out[p + 8..p + 16].copy_from_slice(&e.3.to_le_bytes());
+            out[p + 16..p + 20].copy_from_slice(&e.4.to_le_bytes());
+            out[p + 20..p + 24].copy_from_slice(&e.4.to_le_bytes());
+        }
+        out[0..4].copy_from_slice(b"L2G2");
+        out[4..6].copy_from_slice(&1u16.to_le_bytes());
+        out[10] = rx;
+        out[11] = ry;
+        out[14] = 8;
+        out[15] = 2;
+        out[16..18].copy_from_slice(&4557u16.to_le_bytes());
+        out[18..20].copy_from_slice(&46u16.to_le_bytes());
+        out[20..22].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        out[28..32].copy_from_slice(&payload_crc.to_le_bytes());
+        let total_len = out.len() as u64;
+        out[32..40].copy_from_slice(&total_len.to_le_bytes());
+        out[40..44].copy_from_slice(&wx.to_le_bytes());
+        out[44..48].copy_from_slice(&wy.to_le_bytes());
+        out[48..52].copy_from_slice(&origin_z.to_le_bytes());
+        out[52..56].copy_from_slice(&1u32.to_le_bytes());
+        let hcrc = crc32(&out[0..64]);
+        out[24..28].copy_from_slice(&hcrc.to_le_bytes());
+        Arc::new(super::geodata::L2g2Region::from_bytes(&out).expect("decode synthetic RDO1 region"))
+    }
+
+    #[test]
+    fn rdo1_move_stop_validate_consistency_and_400u_20deg_ramp() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("rdo1_consistency");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        let max_hp = 1_000.0_f32;
+        // poly 0: x=[16..96], y=[16..168], raw z=0 (srv 26)
+        // poly 1: x=[256..336], y=[16..168], raw z=-270 (srv -244) [SlopeSlide d=160u]
+        // poly 2: x=[496..576], y=[16..168], raw z=-610 (srv -584) [DamagingDrop d=160u, dh=340u]
+        // NO_POLY mid-slope slab at x=[96..256] (outside RNM1)
+        let r_with = build_test_l2g2_rdo1_region(
+            20,
+            18,
+            -700,
+            &[
+                (16.0, 16.0, 96.0, 168.0, 0.0, 1),
+                (256.0, 16.0, 336.0, 168.0, -270.0, 1),
+                (496.0, 16.0, 576.0, 168.0, -610.0, 1),
+            ],
+            &[[[96.0, 16.0, 0.0], [256.0, 16.0, -270.0], [256.0, 168.0, -270.0]]],
+            &[
+                (0, 1, 1, 0, 0, 16_384, 270, 256.0, 96.0, -270, 0),
+                (1, 2, 1, 2, 0, 32_768, 340, 496.0, 96.0, -610, 0),
+            ],
+            -4_780.0,
+            -4_680.0,
+        );
+        let r_no_rdo1 = build_test_l2g2_rdo1_region(
+            20,
+            18,
+            -700,
+            &[
+                (16.0, 16.0, 96.0, 168.0, 0.0, 1),
+                (256.0, 16.0, 336.0, 168.0, -270.0, 1),
+            ],
+            &[],
+            &[],
+            -4_780.0,
+            -4_680.0,
+        );
+
+        let reset = |st: &mut WorldState, x: i32, y: i32, z: i32| {
+            let _ = st.hot_world.set_vitals(pid, max_hp, max_hp, 100.0, 100.0, 0.0, 0.0);
+            let _ = st.hot_world.set_position(pid, x as f32, y as f32, z as f32);
+            let _ = st.hot_world.stop_movement(pid);
+            if let Some(s) = st.sessions.get_mut(&1) {
+                s.pending_appear = None;
+                s.teleport_pending_until_ms = 0;
+                s.falling_until_ms = 0;
+                s.fall_start_z = None;
+                s.in_water = false;
+                s.liquid_status = l2_geodata_core::LiquidStatus::Dry;
+                s.mount_npc_id = 0;
+            }
+        };
+
+        // 1. Without RDO1: Move clamps at poly 0 rim (x <= 96, never reaches poly 1),
+        //    and ValidatePosition refuses the NO_POLY jump poly 0 -> poly 1.
+        state.geodata.register_test_l2g2_region(20, 18, r_no_rdo1);
+        reset(&mut state, 48, 96, 26);
+        let mut out = Vec::new();
+        let moved_no_rdo1 = start_player_move_to(&mut state, 1, 288, 96, -244, &[], &mut out);
+        if moved_no_rdo1 {
+            let d = state.hot_world.get_entity(pid).unwrap();
+            assert!(
+                d.dest_x <= 104.0 && d.dest_z >= 20.0,
+                "without RDO1, move must clamp at rim, got ({},{},{})",
+                d.dest_x,
+                d.dest_y,
+                d.dest_z
+            );
+        }
+        let _ = state.hot_world.stop_movement(pid);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 288, 96, -244, 0, 0, &mut out);
+        let p = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!((p.x as i32, p.y as i32, p.z as i32), (48, 96, 26));
+
+        // 2. With RDO1: Move to mid-slope NO_POLY B snaps to poly 1, 0 dmg; StopMove accepted;
+        //    reverse Move/ValidatePosition uphill poly 1 -> poly 0 strictly rejected!
+        state.geodata.register_test_l2g2_region(20, 18, r_with);
+        reset(&mut state, 48, 96, 26);
+        out.clear();
+        assert!(start_player_move_to(&mut state, 1, 140, 96, -40, &[], &mut out));
+        let p_dest = state.hot_world.get_entity(pid).unwrap();
+        assert!(p_dest.dest_x >= 255.0 && p_dest.dest_z <= -243.0, "expected snap to poly 1, got ({},{},{})", p_dest.dest_x, p_dest.dest_y, p_dest.dest_z);
+        out.clear();
+        runtime.on_stop_move(&mut state, 1, 288, 96, -244, 0, &mut out);
+        let p_after = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!((p_after.x as i32, p_after.z as i32), (288, -244));
+        assert_eq!(p_after.hp, max_hp);
+
+        out.clear();
+        let moved_up = start_player_move_to(&mut state, 1, 48, 96, 26, &[], &mut out);
+        if moved_up {
+            let d = state.hot_world.get_entity(pid).unwrap();
+            assert!(
+                d.dest_x >= 248.0 && d.dest_z <= -236.0,
+                "uphill move must stay clamped below rim, got ({},{},{})",
+                d.dest_x,
+                d.dest_y,
+                d.dest_z
+            );
+        }
+        let _ = state.hot_world.stop_movement(pid);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 48, 96, 26, 0, 0, &mut out);
+        let p_blocked = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!((p_blocked.x as i32, p_blocked.z as i32), (288, -244));
+
+        // 3. Dry DamagingDrop poly 1 -> poly 2 (340u > 333u) deals fall damage + msg 296.
+        out.clear();
+        assert!(start_player_move_to(&mut state, 1, 528, 96, -584, &[], &mut out));
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 528, 96, -584, 0, 0, &mut out);
+        let p_dmg = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!(p_dmg.hp, max_hp - 340.0);
+        assert_eq!(console_int_messages_in(&out, 1), vec![(296, vec![340])]);
+
+        // 4. Walking down a 400u 20-deg ramp (dx ~ 1099u, dz = -400u in 20 steps of 20u) = 0 dmg.
+        let mut ramp_quads = Vec::new();
+        for i in 0..20 {
+            let x0 = 16.0 + i as f32 * 56.0;
+            let x1 = x0 + 56.0;
+            let z = -(i as f32 * 20.0);
+            ramp_quads.push((x0, 200.0, x1, 264.0, z, 1u8));
+        }
+        let ramp_region = build_test_l2g2_rdo1_region(
+            20,
+            18,
+            -600,
+            &ramp_quads,
+            &[],
+            &[],
+            -4_780.0,
+            -4_680.0,
+        );
+        state.geodata.register_test_l2g2_region(20, 18, ramp_region);
+        reset(&mut state, 40, 232, 26);
+        for i in 1..20 {
+            let x = 40 + i * 56;
+            let z = 26 - i * 20;
+            out.clear();
+            runtime.on_validate_position(&mut state, 1, x, 232, z, 0, 0, &mut out);
+            assert_eq!(state.sessions[&1].fall_start_z, None);
+            assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp);
+            assert!(console_int_messages_in(&out, 1).is_empty());
+        }
+    }
+
+    #[test]
+    fn pilot_v6_real_sites_when_fixture_env_set() {
+        let Ok(fixture) = std::env::var("L2G2_PILOT_V6_FIXTURE") else {
+            return;
+        };
+        let bytes = std::fs::read(&fixture).expect("read L2G2_PILOT_V6_FIXTURE");
+        let region = Arc::new(
+            super::geodata::L2g2Region::from_bytes(&bytes).expect("decode pilot-v6 17_25.l2g2"),
+        );
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("pilot_v6_real_sites");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        state.geodata.register_test_l2g2_region(17, 25, region);
+        let max_hp = 1_000.0_f32;
+        let reset = |st: &mut WorldState, x: i32, y: i32, z: i32| {
+            let _ = st.hot_world.set_vitals(pid, max_hp, max_hp, 100.0, 100.0, 0.0, 0.0);
+            let _ = st.hot_world.set_position(pid, x as f32, y as f32, z as f32);
+            let _ = st.hot_world.stop_movement(pid);
+            if let Some(s) = st.sessions.get_mut(&1) {
+                s.pending_appear = None;
+                s.teleport_pending_until_ms = 0;
+                s.falling_until_ms = 0;
+                s.fall_start_z = None;
+                s.in_water = false;
+                s.liquid_status = l2_geodata_core::LiquidStatus::Dry;
+                s.mount_npc_id = 0;
+            }
+        };
+
+        // Site 1: A -> #991, A -> B (mid-slope NO_POLY) slide cleanly with 0 dmg; B -> A & #991 -> #1800 blocked.
+        reset(&mut state, -96_110, 257_731, -3_296);
+        let mut out = Vec::new();
+        assert!(start_player_move_to(&mut state, 1, -96_302, 257_723, -3_571, &[], &mut out));
+        out.clear();
+        assert!(start_player_move_to(&mut state, 1, -96_155, 257_730, -3_357, &[], &mut out));
+        let dest_b = state.hot_world.get_entity(pid).unwrap();
+        assert!(dest_b.dest_x <= -96_250.0 && dest_b.dest_z <= -3_540.0, "expected B snap to #991, got ({},{},{})", dest_b.dest_x, dest_b.dest_y, dest_b.dest_z);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, dest_b.dest_x as i32, dest_b.dest_y as i32, dest_b.dest_z as i32, 0, 0, &mut out);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp);
+
+        out.clear();
+        assert!(!start_player_move_to(&mut state, 1, -96_110, 257_731, -3_296, &[], &mut out));
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -96_110, 257_731, -3_296, 0, 0, &mut out);
+        assert!(state.hot_world.get_entity(pid).unwrap().x <= -96_250.0);
+
+        reset(&mut state, -96_155, 257_730, -3_357);
+        out.clear();
+        assert!(!start_player_move_to(&mut state, 1, -96_110, 257_731, -3_296, &[], &mut out));
+
+        // Site 3: poly#2555 -> #2547 dry DamagingDrop (>333u) deals fall damage + msg 296.
+        reset(&mut state, -94_616, 258_124, -3_295);
+        out.clear();
+        assert!(start_player_move_to(&mut state, 1, -94_440, 258_128, -3_631, &[], &mut out));
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -94_440, 258_128, -3_631, 0, 0, &mut out);
+        assert!(state.hot_world.get_entity(pid).unwrap().hp < max_hp);
+        assert!(!console_int_messages_in(&out, 1).is_empty());
+
+        // Site 4: WA (tri#155676 NO_POLY) -> WB (poly#4753 RWV1 depth 76u) passes with 0 dmg; WB -> WA blocked.
+        reset(&mut state, -90_816, 246_570, -3_720);
+        out.clear();
+        assert!(start_player_move_to(&mut state, 1, -90_818, 246_454, -3_754, &[], &mut out));
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -90_818, 246_454, -3_754, 0, 0, &mut out);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp);
+        assert!(state.sessions[&1].in_water);
+
+        out.clear();
+        assert!(!start_player_move_to(&mut state, 1, -90_816, 246_570, -3_720, &[], &mut out));
     }
 }
