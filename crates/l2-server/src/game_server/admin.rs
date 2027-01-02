@@ -1579,7 +1579,11 @@ pub(super) fn open_admin_panel(
 
     let raw_html = load_admin_html_live(&state.sim.config.data_dir, world_data, "Admin/main")
         .unwrap_or(Cow::Borrowed("<html><body>Admin panel unavailable.</body></html>"));
-    let html = super::admin_buff::render_admin_main_html(&raw_html, admin_buff_active);
+    let html = super::admin_buff::render_admin_main_html(
+        &raw_html,
+        admin_buff_active,
+        state.sim.admin_buff_bots,
+    );
     send_npc_html(&mut state.sessions, conn_id, char_id as u32, &html, outbound);
 }
 

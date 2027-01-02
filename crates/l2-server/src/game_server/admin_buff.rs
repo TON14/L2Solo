@@ -37,10 +37,14 @@ pub(super) const ADMIN_BUFF_DURATION_SEC: i32 = i32::MAX;
 /// Bypass action and dot-command matching existing `admin.rs` / `interaction.rs` conventions.
 pub(super) const ADMIN_BUFF_BYPASS: &str = "admin-toggle-buff";
 pub(super) const ADMIN_BUFF_COMMAND: &str = ".adminbuff";
+pub(super) const ADMIN_BOT_BUFF_BYPASS: &str = "admin-toggle-bot-buff";
+pub(super) const ADMIN_BOT_BUFF_COMMAND: &str = ".botadminbuff";
 
 /// Placeholders in `data/Html/Admin/main.html` replaced when rendering the panel.
 pub(super) const ADMIN_BUFF_STATE_TOKEN: &str = "%ADMIN_BUFF_STATE%";
 pub(super) const ADMIN_BUFF_COLOR_TOKEN: &str = "%ADMIN_BUFF_COLOR%";
+pub(super) const ADMIN_BOT_BUFF_STATE_TOKEN: &str = "%ADMIN_BOT_BUFF_STATE%";
+pub(super) const ADMIN_BOT_BUFF_COLOR_TOKEN: &str = "%ADMIN_BOT_BUFF_COLOR%";
 pub(super) const ADMIN_BUFF_STATE_ON: &str = "ON";
 pub(super) const ADMIN_BUFF_STATE_OFF: &str = "OFF";
 pub(super) const ADMIN_BUFF_COLOR_ON: &str = "00FF00";
@@ -177,10 +181,50 @@ pub(super) fn mitigate_incoming_damage(raw_dmg: f32) -> f32 {
     scaled.clamp(1.0, ADMIN_BUFF_MAX_INCOMING_HIT) as f32
 }
 
-/// Replaces Admin Buff state/color tokens inside `Admin/main.html` without mutating
-/// the raw cached file returned by `load_admin_html_live`.
-pub(super) fn render_admin_main_html(raw_html: &str, admin_buff_active: bool) -> String {
+/// Returns `true` when world position `(x, y)` falls inside the optional
+/// geodata region filter (`rx_ry`, e.g. `17_25`). `None` matches all regions.
+#[cfg_attr(not(feature = "bots"), allow(dead_code))]
+#[inline]
+pub(super) fn pos_in_bot_buff_region(region: Option<(i32, i32)>, x: f64, y: f64) -> bool {
+    let Some((rx, ry)) = region else {
+        return true;
+    };
+    if !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    let min_i32 = f64::from(i32::MIN);
+    let max_i32 = f64::from(i32::MAX);
+    let fx = x.floor();
+    let fy = y.floor();
+    if !(min_i32..=max_i32).contains(&fx) || !(min_i32..=max_i32).contains(&fy) {
+        return false;
+    }
+    l2_geodata_core::region_x_of(fx as i32) == rx
+        && l2_geodata_core::region_y_of(fy as i32) == ry
+}
+
+/// Returns `true` when Bot Admin Buff is enabled globally and `(x, y)` matches
+/// the configured `adminBuffBotsRegion` filter (if any).
+#[cfg_attr(not(feature = "bots"), allow(dead_code))]
+#[inline]
+pub(super) fn admin_buff_bots_active_at(state: &WorldState, x: f64, y: f64) -> bool {
+    state.sim.admin_buff_bots
+        && pos_in_bot_buff_region(state.sim.config.bot_population.admin_buff_bots_region, x, y)
+}
+
+/// Replaces Admin Buff and Bot Admin Buff state/color tokens inside `Admin/main.html`
+/// without mutating the raw cached file returned by `load_admin_html_live`.
+pub(super) fn render_admin_main_html(
+    raw_html: &str,
+    admin_buff_active: bool,
+    admin_buff_bots_active: bool,
+) -> String {
     let (state_text, color) = if admin_buff_active {
+        (ADMIN_BUFF_STATE_ON, ADMIN_BUFF_COLOR_ON)
+    } else {
+        (ADMIN_BUFF_STATE_OFF, ADMIN_BUFF_COLOR_OFF)
+    };
+    let (bot_state_text, bot_color) = if admin_buff_bots_active {
         (ADMIN_BUFF_STATE_ON, ADMIN_BUFF_COLOR_ON)
     } else {
         (ADMIN_BUFF_STATE_OFF, ADMIN_BUFF_COLOR_OFF)
@@ -188,6 +232,8 @@ pub(super) fn render_admin_main_html(raw_html: &str, admin_buff_active: bool) ->
     raw_html
         .replace(ADMIN_BUFF_STATE_TOKEN, state_text)
         .replace(ADMIN_BUFF_COLOR_TOKEN, color)
+        .replace(ADMIN_BOT_BUFF_STATE_TOKEN, bot_state_text)
+        .replace(ADMIN_BOT_BUFF_COLOR_TOKEN, bot_color)
 }
 
 /// Shared toggle flow for `bypass -h admin-toggle-buff` and `.adminbuff`.
@@ -250,7 +296,7 @@ fn toggle_admin_buff(
             .unwrap_or(std::borrow::Cow::Borrowed(
                 "<html><body>Admin panel unavailable.</body></html>",
             ));
-        let rendered = render_admin_main_html(&raw_html, enable);
+        let rendered = render_admin_main_html(&raw_html, enable, state.sim.admin_buff_bots);
         send_npc_html(&mut state.sessions, conn_id, char_id as u32, &rendered, outbound);
     }
 
@@ -299,6 +345,148 @@ pub(super) fn handle_command_admin_buff(
         return;
     }
     toggle_admin_buff(world_data, store, state, conn_id, false, outbound);
+}
+
+/// Shared toggle flow for `bypass -h admin-toggle-bot-buff` and `.botadminbuff [on|off]`.
+///
+/// Authorization matches `.adminbuff`: requires an in-world session with either an
+/// open `.admin` panel (`active_admin_panel`) or active GM duty (`gm_duty`).
+/// The caller does not need to be alive because the toggle only affects player-bots.
+fn toggle_admin_buff_bots(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    requested: Option<bool>,
+    refresh_panel_html: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some((char_id, actor_name, authorized, was_active, panel_open)) =
+        state.sessions.get(&conn_id).and_then(|s| {
+            if s.phase != ConnPhase::InWorld {
+                return None;
+            }
+            let actor = s.actor.as_ref()?;
+            Some((
+                actor.char_id,
+                actor.name.clone(),
+                s.active_admin_panel || s.gm_duty,
+                state.sim.admin_buff_bots,
+                s.active_admin_panel,
+            ))
+        })
+    else {
+        return;
+    };
+    if !authorized {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+
+    #[cfg(not(feature = "bots"))]
+    {
+        let _ = (store, requested, was_active);
+        state.sim.admin_buff_bots = false;
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        if refresh_panel_html && panel_open {
+            let raw_html =
+                load_admin_html_live(&state.sim.config.data_dir, world_data, "Admin/main")
+                    .unwrap_or(std::borrow::Cow::Borrowed(
+                        "<html><body>Admin panel unavailable.</body></html>",
+                    ));
+            let admin_buff_active = state
+                .sessions
+                .get(&conn_id)
+                .is_some_and(|s| s.admin_buff_active);
+            let rendered = render_admin_main_html(&raw_html, admin_buff_active, false);
+            send_npc_html(&mut state.sessions, conn_id, char_id as u32, &rendered, outbound);
+        }
+        let speak = encode_speak(
+            char_id as i32,
+            CHAT_ALL,
+            &actor_name,
+            "Bot Admin Buff unavailable (bots feature disabled).",
+        );
+        queue_send(&mut state.sessions, conn_id, &speak, outbound);
+        return;
+    }
+
+    #[cfg(feature = "bots")]
+    {
+        let enable = requested.unwrap_or(!was_active);
+        state.sim.admin_buff_bots = enable;
+        let affected = super::bots::sync_admin_buff_bots(world_data, store, state, outbound);
+
+        if refresh_panel_html && panel_open {
+            let raw_html =
+                load_admin_html_live(&state.sim.config.data_dir, world_data, "Admin/main")
+                    .unwrap_or(std::borrow::Cow::Borrowed(
+                        "<html><body>Admin panel unavailable.</body></html>",
+                    ));
+            let admin_buff_active = state
+                .sessions
+                .get(&conn_id)
+                .is_some_and(|s| s.admin_buff_active);
+            let rendered = render_admin_main_html(&raw_html, admin_buff_active, enable);
+            send_npc_html(&mut state.sessions, conn_id, char_id as u32, &rendered, outbound);
+        }
+
+        let scope = match state.sim.config.bot_population.admin_buff_bots_region {
+            Some((rx, ry)) => format!("region {rx}_{ry}"),
+            None => "all regions".to_string(),
+        };
+        let notice = if enable {
+            format!("Bot Admin Buff: ON ({scope}, {affected} bot(s) updated).")
+        } else {
+            format!("Bot Admin Buff: OFF ({scope}, {affected} bot(s) reverted).")
+        };
+        let speak = encode_speak(char_id as i32, CHAT_ALL, &actor_name, &notice);
+        queue_send(&mut state.sessions, conn_id, &speak, outbound);
+    }
+}
+
+/// Handles `bypass -h admin-toggle-bot-buff` (no arguments allowed).
+pub(super) fn handle_bypass_admin_toggle_bot_buff(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if parts.len() != 1 || parts.first().copied() != Some(ADMIN_BOT_BUFF_BYPASS) {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+    toggle_admin_buff_bots(
+        &runtime.world_data,
+        &runtime.store,
+        state,
+        conn_id,
+        None,
+        true,
+        outbound,
+    );
+}
+
+/// Handles `.botadminbuff`, `.botadminbuff on`, and `.botadminbuff off`.
+pub(super) fn handle_command_admin_buff_bots(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    raw_text: &str,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let requested = match raw_text {
+        ADMIN_BOT_BUFF_COMMAND => None,
+        ".botadminbuff on" => Some(true),
+        ".botadminbuff off" => Some(false),
+        _ => {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        }
+    };
+    toggle_admin_buff_bots(world_data, store, state, conn_id, requested, false, outbound);
 }
 
 #[cfg(test)]
@@ -1090,5 +1278,227 @@ mod tests {
         let off_expected_mult = f64::from(MAX_RUN_SPD) / f64::from(off_run);
         assert!((off_mult - off_expected_mult).abs() < 1e-9);
         assert_eq!(off_swim, (50.0 / off_expected_mult).round() as i32);
+    }
+
+    #[test]
+    fn render_admin_main_html_keeps_both_buttons_independent_and_within_limit() {
+        let raw = include_str!("../../../../data/Html/Admin/main.html");
+        for (self_on, bots_on) in [(false, false), (true, false), (false, true), (true, true)] {
+            let rendered = render_admin_main_html(raw, self_on, bots_on);
+            assert!(
+                !rendered.contains("%ADMIN_"),
+                "unreplaced token left in rendered Admin/main.html: self={self_on} bots={bots_on}"
+            );
+            let utf16_bytes = rendered.encode_utf16().count() * 2;
+            assert!(
+                utf16_bytes <= 8192,
+                "rendered Admin/main.html exceeded 8192 UTF-16LE bytes: {utf16_bytes}"
+            );
+            let (sc, st) = if self_on { ("00FF00", "ON") } else { ("FF6666", "OFF") };
+            let (bc, bt) = if bots_on { ("00FF00", "ON") } else { ("FF6666", "OFF") };
+            assert!(rendered.contains(&format!("Admin Buff (single icon, super stats): <font color=\"{sc}\">{st}</font>")));
+            assert!(rendered.contains(&format!("<a action=\"bypass -h admin-toggle-buff\">Admin Buff: {st} (Toggle ON/OFF)</a>")));
+            assert!(rendered.contains(&format!("Bot Admin Buff (player-bots only): <font color=\"{bc}\">{bt}</font>")));
+            assert!(rendered.contains(&format!("<a action=\"bypass -h admin-toggle-bot-buff\">Bot Admin Buff: {bt} (Toggle ON/OFF)</a>")));
+        }
+    }
+
+    #[test]
+    fn pos_in_bot_buff_region_handles_boundaries_negatives_and_non_finite() {
+        // Unfiltered matches all finite and non-finite coords.
+        assert!(pos_in_bot_buff_region(None, -84200.0, 243000.0));
+        assert!(pos_in_bot_buff_region(None, 0.0, 0.0));
+
+        // Region 17_25 spans x in [-98304, -65536), y in [229376, 262144).
+        let ti = Some((17, 25));
+        assert!(pos_in_bot_buff_region(ti, -98304.0, 229376.0));
+        assert!(pos_in_bot_buff_region(ti, -84200.0, 243000.0));
+        assert!(pos_in_bot_buff_region(ti, -65536.1, 262143.9));
+        assert!(!pos_in_bot_buff_region(ti, -98304.1, 229376.0));
+        assert!(!pos_in_bot_buff_region(ti, -65536.0, 243000.0));
+        assert!(!pos_in_bot_buff_region(ti, -84200.0, 229375.9));
+        assert!(!pos_in_bot_buff_region(ti, -84200.0, 262144.0));
+
+        // Non-finite and out-of-range coordinates never wrap into a valid region.
+        assert!(!pos_in_bot_buff_region(ti, f64::NAN, 243000.0));
+        assert!(!pos_in_bot_buff_region(ti, -84200.0, f64::INFINITY));
+        assert!(!pos_in_bot_buff_region(ti, f64::NEG_INFINITY, 243000.0));
+        assert!(!pos_in_bot_buff_region(ti, 1e20, 243000.0));
+        assert!(!pos_in_bot_buff_region(ti, -1e20, 243000.0));
+    }
+
+    fn decode_speak_text(pkt: &[u8]) -> String {
+        assert_eq!(pkt.first().copied(), Some(0x4a), "expected CreatureSay 0x4a");
+        let mut r = PacketReader::new(pkt);
+        let _oid = r.read_d().expect("oid");
+        let _chat_type = r.read_d().expect("chat type");
+        let _speaker = r.read_s().expect("speaker");
+        r.read_s().expect("text")
+    }
+
+    #[test]
+    fn bot_admin_buff_auth_args_independence_and_feature_behavior() {
+        let (_dir, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let gm = spawn_baseline(&runtime, &mut state, 1, "botgm", "BotGmAdmin");
+        let _viewer = spawn_baseline(&runtime, &mut state, 2, "botview", "RegularViewer");
+        state.sim.config.bot_population.admin_buff_bots_region = Some((17, 25));
+
+        // Non-GM caller denied on bypass and dot-commands (and never broadcast as chat).
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.active_admin_panel = false;
+            s.gm_duty = false;
+        }
+        let mut out = Vec::new();
+        runtime.on_html_link(&mut state, 1, "admin-toggle-bot-buff", &mut out);
+        assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+        assert!(!state.sim.admin_buff_bots);
+        assert!(packets_for(&out, 2).is_empty());
+
+        for cmd in [".botadminbuff", ".botadminbuff on", ".botadminbuff off"] {
+            out.clear();
+            runtime.on_speak(&mut state, 1, CHAT_ALL, cmd.to_string(), None, &mut out);
+            assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+            assert!(!state.sim.admin_buff_bots);
+            assert!(packets_for(&out, 2).is_empty());
+        }
+
+        // Open panel and verify malformed/extra args are rejected even for GM.
+        out.clear();
+        open_admin_panel(&runtime.world_data, &mut state, 1, &mut out);
+        let init_html = decode_npc_html(
+            packets_for(&out, 1).iter().find(|p| p[0] == 0x0f).expect("initial Admin/main"),
+        );
+        assert!(!init_html.contains("%ADMIN_"));
+        assert!(init_html.contains("Bot Admin Buff: OFF (Toggle ON/OFF)"));
+
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "admin-toggle-bot-buff on", &mut out);
+        assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+        for bad in [
+            ".botadminbuff foo",
+            ".botadminbuff on extra",
+            ".botadminbuff off extra",
+            ".botadminbuff  on",
+            ".botadminbuff ON",
+        ] {
+            out.clear();
+            runtime.on_speak(&mut state, 1, CHAT_ALL, bad.to_string(), None, &mut out);
+            assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+        }
+
+        // GM does not need to be alive to toggle Bot Admin Buff.
+        let _ = state.hot_world.set_flags(gm as u32, super::super::FLAG_REAL_PLAYER);
+
+        #[cfg(feature = "bots")]
+        {
+            // Toggle Button 2 ON via bypass -> Button 1 stays OFF; viewer player unaffected.
+            out.clear();
+            runtime.on_html_link(&mut state, 1, "admin-toggle-bot-buff", &mut out);
+            assert!(state.sim.admin_buff_bots);
+            assert!(!state.sessions[&1].admin_buff_active);
+            assert!(!state.sessions[&2].admin_buff_active);
+            let html_after = decode_npc_html(
+                packets_for(&out, 1).iter().find(|p| p[0] == 0x0f).expect("refreshed Admin/main"),
+            );
+            assert!(html_after.contains("Admin Buff: OFF (Toggle ON/OFF)"));
+            assert!(html_after.contains("Bot Admin Buff: ON (Toggle ON/OFF)"));
+            assert!(html_after.contains("color=\"00FF00\">ON</font>"));
+
+            // `bypass -h html Admin/main` preserves both live states.
+            out.clear();
+            runtime.on_html_link(&mut state, 1, "html Admin/main", &mut out);
+            let html_main = decode_npc_html(
+                packets_for(&out, 1).iter().find(|p| p[0] == 0x0f).expect("Admin/main"),
+            );
+            assert!(html_main.contains("Admin Buff: OFF (Toggle ON/OFF)"));
+            assert!(html_main.contains("Bot Admin Buff: ON (Toggle ON/OFF)"));
+
+            // Toggle Button 1 ON while alive -> Button 2 stays ON in refreshed HTML.
+            let _ = state
+                .hot_world
+                .set_flags(gm as u32, super::super::FLAG_ALIVE | super::super::FLAG_REAL_PLAYER);
+            out.clear();
+            runtime.on_html_link(&mut state, 1, "admin-toggle-buff", &mut out);
+            assert!(state.sessions[&1].admin_buff_active);
+            assert!(state.sim.admin_buff_bots);
+            let html_both_on = decode_npc_html(
+                packets_for(&out, 1).iter().find(|p| p[0] == 0x0f).expect("both ON Admin/main"),
+            );
+            assert!(html_both_on.contains("Admin Buff: ON (Toggle ON/OFF)"));
+            assert!(html_both_on.contains("Bot Admin Buff: ON (Toggle ON/OFF)"));
+
+            // `.botadminbuff off` (idempotent), `.botadminbuff on` (idempotent), bare toggle OFF.
+            out.clear();
+            runtime.on_speak(&mut state, 1, CHAT_ALL, ".botadminbuff off".to_string(), None, &mut out);
+            assert!(!state.sim.admin_buff_bots);
+            assert!(state.sessions[&1].admin_buff_active, "Button 1 must stay independent");
+            let notice_off = decode_speak_text(
+                packets_for(&out, 1).iter().find(|p| p[0] == 0x4a).expect("Speak OFF"),
+            );
+            assert!(
+                notice_off.starts_with("Bot Admin Buff: OFF (region 17_25,"),
+                "unexpected OFF notice: {notice_off:?}"
+            );
+
+            out.clear();
+            runtime.on_speak(&mut state, 1, CHAT_ALL, ".botadminbuff off".to_string(), None, &mut out);
+            assert!(!state.sim.admin_buff_bots);
+
+            out.clear();
+            runtime.on_speak(&mut state, 1, CHAT_ALL, ".botadminbuff on".to_string(), None, &mut out);
+            assert!(state.sim.admin_buff_bots);
+            let notice_on = decode_speak_text(
+                packets_for(&out, 1).iter().find(|p| p[0] == 0x4a).expect("Speak ON"),
+            );
+            assert!(
+                notice_on.starts_with("Bot Admin Buff: ON (region 17_25,"),
+                "unexpected ON notice: {notice_on:?}"
+            );
+
+            out.clear();
+            runtime.on_speak(&mut state, 1, CHAT_ALL, ".botadminbuff on".to_string(), None, &mut out);
+            assert!(state.sim.admin_buff_bots);
+
+            out.clear();
+            runtime.on_speak(&mut state, 1, CHAT_ALL, ".botadminbuff".to_string(), None, &mut out);
+            assert!(!state.sim.admin_buff_bots);
+        }
+
+        #[cfg(not(feature = "bots"))]
+        {
+            out.clear();
+            runtime.on_html_link(&mut state, 1, "admin-toggle-bot-buff", &mut out);
+            assert!(!state.sim.admin_buff_bots);
+            let pkts = packets_for(&out, 1);
+            assert!(pkts.iter().any(|p| p[0] == 0x25), "ActionFailed when bots disabled");
+            let html_after = decode_npc_html(
+                pkts.iter().find(|p| p[0] == 0x0f).expect("refreshed Admin/main"),
+            );
+            assert!(!html_after.contains("%ADMIN_"));
+            assert!(html_after.contains("Bot Admin Buff: OFF (Toggle ON/OFF)"));
+            assert!(html_after.contains("color=\"FF6666\">OFF</font>"));
+            let notice_disabled = decode_speak_text(
+                pkts.iter().find(|p| p[0] == 0x4a).expect("Speak disabled"),
+            );
+            assert_eq!(
+                notice_disabled,
+                "Bot Admin Buff unavailable (bots feature disabled)."
+            );
+
+            out.clear();
+            runtime.on_speak(&mut state, 1, CHAT_ALL, ".botadminbuff on".to_string(), None, &mut out);
+            assert!(!state.sim.admin_buff_bots);
+            let cmd_pkts = packets_for(&out, 1);
+            assert!(cmd_pkts.iter().any(|p| p[0] == 0x25));
+            let notice_cmd_disabled = decode_speak_text(
+                cmd_pkts.iter().find(|p| p[0] == 0x4a).expect("Speak disabled on dot cmd"),
+            );
+            assert_eq!(
+                notice_cmd_disabled,
+                "Bot Admin Buff unavailable (bots feature disabled)."
+            );
+        }
     }
 }

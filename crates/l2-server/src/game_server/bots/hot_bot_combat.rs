@@ -580,6 +580,7 @@ fn step_bot_party_follow(
     bot_loc: BotPveLocSnap,
     anchor: &BotOnlyPartyAnchor,
     cached_run_speed: i32,
+    cached_admin_buffed: bool,
     epoch_now: u64,
     outbound: &mut Vec<OutboundCmd>,
     budget: &mut BotPveBudget,
@@ -628,7 +629,11 @@ fn step_bot_party_follow(
         }
         return;
     }
-    let speed = f64::from(cached_run_speed).clamp(80.0, 260.0);
+    let speed = if cached_admin_buffed {
+        f64::from(cached_run_speed)
+    } else {
+        f64::from(cached_run_speed).clamp(80.0, 260.0)
+    };
     let dt_sec = if last_step_ms > 0 {
         ((epoch_now.saturating_sub(last_step_ms)) as f64 / 1_000.0)
             .clamp(0.01, PVE_MAX_STEP_DT_SEC)
@@ -1374,7 +1379,12 @@ fn select_mob_target(
                 bot_p_atk: cached.p_atk,
                 bot_m_atk: cached.m_atk,
                 bot_p_def: cached.p_def,
-                bot_max_hp: bot.max_hp.max(1.0),
+                bot_max_hp: state
+                    .hot_world
+                    .get_entity(bot_entity)
+                    .map(|s| f64::from(s.max_hp))
+                    .unwrap_or(bot.max_hp)
+                    .max(1.0),
                 npc_p_atk: npc.template.p_atk.max(1.0),
                 npc_p_def: npc.template.p_def.max(1.0),
                 npc_m_def: npc.template.m_def.max(1.0),
@@ -1514,22 +1524,32 @@ fn sync_bot_level_up_vitals(
         }
     };
     if let Some((max_hp, max_mp, max_cp)) = leveled_vitals {
+        let admin_buffed = state
+            .sim
+            .living
+            .bot_visibility
+            .is_tracked_admin_buffed(bot_id);
+        let (eff_max_hp, eff_max_mp, eff_max_cp) = if admin_buffed {
+            crate::game_server::admin_buff::apply_admin_buff_vitals(max_hp, max_mp, max_cp)
+        } else {
+            (max_hp, max_mp, max_cp)
+        };
         state
             .sim
             .living
             .bot_visibility
-            .set_tracked_cp(bot_id, max_cp, max_cp);
+            .set_tracked_cp(bot_id, eff_max_cp, eff_max_cp);
         // Drop cached BotActorView so combat picks upgraded class skills/passives
         // and sync_visible_bots rebuilds & broadcasts fresh CharInfo.
         state.sim.living.bot_visibility.invalidate_view(bot_id);
         let _ = state.hot_world.set_vitals(
             bot_id as u32,
-            max_hp as f32,
-            max_hp as f32,
-            max_mp as f32,
-            max_mp as f32,
-            max_cp as f32,
-            max_cp as f32,
+            eff_max_hp as f32,
+            eff_max_hp as f32,
+            eff_max_mp as f32,
+            eff_max_mp as f32,
+            eff_max_cp as f32,
+            eff_max_cp as f32,
         );
     }
 }
@@ -1652,12 +1672,21 @@ fn resolve_bot_pending_support(
             broadcast_bot_packet_in_state(state, bot_id, &launched, outbound);
             if let Ok(eid) = u32::try_from(pending.target_id) {
                 let now_i64 = epoch_now as i64;
+                let target_buffed = state
+                    .sim
+                    .living
+                    .bot_visibility
+                    .is_tracked_admin_buffed(pending.target_id);
                 let restored = if let Some(&bidx) = state.sim.living.by_id.get(&pending.target_id) {
                     let bot = &mut state.sim.living.bots[bidx];
                     bot.dead = false;
                     bot.respawn_at_ms = 0;
-                    bot.hp = (bot.max_hp * BOT_PARTY_RESURRECT_RESTORE_FRAC).clamp(1.0, bot.max_hp.max(1.0));
-                    bot.mp = (bot.max_mp * BOT_PARTY_RESURRECT_RESTORE_FRAC).clamp(0.0, bot.max_mp.max(1.0));
+                    let base_hp = (bot.max_hp * BOT_PARTY_RESURRECT_RESTORE_FRAC)
+                        .clamp(1.0, bot.max_hp.max(1.0));
+                    let base_mp = (bot.max_mp * BOT_PARTY_RESURRECT_RESTORE_FRAC)
+                        .clamp(0.0, bot.max_mp.max(1.0));
+                    bot.hp = base_hp;
+                    bot.mp = base_mp;
                     let loc = (bot.loc_x, bot.loc_y, bot.loc_z);
                     bot.target_x = loc.0;
                     bot.target_y = loc.1;
@@ -1671,9 +1700,33 @@ fn resolve_bot_pending_support(
                 } else {
                     None
                 };
-                if let Some((hp, max_hp, mp, max_mp)) = restored {
+                if let Some((base_hp, base_max_hp, base_mp, base_max_mp)) = restored {
                     if let Some(snap) = state.hot_world.get_entity(eid) {
+                        let (hp, max_hp, mp, max_mp) = if target_buffed {
+                            let eff_hp = f64::from(snap.max_hp).max(base_max_hp);
+                            let eff_mp = f64::from(snap.max_mp).max(base_max_mp);
+                            (
+                                (eff_hp * BOT_PARTY_RESURRECT_RESTORE_FRAC).clamp(1.0, eff_hp),
+                                eff_hp,
+                                (eff_mp * BOT_PARTY_RESURRECT_RESTORE_FRAC).clamp(0.0, eff_mp),
+                                eff_mp,
+                            )
+                        } else {
+                            (base_hp, base_max_hp, base_mp, base_max_mp)
+                        };
                         let _ = state.hot_world.set_flags(eid, snap.flags | FLAG_ALIVE);
+                        if target_buffed {
+                            let (hp_r, mp_r, cp_r) =
+                                crate::game_server::admin_buff::apply_admin_buff_regen(0.0, 0.0, 0.0);
+                            let _ = state
+                                .hot_world
+                                .set_regen(eid, hp_r as f32, mp_r as f32, cp_r as f32);
+                            super::bot_visibility::set_bot_move_speed(
+                                &mut state.hot_world,
+                                eid,
+                                crate::game_server::admin_buff::ADMIN_BUFF_RUN_SPEED as f32,
+                            );
+                        }
                         let _ = state.hot_world.set_vitals(
                             eid,
                             hp as f32,
@@ -2883,6 +2936,7 @@ fn tick_single_bot_pve(
                 bot_loc,
                 anchor,
                 cached.run_speed,
+                cached.admin_buffed,
                 epoch_now,
                 outbound,
                 budget,
@@ -2995,6 +3049,7 @@ fn tick_single_bot_pve(
                 bot_loc,
                 anchor,
                 cached.run_speed,
+                cached.admin_buffed,
                 epoch_now,
                 outbound,
                 budget,
@@ -3141,8 +3196,8 @@ fn tick_single_bot_pve(
         let new_hp = (hp_now + max_hp * PVE_REST_HP_REGEN_FRAC_PER_S * dt_sec).min(max_hp);
         let new_mp = (mp_now + max_mp * PVE_REST_MP_REGEN_FRAC_PER_S * dt_sec).min(max_mp);
         if let Some(bot) = state.sim.living.bots.get_mut(idx) {
-            bot.hp = new_hp;
-            bot.mp = new_mp;
+            bot.hp = new_hp.min(bot.max_hp);
+            bot.mp = new_mp.min(bot.max_mp);
         }
         // Returns false only if entity despawned concurrently; bot state remains authoritative.
         let _ = state.hot_world.set_vitals(
@@ -3314,6 +3369,7 @@ fn tick_single_bot_pve(
                                 bot_loc,
                                 anchor,
                                 cached.run_speed,
+                                cached.admin_buffed,
                                 epoch_now,
                                 outbound,
                                 budget,
@@ -3352,6 +3408,7 @@ fn tick_single_bot_pve(
                         bot_loc,
                         anchor,
                         cached.run_speed,
+                        cached.admin_buffed,
                         epoch_now,
                         outbound,
                         budget,
@@ -5096,6 +5153,7 @@ mod tests {
             weapon_kind: l2_hot_combat_core::WeaponKind::Sword,
             weapon_grade_flag: 0,
             skill: None,
+            admin_buffed: false,
         };
         state
             .npc_world
@@ -8720,5 +8778,92 @@ mod tests {
             None,
             "BA-09: select_mob_target must reject mobs behind a solid wall"
         );
+    }
+
+    #[test]
+    fn bot_only_party_follow_bypasses_260_cap_only_when_admin_buffed() {
+        let (_dir, runtime) = crate::game_server::admin::tests::setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let x = -84_200;
+        let y = 243_000;
+        let z = -3_728;
+        let (bot_id, idx) = spawn_hot_party_bot(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            882_001,
+            0,
+            20,
+            (x, y, z),
+            Some("bp_spd"),
+            "hunting",
+            1,
+        );
+        let anchor = BotOnlyPartyAnchor {
+            party_id: "bp_spd".to_string(),
+            leader_id: 882_000,
+            leader_alive: true,
+            is_follower: true,
+            x: f64::from(x + 2_000),
+            y: f64::from(y),
+            z: f64::from(z),
+        };
+        let bot_loc = BotPveLocSnap {
+            loc_x: x,
+            loc_y: y,
+            loc_z: z,
+            level: 20,
+            max_hp: 500.0,
+        };
+        let mut budget = BotPveBudget::unlimited();
+        let mut out = Vec::new();
+        // Unbuffed with cached_run_speed = 500 stays clamped at 260 u/s.
+        state
+            .sim
+            .living
+            .bot_visibility
+            .pve
+            .entry(bot_id)
+            .or_default()
+            .last_move_step_ms = 10_000;
+        step_bot_party_follow(
+            &mut state,
+            bot_id,
+            idx,
+            bot_loc,
+            &anchor,
+            500,
+            false,
+            10_250,
+            &mut out,
+            &mut budget,
+        );
+        let unbuffed_dx = state.sim.living.bots[idx].loc_x - x;
+        assert_eq!(unbuffed_dx, 65, "260 u/s * 0.25s = 65u when not admin-buffed");
+
+        // Reset position and pass cached_admin_buffed = true -> moves at 500 u/s.
+        state.sim.living.bots[idx].loc_x = x;
+        state
+            .sim
+            .living
+            .bot_visibility
+            .pve
+            .entry(bot_id)
+            .or_default()
+            .last_move_step_ms = 10_250;
+        step_bot_party_follow(
+            &mut state,
+            bot_id,
+            idx,
+            bot_loc,
+            &anchor,
+            500,
+            true,
+            10_500,
+            &mut out,
+            &mut budget,
+        );
+        let buffed_dx = state.sim.living.bots[idx].loc_x - x;
+        assert_eq!(buffed_dx, 125, "500 u/s * 0.25s = 125u when admin-buffed");
     }
 }

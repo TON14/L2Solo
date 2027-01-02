@@ -692,6 +692,16 @@ mod imp {
     }
 
     #[inline]
+    pub(in crate::game_server) fn sync_admin_buff_bots(
+        world_data: &LoadedWorldData,
+        store: &Arc<Mutex<WorldStore>>,
+        state: &mut WorldState,
+        outbound: &mut Vec<OutboundCmd>,
+    ) -> usize {
+        bot_visibility::sync_admin_buff_bots(world_data, store, state, outbound)
+    }
+
+    #[inline]
     pub(in crate::game_server) fn collect_observer_overlay(
         state: &WorldState,
         world: &LoadedWorldData,
@@ -919,9 +929,9 @@ mod imp {
         let cached_run_speed = living
             .bot_visibility
             .view_pve_snapshot(char_id)
-            .map(|v| f64::from(v.run_speed))
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .map(|v| v.clamp(80.0, 260.0));
+            .map(|v| (f64::from(v.run_speed), v.admin_buffed))
+            .filter(|(v, _)| v.is_finite() && *v > 0.0)
+            .map(|(v, buffed)| if buffed { v } else { v.clamp(80.0, 260.0) });
         let next_path_ms = living
             .bot_visibility
             .companion_next_path_ms
@@ -1479,9 +1489,20 @@ mod imp {
         fallback_cp: f64,
     ) -> Option<(usize, i64, f64, f64)> {
         let bot_i64 = i64::from(target_id);
+        if state.char_to_conn.contains_key(&bot_i64) {
+            return None;
+        }
         let &idx = state.sim.living.by_id.get(&bot_i64)?;
         let bot = &state.sim.living.bots[idx];
         if bot.dead {
+            return None;
+        }
+        let (x, y) = state
+            .hot_world
+            .get_entity(target_id)
+            .map(|s| (f64::from(s.x), f64::from(s.y)))
+            .unwrap_or((f64::from(bot.loc_x), f64::from(bot.loc_y)));
+        if crate::game_server::admin_buff::admin_buff_bots_active_at(state, x, y) {
             return None;
         }
         let cp = bot_visibility::bot_tracked_cp(state, bot_i64).unwrap_or(fallback_cp);
@@ -1673,6 +1694,17 @@ mod imp {
         _outbound: &mut Vec<OutboundCmd>,
     ) -> bool {
         false
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(in crate::game_server) fn sync_admin_buff_bots(
+        _world_data: &LoadedWorldData,
+        _store: &Arc<Mutex<WorldStore>>,
+        _state: &mut WorldState,
+        _outbound: &mut Vec<OutboundCmd>,
+    ) -> usize {
+        0
     }
 
     #[inline]

@@ -211,6 +211,7 @@ impl BotVisibility {
             weapon_kind: v.view.combat.weapon_kind,
             weapon_grade_flag: v.weapon_grade_flag,
             skill: v.skill,
+            admin_buffed: v.admin_buffed,
         })
     }
 
@@ -291,6 +292,10 @@ impl BotVisibility {
         self.tracked.get(&bot_id).and_then(|t| t.last_target)
     }
 
+    pub(super) fn is_tracked_admin_buffed(&self, bot_id: i64) -> bool {
+        self.tracked.get(&bot_id).is_some_and(|t| t.admin_buffed)
+    }
+
     #[cfg(test)]
     pub(super) fn insert_test_tracked(&mut self, bot_id: i64) {
         self.tracked.insert(
@@ -304,6 +309,7 @@ impl BotVisibility {
                 cp: 0.0,
                 max_cp: 0.0,
                 last_geo_snap_epoch: 0,
+                admin_buffed: false,
             },
         );
     }
@@ -373,6 +379,7 @@ struct BotTrack {
     cp: f64,
     max_cp: f64,
     last_geo_snap_epoch: u32,
+    admin_buffed: bool,
 }
 
 /// One bot's persisted inputs fetched in a single locked batch for view rebuild.
@@ -388,6 +395,7 @@ pub(super) struct BotActorView {
     pub weapon_grade_flag: u8,
     pub skill: Option<BotCombatSkill>,
     pub support_skills: BotSupportSkills,
+    pub admin_buffed: bool,
 }
 
 #[derive(Clone, Default)]
@@ -445,6 +453,7 @@ pub(super) struct BotPveActorSnap {
     pub weapon_kind: l2_hot_combat_core::WeaponKind,
     pub weapon_grade_flag: u8,
     pub skill: Option<BotCombatSkill>,
+    pub admin_buffed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1423,11 +1432,145 @@ fn build_bot_support_skills(
     }
 }
 
+fn apply_admin_buff_to_bot_view(
+    view: &mut PlayerActorView,
+    world: &LoadedWorldData,
+    class_id: u32,
+) {
+    let base_atk_spd = world
+        .static_world
+        .get_class_template(class_id)
+        .or_else(|| world.static_world.get_class_template(0))
+        .map(|t| t.atk_spd)
+        .unwrap_or(300.0);
+    crate::game_server::admin_buff::apply_admin_buff_combat_stats(&mut view.combat, base_atk_spd);
+    let (hp_regen, mp_regen, cp_regen) = crate::game_server::admin_buff::apply_admin_buff_regen(
+        view.hp_regen_per_s,
+        view.mp_regen_per_s,
+        view.cp_regen_per_s,
+    );
+    view.hp_regen_per_s = hp_regen;
+    view.mp_regen_per_s = mp_regen;
+    view.cp_regen_per_s = cp_regen;
+    view.atk_spd = view.combat.atk_spd;
+    view.cast_spd = view.combat.cast_spd;
+    view.run_speed = view.combat.run_speed;
+    view.walk_speed = view.combat.walk_speed;
+    view.swim_speed = view.combat.swim_speed;
+    view.atk_spd_mult = view.combat.atk_spd_mult;
+    let (active_collective, active_base) = if view.walking {
+        (view.combat.walk_speed_raw, f64::from(view.base_walk_speed))
+    } else {
+        (view.combat.run_speed_raw, f64::from(view.base_run_speed))
+    };
+    let raw_mult = if active_base > 0.0 && active_collective >= 0.0 {
+        active_collective / active_base
+    } else {
+        1.0
+    };
+    view.move_mult = if raw_mult.is_finite() && raw_mult >= 0.0 {
+        raw_mult
+    } else {
+        1.0
+    };
+}
+
+fn bot_effective_max_vitals(
+    bot: &BotState,
+    base_max_cp: f64,
+    admin_buffed: bool,
+) -> (f64, f64, f64) {
+    if admin_buffed {
+        crate::game_server::admin_buff::apply_admin_buff_vitals(
+            bot.max_hp,
+            bot.max_mp,
+            base_max_cp,
+        )
+    } else {
+        (bot.max_hp.max(1.0), bot.max_mp.max(1.0), base_max_cp.max(0.0))
+    }
+}
+
+fn bot_effective_regen(
+    cached: Option<&BotActorView>,
+    alive: bool,
+    admin_buffed: bool,
+) -> (f32, f32, f32) {
+    if !alive || !admin_buffed {
+        return (0.0, 0.0, 0.0);
+    }
+    let (base_hp, base_mp, base_cp) = cached
+        .map(|v| {
+            (
+                v.view.hp_regen_per_s,
+                v.view.mp_regen_per_s,
+                v.view.cp_regen_per_s,
+            )
+        })
+        .unwrap_or((0.0, 0.0, 0.0));
+    let (hp_r, mp_r, cp_r) =
+        crate::game_server::admin_buff::apply_admin_buff_regen(base_hp, base_mp, base_cp);
+    (hp_r as f32, mp_r as f32, cp_r as f32)
+}
+
+#[inline]
+fn bot_effective_move_speed(alive: bool, admin_buffed: bool) -> f32 {
+    if alive && admin_buffed {
+        crate::game_server::admin_buff::ADMIN_BUFF_RUN_SPEED as f32
+    } else {
+        0.0
+    }
+}
+
+pub(super) fn set_bot_move_speed(
+    hot_world: &mut l2_hot_world_core::HotWorldEngine,
+    entity_id: u32,
+    move_speed: f32,
+) {
+    let Some(snap) = hot_world.get_entity(entity_id) else {
+        return;
+    };
+    if (snap.move_speed - move_speed).abs() <= f32::EPSILON {
+        return;
+    }
+    let (hp_regen, mp_regen, cp_regen) = hot_world.get_regen(entity_id).unwrap_or((0.0, 0.0, 0.0));
+    let _ = hot_world.upsert_entity(EntitySpec {
+        entity_id: snap.entity_id,
+        flags: snap.flags,
+        hp: snap.hp,
+        max_hp: snap.max_hp,
+        mp: snap.mp,
+        max_mp: snap.max_mp,
+        cp: snap.cp,
+        max_cp: snap.max_cp,
+        hp_regen,
+        mp_regen,
+        cp_regen,
+        x: snap.x,
+        y: snap.y,
+        z: snap.z,
+        move_speed,
+        aggro_radius: snap.aggro_radius,
+        aggro_eligible_at_ms: 0,
+        lod_tier: snap.lod_tier,
+    });
+}
+
+fn recompute_bot_leg_speed(bot: &mut BotState, now_ms: i64, run_speed: Option<f64>) {
+    if !bot.dead
+        && bot.move_ends_ms > now_ms
+        && (bot.target_x != bot.loc_x || bot.target_y != bot.loc_y)
+    {
+        super::living_world::start_bot_leg_with_speed(bot, now_ms, run_speed);
+    }
+}
+
 fn build_bot_view_from(
     bot: &BotState,
     world: &LoadedWorldData,
     db_char: Option<CharacterRecord>,
     skills: &[(i32, i32, bool)],
+    admin_buff_active: bool,
 ) -> BotActorView {
     let mut ch = db_char.unwrap_or_else(|| fallback_character(bot, world));
     ch.level = bot.level.max(1);
@@ -1464,6 +1607,9 @@ fn build_bot_view_from(
     view.private_store_type = 0;
     view.seated = false;
     view.abnormal_mask = 0;
+    if admin_buff_active {
+        apply_admin_buff_to_bot_view(&mut view, world, bot.class_id);
+    }
     let weapon_grade_flag = super::super::shots::actor_weapon_grade_flag(world, &view);
     let gear = super::super::skill_requirements::GearRequirementContext::from_actor(world, &view);
     let skill = pick_bot_combat_skill(world, skills, bot, Some(&gear));
@@ -1473,6 +1619,7 @@ fn build_bot_view_from(
         weapon_grade_flag,
         skill,
         support_skills,
+        admin_buffed: admin_buff_active,
     }
 }
 
@@ -1480,11 +1627,11 @@ fn build_bot_view_from(
 fn build_bot_view(bot: &BotState, world: &LoadedWorldData, store: &WorldStore) -> BotActorView {
     let db_char = store.character_by_id(bot.id);
     let skills = store.skills_for_character(bot.id);
-    build_bot_view_from(bot, world, db_char, &skills)
+    build_bot_view_from(bot, world, db_char, &skills, false)
 }
 
 pub(super) fn build_bot_view_no_store(bot: &BotState, world: &LoadedWorldData) -> BotActorView {
-    build_bot_view_from(bot, world, None, &[])
+    build_bot_view_from(bot, world, None, &[], false)
 }
 
 fn bot_target_radius(state: &WorldState, bot_id: i64) -> f64 {
@@ -1595,6 +1742,7 @@ pub(in crate::game_server) fn seed_bot_with_tracked_cp_for_test(
             cp: tracked_cp,
             max_cp: tracked_cp,
             last_geo_snap_epoch: 0,
+            admin_buffed: false,
         },
     );
 }
@@ -1970,7 +2118,14 @@ pub(super) fn bot_vitals_packet(state: &WorldState, bot_id: i64) -> Option<Vec<u
         .bot_visibility
         .tracked
         .get(&bot_id)
-        .map(|t| (t.cp, t.max_cp))
+        .map(|t| {
+            if t.admin_buffed {
+                snap.map(|s| (f64::from(s.cp), f64::from(s.max_cp)))
+                    .unwrap_or((t.cp, t.max_cp))
+            } else {
+                (t.cp, t.max_cp)
+            }
+        })
         .unwrap_or((0.0, 0.0));
     Some(build_vitals_status_update(
         bot_id as i32,
@@ -2208,7 +2363,17 @@ pub(super) fn apply_damage_to_bot(
         return 0;
     }
     let epoch_now = state.epoch_now_ms().max(0) as u64;
-    let dmg = f64::from(damage.max(0));
+    let dmg = if crate::game_server::admin_buff::admin_buff_bots_active_at(
+        state,
+        f64::from(snap.x),
+        f64::from(snap.y),
+    ) {
+        f64::from(crate::game_server::admin_buff::mitigate_incoming_damage(
+            damage.max(0) as f32,
+        ))
+    } else {
+        f64::from(damage.max(0))
+    };
     let attacker_playable =
         attacker_id != bot_id && state.char_to_conn.contains_key(&i64::from(attacker_id));
     let (cp_now, max_cp) = state
@@ -2217,7 +2382,13 @@ pub(super) fn apply_damage_to_bot(
         .bot_visibility
         .tracked
         .get(&bot_i64)
-        .map(|t| (t.cp, t.max_cp))
+        .map(|t| {
+            if t.admin_buffed {
+                (f64::from(snap.cp).min(t.max_cp).max(0.0), t.max_cp)
+            } else {
+                (t.cp, t.max_cp)
+            }
+        })
         .unwrap_or((f64::from(snap.cp), f64::from(snap.max_cp)));
     let cp_absorbed = if attacker_playable && cp_now > 0.0 {
         dmg.min(cp_now)
@@ -2271,6 +2442,8 @@ pub(super) fn apply_damage_to_bot(
             bot_id,
             snap.flags & !(FLAG_ALIVE | l2_hot_world_core::FLAG_COMBAT),
         );
+        let _ = state.hot_world.set_regen(bot_id, 0.0, 0.0, 0.0);
+        set_bot_move_speed(&mut state.hot_world, bot_id, 0.0);
         let _ = state.hot_world.set_vitals(
             bot_id,
             0.0,
@@ -3114,6 +3287,8 @@ pub(super) fn sync_visible_bots(
             decisions[m_idx] = true;
         }
     }
+    let admin_buff_bots_on = sim.admin_buff_bots;
+    let admin_buff_region = sim.config.bot_population.admin_buff_bots_region;
     let LivingWorld {
         bots,
         by_id,
@@ -3122,15 +3297,22 @@ pub(super) fn sync_visible_bots(
         bot_visibility,
         ..
     } = &mut sim.living;
-    // Rebuild actor views only for newly tracked or level/clan/class-changed bots.
-    let mut rebuild: Vec<usize> = Vec::new();
+    // Rebuild actor views only for newly tracked or level/clan/class/admin-buff-changed bots.
+    let mut rebuild: Vec<(usize, bool)> = Vec::new();
     for (idx, bot) in bots.iter().enumerate() {
         if !decisions[idx] {
             continue;
         }
+        let want_buff = admin_buff_bots_on
+            && crate::game_server::admin_buff::pos_in_bot_buff_region(
+                admin_buff_region,
+                f64::from(bot.loc_x),
+                f64::from(bot.loc_y),
+            );
         let needs_view = match bot_visibility.views.get(&bot.id) {
             Some(cached) => {
-                cached.view.level != bot.level
+                cached.admin_buffed != want_buff
+                    || cached.view.level != bot.level
                     || cached.view.clan_id != bot.clan_id
                     || cached.view.class_id
                         != i32::try_from(bot.class_id).unwrap_or(cached.view.class_id)
@@ -3145,13 +3327,13 @@ pub(super) fn sync_visible_bots(
             None => true,
         };
         if needs_view {
-            rebuild.push(idx);
+            rebuild.push((idx, want_buff));
         }
     }
-    // Bots already known to viewers whose view is rebuilt (clan/level/class change)
+    // Bots already known to viewers whose view is rebuilt (clan/level/class/admin-buff change)
     // or whose Noblesse/Hero flags flipped get a fresh CharInfo + RelationChanged.
     let mut updated_views: std::collections::HashSet<i64> = std::collections::HashSet::new();
-    for &idx in &rebuild {
+    for &(idx, _) in &rebuild {
         let bot = &bots[idx];
         if bot_visibility.tracked.contains_key(&bot.id) {
             updated_views.insert(bot.id);
@@ -3176,34 +3358,42 @@ pub(super) fn sync_visible_bots(
     if !rebuild.is_empty() {
         // Fetch character records + skills in one locked batch, then build the
         // views after releasing the store lock (no per-bot store lock in sync).
-        let fetched: Option<Vec<BotViewSource>> = store.lock().ok().map(|st| {
+        let fetched: Option<Vec<(BotViewSource, bool)>> = store.lock().ok().map(|st| {
             rebuild
                 .iter()
-                .map(|&idx| {
+                .map(|&(idx, want_buff)| {
                     let bot = &bots[idx];
-                    BotViewSource {
-                        idx,
-                        character: st.character_by_id(bot.id),
-                        skills: st.skills_for_character(bot.id),
-                    }
+                    (
+                        BotViewSource {
+                            idx,
+                            character: st.character_by_id(bot.id),
+                            skills: st.skills_for_character(bot.id),
+                        },
+                        want_buff,
+                    )
                 })
                 .collect()
         });
         match fetched {
             Some(rows) => {
-                for source in rows {
+                for (source, want_buff) in rows {
                     let bot = &bots[source.idx];
-                    let mut view =
-                        build_bot_view_from(bot, world_data, source.character, &source.skills);
+                    let mut view = build_bot_view_from(
+                        bot,
+                        world_data,
+                        source.character,
+                        &source.skills,
+                        want_buff,
+                    );
                     view.view.is_noble = olympiad.noblesse_chars.contains(&bot.id);
                     view.view.is_hero = olympiad.active_heroes.contains(&bot.id);
                     bot_visibility.views.insert(bot.id, view);
                 }
             }
             None => {
-                for &idx in &rebuild {
+                for &(idx, want_buff) in &rebuild {
                     let bot = &bots[idx];
-                    let mut view = build_bot_view_no_store(bot, world_data);
+                    let mut view = build_bot_view_from(bot, world_data, None, &[], want_buff);
                     view.view.is_noble = olympiad.noblesse_chars.contains(&bot.id);
                     view.view.is_hero = olympiad.active_heroes.contains(&bot.id);
                     bot_visibility.views.insert(bot.id, view);
@@ -3211,8 +3401,10 @@ pub(super) fn sync_visible_bots(
             }
         }
     }
+    let now_i64 = _now_epoch_ms as i64;
     let mut changed = false;
     let mut reset_follow_bots: Vec<usize> = Vec::new();
+    let mut buff_recompute_legs: Vec<(usize, Option<f64>, Option<(f64, f64)>)> = Vec::new();
     for (idx, bot) in bots.iter().enumerate() {
         let should = decisions[idx];
         let bot_id = bot.id;
@@ -3237,7 +3429,15 @@ pub(super) fn sync_visible_bots(
             }
             continue;
         }
-        let (_, _, max_cp) = world_data.vitals_for(bot.class_id, bot.level.max(1) as u32);
+        let want_buff = admin_buff_bots_on
+            && crate::game_server::admin_buff::pos_in_bot_buff_region(
+                admin_buff_region,
+                f64::from(bot.loc_x),
+                f64::from(bot.loc_y),
+            );
+        let (_, _, base_max_cp) = world_data.vitals_for(bot.class_id, bot.level.max(1) as u32);
+        let (eff_max_hp, eff_max_mp, eff_max_cp) =
+            bot_effective_max_vitals(bot, base_max_cp, want_buff);
         let pos = (bot.loc_x, bot.loc_y, bot.loc_z);
         if let std::collections::hash_map::Entry::Vacant(entry) =
             bot_visibility.tracked.entry(bot_id)
@@ -3246,23 +3446,37 @@ pub(super) fn sync_visible_bots(
             if !alive {
                 bot_visibility.party_follow.remove(&bot_id);
             }
+            let (hp_regen, mp_regen, cp_regen) =
+                bot_effective_regen(bot_visibility.views.get(&bot_id), alive, want_buff);
+            let move_speed = bot_effective_move_speed(alive, want_buff);
+            let (init_hp, init_mp, init_cp) = if !alive {
+                (0.0, bot.mp.max(0.0) as f32, 0.0)
+            } else if want_buff {
+                (eff_max_hp as f32, eff_max_mp as f32, eff_max_cp as f32)
+            } else {
+                (
+                    bot.hp.max(0.0) as f32,
+                    bot.mp.max(0.0) as f32,
+                    eff_max_cp as f32,
+                )
+            };
             let flags = FLAG_BOT | if alive { FLAG_ALIVE } else { 0 };
             let spec = EntitySpec {
                 entity_id: entity,
                 flags,
-                hp: bot.hp.max(0.0) as f32,
-                max_hp: bot.max_hp.max(1.0) as f32,
-                mp: bot.mp.max(0.0) as f32,
-                max_mp: bot.max_mp.max(1.0) as f32,
-                cp: if alive { max_cp as f32 } else { 0.0 },
-                max_cp: max_cp as f32,
-                hp_regen: 0.0,
-                mp_regen: 0.0,
-                cp_regen: 0.0,
+                hp: init_hp,
+                max_hp: eff_max_hp as f32,
+                mp: init_mp,
+                max_mp: eff_max_mp as f32,
+                cp: init_cp,
+                max_cp: eff_max_cp as f32,
+                hp_regen,
+                mp_regen,
+                cp_regen,
                 x: bot.loc_x as f32,
                 y: bot.loc_y as f32,
                 z: bot.loc_z as f32,
-                move_speed: 0.0,
+                move_speed,
                 aggro_radius: 0.0,
                 aggro_eligible_at_ms: 0,
                 lod_tier: 0,
@@ -3286,9 +3500,10 @@ pub(super) fn sync_visible_bots(
                 last_store: store_state,
                 was_dead: bot.dead,
                 head,
-                cp: if alive { max_cp } else { 0.0 },
-                max_cp,
+                cp: f64::from(init_cp),
+                max_cp: eff_max_cp,
                 last_geo_snap_epoch: bot.geo_snap_epoch,
+                admin_buffed: want_buff,
             });
             changed = true;
             continue;
@@ -3302,6 +3517,7 @@ pub(super) fn sync_visible_bots(
             mut cp,
             mut max_cp_tracked,
             last_geo_snap_epoch,
+            was_buffed,
         ) = {
             let track = &bot_visibility.tracked[&bot_id];
             (
@@ -3312,19 +3528,31 @@ pub(super) fn sync_visible_bots(
                 track.cp,
                 track.max_cp,
                 track.last_geo_snap_epoch,
+                track.admin_buffed,
             )
         };
-        // Track max CP changes (level-up/class change) so the StatusUpdate and
+        let buff_changed = was_buffed != want_buff;
+        if buff_changed {
+            updated_views.insert(bot_id);
+        }
+        // Track max CP changes (level-up/class change/buff toggle) so StatusUpdate and
         // hot entity stay in sync; full CP follows a raised cap.
-        if (max_cp - max_cp_tracked).abs() > f64::EPSILON {
+        if (eff_max_cp - max_cp_tracked).abs() > f64::EPSILON {
             let was_full = (cp - max_cp_tracked).abs() <= f64::EPSILON;
-            max_cp_tracked = max_cp;
-            cp = if was_full { max_cp } else { cp.min(max_cp) };
+            max_cp_tracked = eff_max_cp;
+            cp = if want_buff && !was_buffed {
+                eff_max_cp
+            } else if was_full {
+                eff_max_cp
+            } else {
+                cp.min(eff_max_cp)
+            };
         }
         let snap = hot_world.get_entity(entity);
         let alive = !bot.dead;
         let reviving = was_dead && alive;
         let want_flags = FLAG_BOT | if alive { FLAG_ALIVE } else { 0 };
+        let mut pending_buff_vitals_pkt: Option<Vec<u8>> = None;
         if let Some(snap) = snap {
             if (snap.flags & (FLAG_ALIVE | FLAG_BOT)) != (want_flags & (FLAG_ALIVE | FLAG_BOT)) {
                 let _ = hot_world.set_flags(entity, want_flags);
@@ -3339,48 +3567,145 @@ pub(super) fn sync_visible_bots(
                 aoi_grid.upsert(entity, f64::from(bot.loc_x), f64::from(bot.loc_y));
                 changed = true;
             }
-            let want_hp = if alive {
-                bot.hp.max(0.0).min(bot.max_hp) as f32
-            } else {
-                0.0
-            };
-            let want_mp = bot.mp.max(0.0).min(bot.max_mp) as f32;
-            let want_cp = if alive {
-                if reviving {
-                    max_cp_tracked as f32
+            if buff_changed || reviving || !alive {
+                let (hp_r, mp_r, cp_r) =
+                    bot_effective_regen(bot_visibility.views.get(&bot_id), alive, want_buff);
+                let _ = hot_world.set_regen(entity, hp_r, mp_r, cp_r);
+                set_bot_move_speed(hot_world, entity, bot_effective_move_speed(alive, want_buff));
+            }
+            if buff_changed {
+                let (new_hp, new_mp, new_cp) = if !alive {
+                    (0.0, f64::from(snap.mp).min(eff_max_mp).max(0.0), 0.0)
+                } else if want_buff {
+                    (eff_max_hp, eff_max_mp, eff_max_cp)
                 } else {
-                    cp.min(max_cp_tracked) as f32
-                }
-            } else {
-                0.0
-            };
-            if snap.hp != want_hp
-                || snap.mp != want_mp
-                || snap.cp != want_cp
-                || snap.max_hp != bot.max_hp.max(1.0) as f32
-                || snap.max_mp != bot.max_mp.max(1.0) as f32
-            {
+                    (
+                        f64::from(snap.hp).min(eff_max_hp).max(0.0),
+                        f64::from(snap.mp).min(eff_max_mp).max(0.0),
+                        cp.min(eff_max_cp).max(0.0),
+                    )
+                };
                 let _ = hot_world.set_vitals(
                     entity,
-                    want_hp,
-                    bot.max_hp.max(1.0) as f32,
-                    want_mp,
-                    bot.max_mp.max(1.0) as f32,
-                    want_cp,
-                    max_cp_tracked as f32,
+                    new_hp as f32,
+                    eff_max_hp as f32,
+                    new_mp as f32,
+                    eff_max_mp as f32,
+                    new_cp as f32,
+                    eff_max_cp as f32,
                 );
+                cp = new_cp;
+                max_cp_tracked = eff_max_cp;
+                pending_buff_vitals_pkt = Some(build_vitals_status_update(
+                    bot_id as i32,
+                    new_hp,
+                    eff_max_hp,
+                    new_mp,
+                    eff_max_mp,
+                    new_cp,
+                    eff_max_cp,
+                ));
+                let leg_spd = bot_visibility
+                    .views
+                    .get(&bot_id)
+                    .map(|v| f64::from(v.view.run_speed))
+                    .filter(|s| s.is_finite() && *s > 0.0);
+                let clamp_vitals = (!want_buff).then_some((new_hp, new_mp));
+                buff_recompute_legs.push((idx, leg_spd, clamp_vitals));
+                changed = true;
+            } else if want_buff {
+                // While admin-buffed, hot_world is authoritative for vitals so
+                // 50k/s regen is never clobbered back down to baseline bot.hp/mp.
+                let want_hp = if !alive {
+                    0.0
+                } else if reviving {
+                    eff_max_hp as f32
+                } else {
+                    snap.hp.min(eff_max_hp as f32).max(0.0)
+                };
+                let want_mp = if reviving {
+                    eff_max_mp as f32
+                } else {
+                    snap.mp.min(eff_max_mp as f32).max(0.0)
+                };
+                let want_cp = if !alive {
+                    0.0
+                } else if reviving {
+                    eff_max_cp as f32
+                } else {
+                    snap.cp.min(eff_max_cp as f32).max(0.0)
+                };
+                cp = f64::from(want_cp);
+                if snap.hp != want_hp
+                    || snap.mp != want_mp
+                    || snap.cp != want_cp
+                    || snap.max_hp != eff_max_hp as f32
+                    || snap.max_mp != eff_max_mp as f32
+                    || snap.max_cp != max_cp_tracked as f32
+                {
+                    let _ = hot_world.set_vitals(
+                        entity,
+                        want_hp,
+                        eff_max_hp as f32,
+                        want_mp,
+                        eff_max_mp as f32,
+                        want_cp,
+                        max_cp_tracked as f32,
+                    );
+                }
+            } else {
+                let want_hp = if alive {
+                    bot.hp.max(0.0).min(bot.max_hp) as f32
+                } else {
+                    0.0
+                };
+                let want_mp = bot.mp.max(0.0).min(bot.max_mp) as f32;
+                let want_cp = if alive {
+                    if reviving {
+                        max_cp_tracked as f32
+                    } else {
+                        cp.min(max_cp_tracked) as f32
+                    }
+                } else {
+                    0.0
+                };
+                if snap.hp != want_hp
+                    || snap.mp != want_mp
+                    || snap.cp != want_cp
+                    || snap.max_hp != bot.max_hp.max(1.0) as f32
+                    || snap.max_mp != bot.max_mp.max(1.0) as f32
+                    || snap.max_cp != max_cp_tracked as f32
+                {
+                    let _ = hot_world.set_vitals(
+                        entity,
+                        want_hp,
+                        bot.max_hp.max(1.0) as f32,
+                        want_mp,
+                        bot.max_mp.max(1.0) as f32,
+                        want_cp,
+                        max_cp_tracked as f32,
+                    );
+                }
             }
+        }
+        if let Some(pkt) = pending_buff_vitals_pkt {
+            broadcast_bot_packet(sessions, bot_id, &pkt, outbound);
         }
         // Revive transition observed from living-world state.
         if was_dead && alive {
             let revive_pkt = encode_revive(bot_id as i32);
             let social_pkt = encode_social_action(bot_id as i32, 9);
+            let (rev_hp, rev_mp) = if want_buff {
+                (eff_max_hp, eff_max_mp)
+            } else {
+                (bot.hp.min(bot.max_hp), bot.mp.min(bot.max_mp))
+            };
             let vitals_pkt = build_vitals_status_update(
                 bot_id as i32,
-                bot.hp.min(bot.max_hp),
-                bot.max_hp,
-                bot.mp.min(bot.max_mp),
-                bot.max_mp,
+                rev_hp,
+                eff_max_hp,
+                rev_mp,
+                eff_max_mp,
                 max_cp_tracked,
                 max_cp_tracked,
             );
@@ -3572,9 +3897,19 @@ pub(super) fn sync_visible_bots(
         if let Some(track) = bot_visibility.tracked.get_mut(&bot_id) {
             track.last_pos = Some(pos);
             track.max_cp = max_cp_tracked;
+            track.admin_buffed = want_buff;
             if alive {
                 track.cp = cp;
             }
+        }
+    }
+    for (idx, leg_spd, clamp_vitals) in buff_recompute_legs {
+        if let Some(bot) = bots.get_mut(idx) {
+            if let Some((hp, mp)) = clamp_vitals {
+                bot.hp = hp.min(bot.max_hp);
+                bot.mp = mp.min(bot.max_mp);
+            }
+            recompute_bot_leg_speed(bot, now_i64, leg_spd);
         }
     }
     for idx in reset_follow_bots {
@@ -3593,6 +3928,206 @@ pub(super) fn sync_visible_bots(
             .retain(|id, _| tracked.contains_key(id));
     }
     changed
+}
+
+/// Immediately applies or reverts Admin Buff across all currently tracked hot
+/// player-bots according to `state.sim.admin_buff_bots` and
+/// `state.sim.config.bot_population.admin_buff_bots_region`. Returns the number
+/// of tracked player-bots transitioned.
+pub(super) fn sync_admin_buff_bots(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    outbound: &mut Vec<OutboundCmd>,
+) -> usize {
+    let admin_buff_bots_on = state.sim.admin_buff_bots;
+    let admin_buff_region = state.sim.config.bot_population.admin_buff_bots_region;
+    let now_i64 = state.epoch_now_ms();
+    let mut tracked_ids: Vec<i64> = state
+        .sim
+        .living
+        .bot_visibility
+        .tracked
+        .keys()
+        .copied()
+        .collect();
+    tracked_ids.sort_unstable();
+
+    let mut pending: Vec<(i64, usize, u32, bool)> = Vec::new();
+    for bot_id in tracked_ids {
+        if state.char_to_conn.contains_key(&bot_id) {
+            continue;
+        }
+        let Some(&idx) = state.sim.living.by_id.get(&bot_id) else {
+            continue;
+        };
+        let Ok(entity) = u32::try_from(bot_id) else {
+            continue;
+        };
+        let bot = &state.sim.living.bots[idx];
+        let want_buff = admin_buff_bots_on
+            && crate::game_server::admin_buff::pos_in_bot_buff_region(
+                admin_buff_region,
+                f64::from(bot.loc_x),
+                f64::from(bot.loc_y),
+            );
+        let was_buffed = state
+            .sim
+            .living
+            .bot_visibility
+            .tracked
+            .get(&bot_id)
+            .is_some_and(|t| t.admin_buffed);
+        let view_matches = state
+            .sim
+            .living
+            .bot_visibility
+            .views
+            .get(&bot_id)
+            .is_some_and(|v| v.admin_buffed == want_buff);
+        if was_buffed != want_buff || !view_matches {
+            pending.push((bot_id, idx, entity, want_buff));
+        }
+    }
+    if pending.is_empty() {
+        return 0;
+    }
+
+    let fetched: Option<Vec<(BotViewSource, bool)>> = store.lock().ok().map(|st| {
+        pending
+            .iter()
+            .map(|&(bot_id, idx, _, want_buff)| {
+                (
+                    BotViewSource {
+                        idx,
+                        character: st.character_by_id(bot_id),
+                        skills: st.skills_for_character(bot_id),
+                    },
+                    want_buff,
+                )
+            })
+            .collect()
+    });
+    match fetched {
+        Some(rows) => {
+            for (source, want_buff) in rows {
+                let bot = &state.sim.living.bots[source.idx];
+                let mut view = build_bot_view_from(
+                    bot,
+                    world_data,
+                    source.character,
+                    &source.skills,
+                    want_buff,
+                );
+                view.view.is_noble = state.sim.olympiad.noblesse_chars.contains(&bot.id);
+                view.view.is_hero = state.sim.olympiad.active_heroes.contains(&bot.id);
+                state.sim.living.bot_visibility.views.insert(bot.id, view);
+            }
+        }
+        None => {
+            for &(_, idx, _, want_buff) in &pending {
+                let bot = &state.sim.living.bots[idx];
+                let mut view = build_bot_view_from(bot, world_data, None, &[], want_buff);
+                view.view.is_noble = state.sim.olympiad.noblesse_chars.contains(&bot.id);
+                view.view.is_hero = state.sim.olympiad.active_heroes.contains(&bot.id);
+                state.sim.living.bot_visibility.views.insert(bot.id, view);
+            }
+        }
+    }
+
+    let mut updated_count = 0usize;
+    for (bot_id, idx, entity, want_buff) in pending {
+        let Some(snap) = state.hot_world.get_entity(entity) else {
+            continue;
+        };
+        let (class_id, level, alive, base_max_hp, base_max_mp) = {
+            let bot = &state.sim.living.bots[idx];
+            (
+                bot.class_id,
+                bot.level.max(1) as u32,
+                !bot.dead && (snap.flags & FLAG_ALIVE) != 0,
+                bot.max_hp.max(1.0),
+                bot.max_mp.max(1.0),
+            )
+        };
+        let (_, _, base_max_cp) = world_data.vitals_for(class_id, level);
+        let (eff_max_hp, eff_max_mp, eff_max_cp) =
+            bot_effective_max_vitals(&state.sim.living.bots[idx], base_max_cp, want_buff);
+        let (hp_r, mp_r, cp_r) = bot_effective_regen(
+            state.sim.living.bot_visibility.views.get(&bot_id),
+            alive,
+            want_buff,
+        );
+        let _ = state.hot_world.set_regen(entity, hp_r, mp_r, cp_r);
+        set_bot_move_speed(
+            &mut state.hot_world,
+            entity,
+            bot_effective_move_speed(alive, want_buff),
+        );
+
+        let prev_cp = state
+            .sim
+            .living
+            .bot_visibility
+            .tracked
+            .get(&bot_id)
+            .map(|t| t.cp)
+            .unwrap_or_else(|| f64::from(snap.cp));
+        let (new_hp, new_mp, new_cp) = if !alive {
+            (0.0, f64::from(snap.mp).min(eff_max_mp).max(0.0), 0.0)
+        } else if want_buff {
+            (eff_max_hp, eff_max_mp, eff_max_cp)
+        } else {
+            (
+                f64::from(snap.hp).min(base_max_hp).max(0.0),
+                f64::from(snap.mp).min(base_max_mp).max(0.0),
+                prev_cp.min(base_max_cp).max(0.0),
+            )
+        };
+        let _ = state.hot_world.set_vitals(
+            entity,
+            new_hp as f32,
+            eff_max_hp as f32,
+            new_mp as f32,
+            eff_max_mp as f32,
+            new_cp as f32,
+            eff_max_cp as f32,
+        );
+        if let Some(track) = state.sim.living.bot_visibility.tracked.get_mut(&bot_id) {
+            track.cp = new_cp;
+            track.max_cp = eff_max_cp;
+            track.admin_buffed = want_buff;
+        }
+        let leg_spd = state
+            .sim
+            .living
+            .bot_visibility
+            .views
+            .get(&bot_id)
+            .map(|v| f64::from(v.view.run_speed))
+            .filter(|s| s.is_finite() && *s > 0.0);
+        if let Some(bot) = state.sim.living.bots.get_mut(idx) {
+            if !want_buff {
+                bot.hp = new_hp.min(bot.max_hp);
+                bot.mp = new_mp.min(bot.max_mp);
+            }
+            recompute_bot_leg_speed(bot, now_i64, leg_spd);
+        }
+
+        broadcast_bot_refresh(state, bot_id, outbound);
+        let status_pkt = build_vitals_status_update(
+            bot_id as i32,
+            new_hp,
+            eff_max_hp,
+            new_mp,
+            eff_max_mp,
+            new_cp,
+            eff_max_cp,
+        );
+        broadcast_bot_packet_in_state(state, bot_id, &status_pkt, outbound);
+        updated_count += 1;
+    }
+    updated_count
 }
 
 pub(super) fn find_known_bot_by_name(state: &WorldState, conn_id: u64, name: &str) -> Option<i64> {
@@ -4891,6 +5426,7 @@ pub(super) fn on_bot_ask_for_team_up(
                 cp,
                 max_cp,
                 last_geo_snap_epoch: 0,
+                admin_buffed: false,
             },
         );
     }
@@ -5265,6 +5801,7 @@ pub(in crate::game_server) mod tests {
                 cp: max_cp,
                 max_cp,
                 last_geo_snap_epoch: 0,
+                admin_buffed: false,
             },
         );
         state
@@ -9143,6 +9680,7 @@ pub(in crate::game_server) mod tests {
             &world,
             None,
             &[(1031, 8, false), (1266, 3, false), (1288, 1, false), (1148, 13, false)],
+            false,
         );
         assert_eq!(
             dw_view.skill.map(|s| s.skill_id),
@@ -11294,5 +11832,548 @@ pub(in crate::game_server) mod tests {
             support.resurrects.iter().all(|s| s.skill_id != 2014),
             "scroll resurrection (2014) consumes an item and must be excluded"
         );
+    }
+
+    fn decode_char_info_speeds(pkt: &[u8]) -> (i32, i32, i32, i32, f64) {
+        assert_eq!(pkt.first().copied(), Some(0x03), "expected CharInfo 0x03");
+        let mut r = PacketReader::new(pkt);
+        for _ in 0..5 {
+            let _ = r.read_d().expect("loc/boat/actor_id");
+        }
+        let _ = r.read_s().expect("name");
+        for _ in 0..20 {
+            let _ = r.read_d().expect("race..karma");
+        }
+        let run = r.read_d().expect("run");
+        let walk = r.read_d().expect("walk");
+        let swim_run = r.read_d().expect("swim_run");
+        let swim_walk = r.read_d().expect("swim_walk");
+        for _ in 0..4 {
+            let _ = r.read_d().expect("fl/fly speeds");
+        }
+        let move_mult = r.read_f().expect("move_mult");
+        (run, walk, swim_run, swim_walk, move_mult)
+    }
+
+    fn decode_status_update_map(pkt: &[u8]) -> (i32, HashMap<i32, i32>) {
+        assert_eq!(pkt.first().copied(), Some(0x0e), "expected StatusUpdate 0x0e");
+        let mut r = PacketReader::new(pkt);
+        let oid = r.read_d().expect("oid");
+        let count = r.read_d().expect("count") as usize;
+        let mut map = HashMap::with_capacity(count);
+        for _ in 0..count {
+            let attr = r.read_d().expect("attr");
+            let val = r.read_d().expect("val");
+            map.insert(attr, val);
+        }
+        (oid, map)
+    }
+
+    #[test]
+    fn bot_admin_buff_live_toggle_stats_vitals_regen_speed_charinfo_and_revert() {
+        use crate::game_server::admin_buff::{
+            ADMIN_BUFF_ACCURACY, ADMIN_BUFF_CAST_SPD, ADMIN_BUFF_ATK_SPD, ADMIN_BUFF_CRIT_RATE,
+            ADMIN_BUFF_CP_REGEN_PER_S, ADMIN_BUFF_EVASION, ADMIN_BUFF_HP_REGEN_PER_S,
+            ADMIN_BUFF_MAX_CP, ADMIN_BUFF_MAX_HP, ADMIN_BUFF_MAX_MP, ADMIN_BUFF_MP_REGEN_PER_S,
+            ADMIN_BUFF_M_ATK, ADMIN_BUFF_M_DEF, ADMIN_BUFF_P_ATK, ADMIN_BUFF_P_DEF,
+            ADMIN_BUFF_RUN_SPEED, ADMIN_BUFF_SWIM_SPEED, ADMIN_BUFF_WALK_SPEED,
+        };
+
+        let world = real_world_data();
+        let (dir, store) = temp_store("admin_buff_live");
+        let mut state = empty_state(&world);
+        let x = -84_200;
+        let y = 243_000;
+        let z = -3_728;
+        let bot_id = 770_101i64;
+        let bot_u32 = bot_id as u32;
+        let viewer_id = PLAYER_ID;
+        let _ = state.hot_world.set_position(viewer_id as u32, (x + 50) as f32, y as f32, z as f32);
+        state.sessions.get_mut(&1).unwrap().known_bots.insert(bot_id);
+
+        let mut bot = make_test_bot(&world, 0, x, y, z);
+        bot.id = bot_id;
+        bot.level = 10;
+        let (base_max_hp, base_max_mp, base_max_cp) = world.vitals_for(bot.class_id, 10);
+        bot.max_hp = base_max_hp;
+        bot.max_mp = base_max_mp;
+        bot.hp = 10.0;
+        bot.mp = 5.0;
+        // Start an active living_world leg to verify speed recomputation on ON/OFF.
+        bot.target_x = x + 1_000;
+        bot.target_y = y;
+        bot.target_z = z;
+        let now_i64 = state.epoch_now_ms();
+        bot.move_from = (x, y, z);
+        bot.move_started_ms = now_i64;
+        bot.move_ends_ms = now_i64 + 10_000;
+        state.sim.living.by_id.insert(bot_id, 0);
+        state.sim.living.bots.push(bot);
+
+        let mut out = Vec::new();
+        sync_visible_bots(&world, &store, &mut state, now_i64 as u64, 3_200.0, &mut out);
+        let base_view = state.sim.living.bot_visibility.views[&bot_id].clone();
+        let base_run_speed = base_view.view.run_speed;
+        assert!(!base_view.admin_buffed);
+
+        // Toggle ON live.
+        state.sim.admin_buff_bots = true;
+        out.clear();
+        let transitioned_on = sync_admin_buff_bots(&world, &store, &mut state, &mut out);
+        assert_eq!(transitioned_on, 1);
+        // Re-running is idempotent.
+        let mut out_dup = Vec::new();
+        assert_eq!(sync_admin_buff_bots(&world, &store, &mut state, &mut out_dup), 0);
+        assert!(out_dup.is_empty());
+
+        let on_view = &state.sim.living.bot_visibility.views[&bot_id];
+        assert!(on_view.admin_buffed);
+        assert_eq!(on_view.view.run_speed, ADMIN_BUFF_RUN_SPEED);
+        assert_eq!(on_view.view.walk_speed, ADMIN_BUFF_WALK_SPEED);
+        assert_eq!(on_view.view.swim_speed, ADMIN_BUFF_SWIM_SPEED);
+        assert_eq!(on_view.view.atk_spd, ADMIN_BUFF_ATK_SPD);
+        assert_eq!(on_view.view.cast_spd, ADMIN_BUFF_CAST_SPD);
+        assert_eq!(on_view.view.combat.p_atk, ADMIN_BUFF_P_ATK);
+        assert_eq!(on_view.view.combat.m_atk, ADMIN_BUFF_M_ATK);
+        assert_eq!(on_view.view.combat.p_def, ADMIN_BUFF_P_DEF);
+        assert_eq!(on_view.view.combat.m_def, ADMIN_BUFF_M_DEF);
+        assert_eq!(on_view.view.combat.accur, ADMIN_BUFF_ACCURACY);
+        assert_eq!(on_view.view.combat.evasion, ADMIN_BUFF_EVASION);
+        assert_eq!(on_view.view.combat.crit_rate, ADMIN_BUFF_CRIT_RATE);
+
+        let on_snap = state.hot_world.get_entity(bot_u32).expect("hot bot");
+        assert_eq!(on_snap.hp, ADMIN_BUFF_MAX_HP as f32);
+        assert_eq!(on_snap.max_hp, ADMIN_BUFF_MAX_HP as f32);
+        assert_eq!(on_snap.mp, ADMIN_BUFF_MAX_MP as f32);
+        assert_eq!(on_snap.max_mp, ADMIN_BUFF_MAX_MP as f32);
+        assert_eq!(on_snap.cp, ADMIN_BUFF_MAX_CP as f32);
+        assert_eq!(on_snap.max_cp, ADMIN_BUFF_MAX_CP as f32);
+        assert_eq!(on_snap.move_speed, ADMIN_BUFF_RUN_SPEED as f32);
+        assert_eq!(
+            state.hot_world.get_regen(bot_u32),
+            Some((
+                ADMIN_BUFF_HP_REGEN_PER_S as f32,
+                ADMIN_BUFF_MP_REGEN_PER_S as f32,
+                ADMIN_BUFF_CP_REGEN_PER_S as f32,
+            ))
+        );
+        // Active living_world leg accelerated to 500 u/s (~2000ms for 1000u).
+        let on_leg_ms = state.sim.living.bots[0].move_ends_ms
+            - state.sim.living.bots[0].move_started_ms;
+        assert_eq!(on_leg_ms, 2_000, "moving bot leg must accelerate to 500 u/s");
+
+        // Persisted BotState max vitals must stay baseline.
+        assert_eq!(state.sim.living.bots[0].max_hp, base_max_hp);
+        assert_eq!(state.sim.living.bots[0].max_mp, base_max_mp);
+
+        // Verify viewer received CharInfo (0x03) with exact 500 wire speed + StatusUpdate (0x0e).
+        let pkts_on = packets_for(&out, 1);
+        let ci_on = pkts_on.iter().find(|p| p[0] == 0x03).expect("CharInfo ON");
+        let (ci_run, ci_walk, ci_swim_r, ci_swim_w, ci_mult) = decode_char_info_speeds(ci_on);
+        assert_eq!((ci_run, ci_walk), (base_view.view.base_run_speed, base_view.view.base_walk_speed));
+        assert_eq!((ci_swim_r, ci_swim_w), (ci_run, ci_run));
+        assert!((f64::from(ci_run) * ci_mult - 500.0).abs() < 1e-6);
+        assert!((f64::from(ci_swim_r) * ci_mult - 500.0).abs() < 1e-6);
+        let su_on = pkts_on.iter().find(|p| p[0] == 0x0e).expect("StatusUpdate ON");
+        let (su_oid, su_attrs) = decode_status_update_map(su_on);
+        assert_eq!(su_oid, bot_id as i32);
+        assert_eq!(su_attrs.get(&0x0a).copied(), Some(ADMIN_BUFF_MAX_HP as i32));
+        assert_eq!(su_attrs.get(&0x0c).copied(), Some(ADMIN_BUFF_MAX_MP as i32));
+        assert_eq!(su_attrs.get(&0x22).copied(), Some(ADMIN_BUFF_MAX_CP as i32));
+
+        // Verify 50k/s regen runs in hot_world and is NOT clobbered by 1 Hz sync_visible_bots.
+        let _ = state.hot_world.set_vitals(
+            bot_u32,
+            900_000.0,
+            ADMIN_BUFF_MAX_HP as f32,
+            400_000.0,
+            ADMIN_BUFF_MAX_MP as f32,
+            400_000.0,
+            ADMIN_BUFF_MAX_CP as f32,
+        );
+        let _ = state.hot_world.step_non_player_vitals(1.0, false);
+        let regen_snap = state.hot_world.get_entity(bot_u32).unwrap();
+        assert!(regen_snap.hp > 900_000.0, "hot_world regen must lift bot HP");
+        assert!(regen_snap.mp > 400_000.0, "hot_world regen must lift bot MP");
+        assert!(regen_snap.cp > 400_000.0, "hot_world regen must lift bot CP");
+        out.clear();
+        sync_visible_bots(&world, &store, &mut state, (now_i64 + 1_000) as u64, 3_200.0, &mut out);
+        let after_sync = state.hot_world.get_entity(bot_u32).unwrap();
+        assert_eq!(after_sync.hp, regen_snap.hp, "sync_visible_bots must not clobber buffed HP");
+        assert_eq!(after_sync.mp, regen_snap.mp, "sync_visible_bots must not clobber buffed MP");
+        assert_eq!(after_sync.cp, regen_snap.cp, "sync_visible_bots must not clobber buffed CP");
+
+        // Toggle OFF live -> clean revert, vitals clamped to baseline max, leg slowed back down.
+        state.sim.admin_buff_bots = false;
+        out.clear();
+        let transitioned_off = sync_admin_buff_bots(&world, &store, &mut state, &mut out);
+        assert_eq!(transitioned_off, 1);
+        let off_view = &state.sim.living.bot_visibility.views[&bot_id];
+        assert!(!off_view.admin_buffed);
+        assert_eq!(off_view.view.run_speed, base_run_speed);
+        assert_eq!(off_view.view.combat.p_atk, base_view.view.combat.p_atk);
+        assert_eq!(off_view.view.combat.p_def, base_view.view.combat.p_def);
+        assert_eq!(off_view.view.combat.m_atk, base_view.view.combat.m_atk);
+        assert_eq!(off_view.view.combat.m_def, base_view.view.combat.m_def);
+
+        let off_snap = state.hot_world.get_entity(bot_u32).unwrap();
+        assert_eq!(off_snap.max_hp, base_max_hp as f32);
+        assert_eq!(off_snap.hp, base_max_hp as f32);
+        assert_eq!(off_snap.max_mp, base_max_mp as f32);
+        assert_eq!(off_snap.mp, base_max_mp as f32);
+        assert_eq!(off_snap.max_cp, base_max_cp as f32);
+        assert_eq!(off_snap.cp, base_max_cp as f32);
+        assert_eq!(off_snap.move_speed, 0.0);
+        assert_eq!(state.hot_world.get_regen(bot_u32), Some((0.0, 0.0, 0.0)));
+        let off_leg_ms = state.sim.living.bots[0].move_ends_ms
+            - state.sim.living.bots[0].move_started_ms;
+        assert!(off_leg_ms > on_leg_ms, "moving bot leg must slow back down on toggle OFF");
+        let pkts_off = packets_for(&out, 1);
+        assert!(pkts_off.iter().any(|p| p[0] == 0x03), "CharInfo broadcast on OFF");
+        assert!(pkts_off.iter().any(|p| p[0] == 0x0e), "StatusUpdate broadcast on OFF");
+        let ci_off = pkts_off.iter().find(|p| p[0] == 0x03).unwrap();
+        let (off_ci_run, _, _, _, off_ci_mult) = decode_char_info_speeds(ci_off);
+        assert_eq!(off_ci_run, base_view.view.base_run_speed);
+        assert!((off_ci_mult - base_view.view.move_mult).abs() < 1e-12);
+        assert!(
+            (f64::from(off_ci_run) * off_ci_mult - base_view.view.combat.run_speed_raw).abs()
+                < 1e-6
+        );
+
+        // Non-bot real player in char_to_conn is never buffed by sync_admin_buff_bots.
+        state.sim.admin_buff_bots = true;
+        state.char_to_conn.insert(viewer_id, 1);
+        state.sim.living.bot_visibility.insert_test_tracked(viewer_id);
+        out.clear();
+        let n = sync_admin_buff_bots(&world, &store, &mut state, &mut out);
+        assert_eq!(n, 1, "only player-bot must transition, never real player");
+        assert_eq!(state.hot_world.get_entity(viewer_id as u32).unwrap().max_hp, 500.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bot_admin_buff_region_crossing_new_spawn_damage_lethal_death_and_cold_isolation() {
+        use crate::game_server::admin_buff::{
+            ADMIN_BUFF_MAX_CP, ADMIN_BUFF_MAX_HP, ADMIN_BUFF_MAX_MP, ADMIN_BUFF_RUN_SPEED,
+        };
+
+        let world = real_world_data();
+        let (dir, store) = temp_store("admin_buff_region");
+        let mut state = empty_state(&world);
+        let in_x = -84_200; // region 17_25
+        let in_y = 243_000;
+        let out_x = -40_000; // region 18_25
+        let out_y = 243_000;
+        let z = -3_728;
+        let bot_in = 771_001i64;
+        let bot_out = 771_002i64;
+        let bot_cold = 771_003i64;
+        let viewer_id = PLAYER_ID;
+        let npc_id = 771_900u32;
+
+        let _ = state.hot_world.set_position(viewer_id as u32, in_x as f32, in_y as f32, z as f32);
+        {
+            let viewer = state.sessions.get_mut(&1).unwrap();
+            viewer.known_bots.insert(bot_in);
+            viewer.known_bots.insert(bot_out);
+        }
+
+        // Seed a mob NPC to prove NPCs are never affected by admin_buff_bots.
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: npc_id,
+            flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+            hp: 1_000.0,
+            max_hp: 1_000.0,
+            mp: 0.0,
+            max_mp: 0.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: in_x as f32,
+            y: in_y as f32,
+            z: z as f32,
+            move_speed: 100.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        if let Some(base_tmpl) = world
+            .npc_templates
+            .values()
+            .find(|n| n.kind == "Monster" && n.is_attackable() && n.is_killable())
+        {
+            let mut tmpl = base_tmpl.as_ref().clone();
+            tmpl.max_hp = 1_000.0;
+            tmpl.strong_type_max_hp_mul = 1.0;
+            state.npc_world.npcs.insert(
+                npc_id,
+                crate::game_server::npc_world::NpcInstance {
+                    id: npc_id,
+                    template: std::sync::Arc::new(tmpl),
+                    blueprint: None,
+                    head: 0,
+                    dead: false,
+                    state_run: false,
+                    state_attack: false,
+                    show_summon_animation: false,
+                    combat: None,
+                    spoil: None,
+                    sown: None,
+                    home_x: in_x,
+                    home_y: in_y,
+                    home_z: z,
+                },
+            );
+        }
+
+        // Turn ON with region filter 17_25 BEFORE bots are tracked (new spawn test).
+        state.sim.admin_buff_bots = true;
+        state.sim.config.bot_population.admin_buff_bots_region = Some((17, 25));
+
+        let mut b_in = make_test_bot(&world, 0, in_x, in_y, z);
+        b_in.id = bot_in;
+        b_in.level = 10;
+        let (base_hp, base_mp, base_cp) = world.vitals_for(b_in.class_id, 10);
+        b_in.max_hp = base_hp;
+        b_in.max_mp = base_mp;
+        b_in.hp = 5.0;
+        b_in.mp = 5.0;
+
+        let mut b_out = make_test_bot(&world, 0, out_x, out_y, z);
+        b_out.id = bot_out;
+        b_out.level = 10;
+        b_out.max_hp = base_hp;
+        b_out.max_mp = base_mp;
+        b_out.hp = base_hp;
+        b_out.mp = base_mp;
+
+        // Cold untracked bot far away in 17_25 stays baseline.
+        let mut b_cold = make_test_bot(&world, 0, in_x + 20_000, in_y, z);
+        b_cold.id = bot_cold;
+        b_cold.level = 10;
+        b_cold.max_hp = base_hp;
+        b_cold.max_mp = base_mp;
+        b_cold.hp = base_hp;
+        b_cold.mp = base_mp;
+
+        state.sim.living.bots.push(b_in);
+        state.sim.living.by_id.insert(bot_in, 0);
+        state.sim.living.bots.push(b_out);
+        state.sim.living.by_id.insert(bot_out, 1);
+        state.sim.living.bots.push(b_cold);
+        state.sim.living.by_id.insert(bot_cold, 2);
+
+        let mut out = Vec::new();
+        sync_visible_bots(&world, &store, &mut state, 1_000, 3_200.0, &mut out);
+
+        // bot_in spawned directly buffed; bot_cold untracked & baseline.
+        let snap_in = state.hot_world.get_entity(bot_in as u32).unwrap();
+        assert_eq!(snap_in.hp, ADMIN_BUFF_MAX_HP as f32);
+        assert_eq!(snap_in.max_hp, ADMIN_BUFF_MAX_HP as f32);
+        assert_eq!(snap_in.max_mp, ADMIN_BUFF_MAX_MP as f32);
+        assert_eq!(snap_in.max_cp, ADMIN_BUFF_MAX_CP as f32);
+        assert_eq!(snap_in.move_speed, ADMIN_BUFF_RUN_SPEED as f32);
+        assert!(state.sim.living.bot_visibility.views[&bot_in].admin_buffed);
+        assert!(state.hot_world.get_entity(bot_cold as u32).is_none());
+        assert_eq!(state.sim.living.bots[2].max_hp, base_hp);
+
+        // Seed bot_out explicitly inside viewer's AOI test range (region 18_25 -> unbuffed).
+        state.sim.living.bot_visibility.insert_test_tracked(bot_out);
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: bot_out as u32,
+            flags: FLAG_ALIVE | FLAG_BOT,
+            hp: base_hp as f32,
+            max_hp: base_hp as f32,
+            mp: base_mp as f32,
+            max_mp: base_mp as f32,
+            cp: base_cp as f32,
+            max_cp: base_cp as f32,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: out_x as f32,
+            y: out_y as f32,
+            z: z as f32,
+            move_speed: 0.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        state.sim.living.bot_visibility.set_tracked_cp(bot_out, base_cp, base_cp);
+        let base_out_view = build_bot_view_no_store(&state.sim.living.bots[1], &world);
+        state
+            .sim
+            .living
+            .bot_visibility
+            .insert_test_view(bot_out, base_out_view);
+        assert_eq!(sync_admin_buff_bots(&world, &store, &mut state, &mut out), 0);
+        assert!(!state.sim.living.bot_visibility.views[&bot_out].admin_buffed);
+
+        // Incoming damage mitigated 99% on bot_in, unmitigated on bot_out and NPC.
+        let lost_in = apply_damage_to_bot(
+            &mut state,
+            npc_id,
+            bot_in as u32,
+            10_000,
+            2_000,
+            &mut out,
+            None,
+            None,
+        );
+        assert_eq!(lost_in, 100, "buffed bot must take 99%-mitigated damage");
+        let lost_out = apply_damage_to_bot(
+            &mut state,
+            npc_id,
+            bot_out as u32,
+            200,
+            2_000,
+            &mut out,
+            None,
+            None,
+        );
+        assert_eq!(lost_out, 200.0_f64.min(base_hp) as i32, "outside-region bot takes full damage");
+        // NPC takes full unmitigated damage via combat::apply_damage.
+        if state.npc_world.npcs.contains_key(&npc_id) {
+            let npc_lost = crate::game_server::combat::apply_damage(
+                &mut state,
+                viewer_id as u32,
+                npc_id,
+                400,
+                2_000,
+                &mut out,
+            );
+            assert_eq!(npc_lost, 400, "NPC must take full unmitigated damage");
+        }
+
+        // Lethal strike blocked on buffed bot_in, allowed on outside-region bot_out.
+        assert!(
+            super::super::bot_lethal_target(&state, bot_in as u32, 0.0).is_none(),
+            "admin-buffed bot must block lethal strike"
+        );
+        assert!(
+            super::super::bot_lethal_target(&state, bot_out as u32, 0.0).is_some(),
+            "outside-region bot remains eligible for lethal strike"
+        );
+
+        // Region crossing: bot_in walks out of 17_25 into 18_25 -> reverted & clamped.
+        state.sim.living.bots[0].loc_x = out_x;
+        // Move viewer next to bot_in so sync_visible_bots keeps tracking it.
+        let _ = state.hot_world.set_position(viewer_id as u32, out_x as f32, out_y as f32, z as f32);
+        out.clear();
+        sync_visible_bots(&world, &store, &mut state, 3_000, 3_200.0, &mut out);
+        assert!(!state.sim.living.bot_visibility.views[&bot_in].admin_buffed);
+        let exited = state.hot_world.get_entity(bot_in as u32).unwrap();
+        assert_eq!(exited.max_hp, base_hp as f32);
+        assert_eq!(exited.hp, base_hp as f32, "region exit clamps buffed HP to baseline max");
+        assert_eq!(exited.move_speed, 0.0);
+        assert_eq!(state.hot_world.get_regen(bot_in as u32), Some((0.0, 0.0, 0.0)));
+        // Next tick keeps clamped baseline HP (does not revert to stale pre-buff bot.hp=5).
+        out.clear();
+        sync_visible_bots(&world, &store, &mut state, 4_000, 3_200.0, &mut out);
+        assert_eq!(state.hot_world.get_entity(bot_in as u32).unwrap().hp, base_hp as f32);
+
+        // Death clears regen/speed; revive while ON restores full buffed vitals/regen/speed.
+        state.sim.living.bots[0].loc_x = in_x;
+        let _ = state.hot_world.set_position(viewer_id as u32, in_x as f32, in_y as f32, z as f32);
+        sync_visible_bots(&world, &store, &mut state, 5_000, 3_200.0, &mut out);
+        assert!(state.sim.living.bot_visibility.views[&bot_in].admin_buffed);
+        state.sim.living.bots[0].dead = true;
+        state.sim.living.bots[0].hp = 0.0;
+        sync_visible_bots(&world, &store, &mut state, 6_000, 3_200.0, &mut out);
+        assert_eq!(state.hot_world.get_regen(bot_in as u32), Some((0.0, 0.0, 0.0)));
+        assert_eq!(state.hot_world.get_entity(bot_in as u32).unwrap().move_speed, 0.0);
+        // Set was_dead true to mirror real death path, then revive.
+        if let Some(t) = state.sim.living.bot_visibility.tracked.get_mut(&bot_in) {
+            t.was_dead = true;
+        }
+        state.sim.living.bots[0].dead = false;
+        state.sim.living.bots[0].hp = base_hp;
+        sync_visible_bots(&world, &store, &mut state, 7_000, 3_200.0, &mut out);
+        let revived = state.hot_world.get_entity(bot_in as u32).unwrap();
+        assert_eq!(revived.hp, ADMIN_BUFF_MAX_HP as f32);
+        assert_eq!(revived.mp, ADMIN_BUFF_MAX_MP as f32);
+        assert_eq!(revived.cp, ADMIN_BUFF_MAX_CP as f32);
+        assert_eq!(revived.move_speed, ADMIN_BUFF_RUN_SPEED as f32);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bot_admin_buff_bypasses_party_follow_speed_clamp_only_when_buffed() {
+        let world = real_world_data();
+        let (dir, store) = temp_store("admin_buff_speed");
+        let mut state = empty_state(&world);
+        let x = -84_200;
+        let y = 243_000;
+        let z = -3_728;
+        let bot_id = 772_001i64;
+        let mut bot = make_test_bot(&world, 0, x, y, z);
+        bot.id = bot_id;
+        bot.level = 10;
+        state.sim.living.bots.push(bot);
+        state.sim.living.by_id.insert(bot_id, 0);
+        state.sim.living.bot_visibility.insert_test_tracked(bot_id);
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: bot_id as u32,
+            flags: FLAG_ALIVE | FLAG_BOT,
+            hp: 500.0,
+            max_hp: 500.0,
+            mp: 200.0,
+            max_mp: 200.0,
+            cp: 100.0,
+            max_cp: 100.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: x as f32,
+            y: y as f32,
+            z: z as f32,
+            move_speed: 0.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        let base_view = build_bot_view_no_store(&state.sim.living.bots[0], &world);
+        state
+            .sim
+            .living
+            .bot_visibility
+            .insert_test_view(bot_id, base_view);
+
+        // Unbuffed companion follow stays clamped at <= 260 u/s (<= 260u in 1s).
+        let _ = super::super::tick_party_companion_follow(
+            &mut state.sim.living,
+            &mut state.geodata,
+            bot_id,
+            1_000,
+            1_000,
+            (x + 2_000) as f32,
+            y as f32,
+            z as f32,
+            160.0,
+        );
+        let unbuffed_dx = state.sim.living.bots[0].loc_x - x;
+        assert!(unbuffed_dx <= 260, "unbuffed companion follow must stay clamped <= 260 u/s, got {unbuffed_dx}");
+
+        // Reset position, toggle ON, and verify companion follow advances 500u in 1s.
+        state.sim.living.bots[0].loc_x = x;
+        state.sim.admin_buff_bots = true;
+        let mut out = Vec::new();
+        assert_eq!(sync_admin_buff_bots(&world, &store, &mut state, &mut out), 1);
+        let _ = super::super::tick_party_companion_follow(
+            &mut state.sim.living,
+            &mut state.geodata,
+            bot_id,
+            2_000,
+            1_000,
+            (x + 2_000) as f32,
+            y as f32,
+            z as f32,
+            160.0,
+        );
+        let buffed_dx = state.sim.living.bots[0].loc_x - x;
+        assert_eq!(buffed_dx, 500, "buffed companion follow must move at 500 u/s");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -243,6 +243,7 @@ pub(super) enum BypassCommand {
     AdminReload,
     AdminFullBuff,
     AdminToggleBuff,
+    AdminToggleBotBuff,
     AdminRestoreMp,
     AdminGiveItem,
     AdminGiveSet,
@@ -318,6 +319,7 @@ impl BypassCommand {
         Self::AdminReload,
         Self::AdminFullBuff,
         Self::AdminToggleBuff,
+        Self::AdminToggleBotBuff,
         Self::AdminRestoreMp,
         Self::AdminGiveItem,
         Self::AdminGiveSet,
@@ -393,6 +395,7 @@ impl BypassCommand {
             "admin-reload" => Some(Self::AdminReload),
             "admin-full-buff" => Some(Self::AdminFullBuff),
             "admin-toggle-buff" => Some(Self::AdminToggleBuff),
+            "admin-toggle-bot-buff" => Some(Self::AdminToggleBotBuff),
             "admin-restore-mp" => Some(Self::AdminRestoreMp),
             "admin-give-item" => Some(Self::AdminGiveItem),
             "admin-give-set" => Some(Self::AdminGiveSet),
@@ -471,6 +474,7 @@ impl BypassCommand {
             Self::AdminReload => "admin-reload",
             Self::AdminFullBuff => "admin-full-buff",
             Self::AdminToggleBuff => "admin-toggle-buff",
+            Self::AdminToggleBotBuff => "admin-toggle-bot-buff",
             Self::AdminRestoreMp => "admin-restore-mp",
             Self::AdminGiveItem => "admin-give-item",
             Self::AdminGiveSet => "admin-give-set",
@@ -549,6 +553,7 @@ impl BypassCommand {
             Self::AdminReload => super::admin::handle_bypass_admin_reload,
             Self::AdminFullBuff => super::admin::handle_bypass_admin_full_buff,
             Self::AdminToggleBuff => super::admin_buff::handle_bypass_admin_toggle_buff,
+            Self::AdminToggleBotBuff => super::admin_buff::handle_bypass_admin_toggle_bot_buff,
             Self::AdminRestoreMp => super::admin::handle_bypass_admin_restore_mp,
             Self::AdminGiveItem => super::admin::handle_bypass_admin_give_item,
             Self::AdminGiveSet => super::admin::handle_bypass_admin_give_set,
@@ -1453,7 +1458,11 @@ fn handle_bypass_html(
             .sessions
             .get(&conn_id)
             .is_some_and(|s| s.admin_buff_active);
-        let rendered = super::admin_buff::render_admin_main_html(&html, admin_buff_active);
+        let rendered = super::admin_buff::render_admin_main_html(
+            &html,
+            admin_buff_active,
+            state.sim.admin_buff_bots,
+        );
         send_npc_html(&mut state.sessions, conn_id, dialog_id, &rendered, outbound);
     } else {
         send_npc_html(&mut state.sessions, conn_id, dialog_id, &html, outbound);
@@ -2080,7 +2089,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 70);
+        assert_eq!(BypassCommand::ALL.len(), 71);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");

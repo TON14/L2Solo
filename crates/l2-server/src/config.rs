@@ -389,6 +389,11 @@ pub struct BotPopulationConfig {
     pub generated_cold_seed_delay_ms: u64,
     /// Weighted base-class mix (`classMix`, e.g. `humanFighter:18,dwarf:12`).
     pub class_mix: String,
+    /// Opt-in startup toggle applying Admin Buff to player-bots only (`adminBuffBots`).
+    pub admin_buff_bots: bool,
+    /// Optional geodata region filter (`rx_ry`, e.g. `17_25`) for `adminBuffBotsRegion`.
+    /// `None` applies Bot Admin Buff across all regions.
+    pub admin_buff_bots_region: Option<(i32, i32)>,
 }
 
 /// Hard ceiling enforced for autonomous bot population (`maxBots` and `maxPlayingPopulation`).
@@ -420,6 +425,8 @@ impl Default for BotPopulationConfig {
             generated_cold_batch_size: 50,
             generated_cold_seed_delay_ms: 45_000,
             class_mix: "humanFighter:18,humanMystic:4,elfFighter:16,elfMystic:6,darkFighter:17,darkMystic:6,orcFighter:16,orcMystic:5,dwarf:12".to_string(),
+            admin_buff_bots: false,
+            admin_buff_bots_region: None,
         }
     }
 }
@@ -829,6 +836,34 @@ fn parse_u8(section: &str, key: &str, raw: &str) -> Result<u8, ConfigError> {
             value: raw.to_string(),
             reason: err.to_string(),
         })
+}
+
+fn parse_region_key(section: &str, key: &str, raw: &str) -> Result<(i32, i32), ConfigError> {
+    let trimmed = raw.trim();
+    let Some((rx_s, ry_s)) = trimmed.split_once('_') else {
+        return Err(ConfigError::InvalidValue {
+            section: section.to_string(),
+            key: key.to_string(),
+            value: raw.to_string(),
+            reason: "expected region key '<rx>_<ry>' with digits in 0..=63".to_string(),
+        });
+    };
+    let valid_part = |part: &str| -> Option<i32> {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let val = part.parse::<i32>().ok()?;
+        (0..=63).contains(&val).then_some(val)
+    };
+    match (valid_part(rx_s), valid_part(ry_s)) {
+        (Some(rx), Some(ry)) => Ok((rx, ry)),
+        _ => Err(ConfigError::InvalidValue {
+            section: section.to_string(),
+            key: key.to_string(),
+            value: raw.to_string(),
+            reason: "expected region key '<rx>_<ry>' with digits in 0..=63".to_string(),
+        }),
+    }
 }
 
 fn parse_i16(section: &str, key: &str, raw: &str) -> Result<i16, ConfigError> {
@@ -1247,6 +1282,13 @@ fn build_server_config(
         if !trimmed.is_empty() {
             cfg.bot_population.class_mix = trimmed.to_string();
         }
+    }
+    if let Some(v) = get_opt(ini, "BotPopulation", "adminBuffBots") {
+        cfg.bot_population.admin_buff_bots = parse_bool("BotPopulation", "adminBuffBots", v)?;
+    }
+    if let Some(v) = get_opt(ini, "BotPopulation", "adminBuffBotsRegion") {
+        cfg.bot_population.admin_buff_bots_region =
+            Some(parse_region_key("BotPopulation", "adminBuffBotsRegion", v)?);
     }
 
     // [ClanSimulation]
@@ -2150,6 +2192,41 @@ mod native_section_tests {
         let cfg_exact = build_server_config(&ini_exact, &CliOverrides::default()).unwrap();
         assert_eq!(cfg_exact.bot_population.max_bots, 2000);
         assert_eq!(cfg_exact.bot_population.max_playing_population, 2000);
+    }
+
+    #[test]
+    fn bot_population_admin_buff_bots_and_region_parsing() {
+        let default_ini = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/default.ini");
+        let default_cfg =
+            load_config_with_env(Some(&default_ini), None, None, &CliOverrides::default())
+                .expect("load default.ini");
+        assert!(!default_cfg.bot_population.admin_buff_bots);
+        assert_eq!(default_cfg.bot_population.admin_buff_bots_region, None);
+
+        let blank_region = parse_ini("[BotPopulation]\nadminBuffBots = false\nadminBuffBotsRegion =\n");
+        let blank_cfg = build_server_config(&blank_region, &CliOverrides::default()).unwrap();
+        assert!(!blank_cfg.bot_population.admin_buff_bots);
+        assert_eq!(blank_cfg.bot_population.admin_buff_bots_region, None);
+
+        for (raw, expected) in [("17_25", (17, 25)), ("0_0", (0, 0)), ("63_63", (63, 63))] {
+            let ini = parse_ini(&format!(
+                "[BotPopulation]\nadminBuffBots = true\nadminBuffBotsRegion = {raw}\n"
+            ));
+            let cfg = build_server_config(&ini, &CliOverrides::default()).unwrap();
+            assert!(cfg.bot_population.admin_buff_bots);
+            assert_eq!(cfg.bot_population.admin_buff_bots_region, Some(expected));
+        }
+
+        for bad in [
+            "-1_25", "17_-1", "17_25_1", "17_", "_25", "+17_25", "17_64", "64_17", "abc",
+            "17 25", "17_2a", "\"  \"",
+        ] {
+            let ini = parse_ini(&format!("[BotPopulation]\nadminBuffBotsRegion = {bad}\n"));
+            assert!(
+                build_server_config(&ini, &CliOverrides::default()).is_err(),
+                "expected invalid adminBuffBotsRegion={bad:?} to fail"
+            );
+        }
     }
 
     #[test]

@@ -179,6 +179,8 @@ pub(super) struct WorldSim {
     pub castle_regen_cache: std::collections::HashMap<u32, CastleRegenCache>,
     /// Active SA procs, Cheap Shot, and Miser tables loaded from `config.data_dir`.
     pub weapon_sa_procs: Arc<super::combat::WeaponSaProcCatalog>,
+    /// Live runtime toggle applying Admin Buff to player-bots only.
+    pub admin_buff_bots: bool,
     /// Optional deterministic clock override used by manual tick benchmarks.
     pub manual_now_ms: Option<u64>,
 }
@@ -213,6 +215,7 @@ impl WorldSim {
             .saturating_add(config.general.epoch_offset_ms)
             .saturating_sub(wall_clock_elapsed_ms as i64);
         let weapon_sa_procs = Arc::new(super::combat::load_weapon_sa_proc_catalog(&config.data_dir));
+        let admin_buff_bots = cfg!(feature = "bots") && config.bot_population.admin_buff_bots;
         Self {
             config,
             seven_signs: SevenSignsState::default(),
@@ -235,6 +238,7 @@ impl WorldSim {
             clan_hall_regen_zones: std::collections::HashMap::new(),
             castle_regen_cache: std::collections::HashMap::new(),
             weapon_sa_procs,
+            admin_buff_bots,
             manual_now_ms: None,
         }
     }
@@ -267,5 +271,17 @@ mod tests {
             SimulationConfig::from_server(&cfg).effect_slot_limits,
             l2_hot_combat_core::EffectSlotLimits::clamped(20, 10)
         );
+    }
+
+    #[test]
+    fn world_sim_threads_admin_buff_bots_from_config() {
+        assert!(!WorldSim::default().admin_buff_bots);
+        let mut cfg = ServerConfig::default();
+        assert!(!WorldSim::new(SimulationConfig::from_server(&cfg), 0).admin_buff_bots);
+        cfg.bot_population.admin_buff_bots = true;
+        cfg.bot_population.admin_buff_bots_region = Some((17, 25));
+        let sim = WorldSim::new(SimulationConfig::from_server(&cfg), 0);
+        assert_eq!(sim.admin_buff_bots, cfg!(feature = "bots"));
+        assert_eq!(sim.config.bot_population.admin_buff_bots_region, Some((17, 25)));
     }
 }
