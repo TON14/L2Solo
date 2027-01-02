@@ -252,6 +252,40 @@ mod tests {
         assert!(point_in_water_zones(&[npoly, cuboid], -54153, 79360, -5120));
         assert!(!point_in_water_zones(&[npoly, cuboid], 0, 0, 0));
 
+        // Surface band (+1u..=+16u) keeps clicks just above water in swim band while
+        // keeping strict containment dry and rejecting > band, piers, and flying altitudes.
+        assert!(!water_zone_contains(&npoly, -131071, 196609, -3779));
+        assert!(water_zone_contains_with_band(&npoly, -131071, 196609, -3779, WATER_SURFACE_BAND_Z));
+        assert!(water_zone_contains_with_band(&npoly, -131071, 196609, -3764, WATER_SURFACE_BAND_Z));
+        assert!(!water_zone_contains_with_band(&npoly, -131071, 196609, -3763, WATER_SURFACE_BAND_Z));
+        assert!(!water_zone_contains_with_band(&npoly, -131071, 196609, -3650, WATER_SURFACE_BAND_Z));
+        assert!(!water_zone_contains_with_band(&npoly, -131071, 196609, -3200, WATER_SURFACE_BAND_Z));
+        assert!(!water_zone_contains_with_band(&npoly, -131071, 196609, -7781, WATER_SURFACE_BAND_Z));
+        assert!(!water_zone_contains_with_band(&npoly, -131071, 196609, -3779, -5));
+        assert!(!water_zone_contains_with_band(&npoly, -98304, 196609, -3770, WATER_SURFACE_BAND_Z));
+        assert_eq!(
+            water_zone_surface_with_band(&[npoly, cuboid], -131071, 196609, -3764, WATER_SURFACE_BAND_Z),
+            Some(-3780)
+        );
+        assert_eq!(
+            water_zone_surface_with_band(&[npoly, cuboid], -131071, 196609, -3763, WATER_SURFACE_BAND_Z),
+            None
+        );
+        assert_eq!(
+            water_zone_surface_with_band(&[npoly, cuboid], -54153, 79360, -4816, WATER_SURFACE_BAND_Z),
+            Some(-4832)
+        );
+        assert_eq!(
+            water_zone_surface_with_band(&[npoly, cuboid], -54153, 79360, -4815, WATER_SURFACE_BAND_Z),
+            None
+        );
+        // Overlapping zones choose the highest true max_z surface.
+        let upper = WaterZone { max_z: -3770, ..npoly };
+        assert_eq!(
+            water_zone_surface_with_band(&[npoly, upper], -131071, 196609, -3765, WATER_SURFACE_BAND_Z),
+            Some(-3770)
+        );
+
         assert_eq!(
             compute_drowning_params(100.0, 1.0, 0.0),
             DrowningParams {
@@ -284,6 +318,12 @@ pub const BASE_UNDERWATER_BREATH_MS: f64 = 60_000.0;
 /// Interval between drowning damage ticks in milliseconds.
 pub const DROWNING_TICK_MS: i64 = 1_000;
 
+/// Vertical tolerance above a water zone's `max_z` accepted when resolving
+/// surface-swim clicks (`+1u..=+16u`). Strict containment helpers
+/// ([`water_zone_contains`], [`point_in_water_zones`]) keep zero band so
+/// drowning checks, flying wyverns, and elevated docks remain unaffected.
+pub const WATER_SURFACE_BAND_Z: i32 = 16;
+
 /// Bounding shape of a C4 water zone (`data/World/c4_water_zones.json`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaterZoneShape {
@@ -304,13 +344,30 @@ pub struct WaterZone {
     pub max_z: i32,
 }
 
-/// Returns whether `(x, y, z)` lies inside `zone`.
+/// Returns whether `(x, y, z)` lies strictly inside `zone`.
 ///
 /// `Cuboid` includes its upper X/Y edges (`<=`); `NPoly` excludes them (`<`).
 /// Both shapes include `[min_z, max_z]`.
 #[inline]
 pub fn water_zone_contains(zone: &WaterZone, x: i32, y: i32, z: i32) -> bool {
-    if z < zone.min_z || z > zone.max_z || x < zone.min_x || y < zone.min_y {
+    water_zone_contains_with_band(zone, x, y, z, 0)
+}
+
+/// Returns whether `(x, y, z)` lies inside `zone` or up to `surface_band` units
+/// above `zone.max_z` (negative values are clamped to `0`).
+///
+/// `Cuboid` includes its upper X/Y edges (`<=`); `NPoly` excludes them (`<`).
+/// The lower bound `z >= zone.min_z` always remains strict.
+#[inline]
+pub fn water_zone_contains_with_band(
+    zone: &WaterZone,
+    x: i32,
+    y: i32,
+    z: i32,
+    surface_band: i32,
+) -> bool {
+    let band = surface_band.max(0);
+    if z < zone.min_z || z > zone.max_z.saturating_add(band) || x < zone.min_x || y < zone.min_y {
         return false;
     }
     match zone.shape {
@@ -319,10 +376,27 @@ pub fn water_zone_contains(zone: &WaterZone, x: i32, y: i32, z: i32) -> bool {
     }
 }
 
-/// Returns whether `(x, y, z)` falls inside any zone in `zones`.
+/// Returns whether `(x, y, z)` falls strictly inside any zone in `zones`.
 #[inline]
 pub fn point_in_water_zones(zones: &[WaterZone], x: i32, y: i32, z: i32) -> bool {
     zones.iter().any(|zone| water_zone_contains(zone, x, y, z))
+}
+
+/// Returns the highest true `max_z` among `zones` matching `(x, y, z)` within
+/// `[min_z, max_z + surface_band.max(0)]`, or `None` if dry.
+#[inline]
+pub fn water_zone_surface_with_band(
+    zones: &[WaterZone],
+    x: i32,
+    y: i32,
+    z: i32,
+    surface_band: i32,
+) -> Option<i32> {
+    zones
+        .iter()
+        .filter(|zone| water_zone_contains_with_band(zone, x, y, z, surface_band))
+        .map(|zone| zone.max_z)
+        .max()
 }
 
 /// Computed underwater breath and drowning tick parameters (`zone.water_underwater`).

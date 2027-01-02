@@ -2237,7 +2237,24 @@ pub(super) fn force_dismount_if_mounted_with_store(
     broadcast_to_player_and_viewers(state, conn_id, &ride_pkt, outbound);
     if let Some(plan) = wyvern_plan {
         match plan.outcome {
-            super::geodata::DismountOutcome::Allow { .. } => {}
+            super::geodata::DismountOutcome::Allow { z, .. } => {
+                if let Some((px, py, pz)) = plan.pos {
+                    let gz = f64_to_i32(f64::from(z.round()));
+                    if (gz - pz).abs() > 16 {
+                        super::siege::apply_wyvern_relocation(
+                            state,
+                            store,
+                            conn_id,
+                            plan.char_id,
+                            plan.head,
+                            (px, py, gz),
+                        );
+                        let val_pkt =
+                            encode_validate_location(plan.char_id as i32, px, py, gz, plan.head);
+                        broadcast_to_player_and_viewers(state, conn_id, &val_pkt, outbound);
+                    }
+                }
+            }
             super::geodata::DismountOutcome::Relocate { x, y, z, .. } => {
                 let rx = f64_to_i32(f64::from(x.round()));
                 let ry = f64_to_i32(f64::from(y.round()));

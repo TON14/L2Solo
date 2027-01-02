@@ -579,6 +579,15 @@ impl L2g2Backend {
     }
 
     /// Checks stand-point walkability with virtual obstacles evaluated first.
+    ///
+    /// When `max_z_diff == u32::MAX` and `(x, y, z)` lies strictly inside a loaded
+    /// `RWV1` water volume, allows swimming above non-NavMesh seabed (`DetachedFlat`).
+    /// Surface-band click tolerance (`+1u..=+16u`) must be clamped to the water
+    /// surface by the caller before querying here so low non-walkable slabs above
+    /// water cannot bypass `tag.is_walkable()`.
+    ///
+    /// Non-water `DetachedFlat`, cliffs, and single-sided upper decks remain rejected
+    /// via `L2g2Region::floor_z_server` / `classify_hit_point`.
     pub fn stand_point_walkable(
         &self,
         x: i32,
@@ -593,6 +602,13 @@ impl L2g2Backend {
         let rx = region_x_of(x);
         let ry = region_y_of(y);
         let region = self.get_region(rx, ry)?;
+        if max_z_diff == u32::MAX
+            && region
+                .water_volume_at_server(x as f32, y as f32, z as f32)
+                .is_some()
+        {
+            return Some(true);
+        }
         let Some((sz, tag)) =
             region.floor_z_server(x as f32, y as f32, z as f32, L2G2_FLOOR_PROBE_UP)
         else {
@@ -603,6 +619,52 @@ impl L2g2Backend {
         }
         let sz_i = sz.round() as i32;
         Some(sz_i.abs_diff(z) <= max_z_diff)
+    }
+
+    /// Bounded off-mesh recovery in server coordinates using
+    /// [`L2g2Region::recover_off_mesh_server`], refusing any transition blocked by
+    /// dynamic barriers, virtual obstacles, or static BVH walls/doors.
+    pub fn recover_off_mesh(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        dynamic_world: &GeodataWorld,
+        barriers: DynamicBarriers<'_>,
+    ) -> Option<(i32, i32, i32)> {
+        let rx = region_x_of(x);
+        let ry = region_y_of(y);
+        let region = self.get_region(rx, ry)?;
+        let rec = region.recover_off_mesh_server(
+            [x as f32, y as f32, z as f32],
+            self.min_walk_clearance,
+            |from_s, to_s| {
+                !dynamic_world.dynamic_barriers_block_segment(
+                    f64::from(from_s[0]),
+                    f64::from(from_s[1]),
+                    f64::from(from_s[2]),
+                    f64::from(to_s[0]),
+                    f64::from(to_s[1]),
+                    f64::from(to_s[2]),
+                    barriers,
+                    false,
+                ) && !dynamic_world.virtual_obstacles_block_segment(
+                    f64::from(from_s[0]),
+                    f64::from(from_s[1]),
+                    f64::from(to_s[0]),
+                    f64::from(to_s[1]),
+                )
+            },
+        )?;
+        let cand = (
+            rec.pos[0].round() as i32,
+            rec.pos[1].round() as i32,
+            rec.pos[2].round() as i32,
+        );
+        if dynamic_world.is_in_virtual_obstacle(cand.0, cand.1) {
+            return None;
+        }
+        Some(cand)
     }
 
     /// Finds the nearest walkable point in server coordinates outside virtual obstacles.
@@ -840,6 +902,103 @@ impl L2g2Backend {
         (true, to)
     }
 
+    /// Computes the BVH ray height for floating/swimming checks: lifts feet Z by
+    /// `probe_h` (clamped just below `surface_height`) when swimming so sloping
+    /// seabed bumps do not graze a 0u-clearance ray while leaving `surface_height = None`
+    /// raw 3D traces unchanged.
+    #[inline]
+    pub fn floating_ray_z(z: f32, surface_height: Option<f64>, probe_h: f32) -> f32 {
+        match surface_height.filter(|sh| sh.is_finite()) {
+            Some(sh) => (z + probe_h).min(sh as f32 - 0.5).max(z),
+            None => z,
+        }
+    }
+
+    /// Traces a swimming sub-segment against `region` BVH, fast-pathing clear rays
+    /// and falling back to terrain-following `16u` steps ONLY when a ray hits an
+    /// upward-facing sloping seabed (`normal[2] > 0.5`) under a finite `surface_height`.
+    /// Vertical walls, cliffs, doors, and ceilings (`normal[2] <= 0.5`) block strictly.
+    pub fn trace_floating_region_server(
+        region: &L2g2Region,
+        p0: [f32; 3],
+        p1: [f32; 3],
+        surface_height: Option<f64>,
+        probe_h: f32,
+    ) -> Option<(i32, i32, i32)> {
+        let ray_p0 = [p0[0], p0[1], Self::floating_ray_z(p0[2], surface_height, probe_h)];
+        let ray_p1 = [p1[0], p1[1], Self::floating_ray_z(p1[2], surface_height, probe_h)];
+        let hit = region.raycast_server(ray_p0, ray_p1)?;
+        if let Some(sh) = surface_height.filter(|v| v.is_finite())
+            && hit.normal[2] > 0.5
+        {
+            let sh_f = sh as f32 - 0.5;
+            let dx = p1[0] - p0[0];
+            let dy = p1[1] - p0[1];
+            let dz = p1[2] - p0[2];
+            let horiz = dx.hypot(dy);
+            let steps = (horiz / 16.0).ceil().max(1.0) as usize;
+            let mut prev = [p0[0], p0[1], Self::floating_ray_z(p0[2], surface_height, 1.0)];
+            let mut prev_floor = p0[2];
+            let mut prev_target_z = p0[2];
+            let start_base = p0[2];
+            let mut last_ok = (p0[0].round() as i32, p0[1].round() as i32, p0[2].round() as i32);
+            let mut clear = true;
+            for i in 1..=steps {
+                let t = i as f32 / steps as f32;
+                let nx = p0[0] + dx * t;
+                let ny = p0[1] + dy * t;
+                let target_z = (p0[2] + dz * t).min(sh_f);
+                let floor_z = region
+                    .floor_z_server(nx, ny, prev_floor.max(target_z), 32.0)
+                    .map_or(target_z, |(fz, _)| fz);
+                // Match `geodata_old` (`lib.rs:2142,2220`): keep step 1 pinned to
+                // `start_base` so seabed starts cannot launder climb budget, and on
+                // subsequent steps allow clearing underwater ridges strictly below
+                // the swimmer's previous ray Z (`prev_target_z`).
+                let below_pz = (i > 1).then_some(prev_target_z);
+                if floor_z > prev_floor.max(start_base) + crate::FLOATING_MAX_CLIMB as f32
+                    && !below_pz.is_some_and(|ray_z| floor_z < ray_z)
+                {
+                    clear = false;
+                    break;
+                }
+                let nz = target_z.max(floor_z + 1.0).min(sh_f).max(floor_z);
+                let cur = [nx, ny, nz];
+                if let Some(step_hit) = region.raycast_server(prev, cur)
+                    && step_hit.normal[2] <= 0.5
+                {
+                    clear = false;
+                    break;
+                }
+                prev = cur;
+                prev_floor = floor_z.min(sh_f);
+                prev_target_z = target_z;
+                last_ok = (nx.round() as i32, ny.round() as i32, target_z.round() as i32);
+            }
+            if clear {
+                return None;
+            }
+            return Some(last_ok);
+        }
+        let rd = [
+            ray_p1[0] - ray_p0[0],
+            ray_p1[1] - ray_p0[1],
+            ray_p1[2] - ray_p0[2],
+        ];
+        let seg_len = (rd[0] * rd[0] + rd[1] * rd[1] + rd[2] * rd[2]).sqrt();
+        let safe_frac = if seg_len > 1e-4 {
+            ((hit.t - 16.0_f32.min(hit.t)).max(0.0) / seg_len).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+        Some((
+            (p0[0] + d[0] * safe_frac).round() as i32,
+            (p0[1] + d[1] * safe_frac).round() as i32,
+            (p0[2] + d[2] * safe_frac).round() as i32,
+        ))
+    }
+
     /// Traces a floating/swimming 3D segment in server coordinates strictly
     /// against dynamic barriers, virtual obstacles, and `L2g2Region` `STATIC_LOS_BVH`
     /// without ever touching legacy `.l2j` data.
@@ -853,18 +1012,24 @@ impl L2g2Backend {
     ) -> (bool, (i32, i32, i32)) {
         let fx = f64::from(from.0);
         let fy = f64::from(from.1);
-        let fz = f64::from(from.2);
+        let raw_fz = f64::from(from.2);
+        let fz = surface_height
+            .filter(|sh| sh.is_finite())
+            .map_or(raw_fz, |sh| raw_fz.min(sh));
         let tx = f64::from(to.0);
         let ty = f64::from(to.1);
         let raw_tz = f64::from(to.2);
-        let tz = surface_height.map_or(raw_tz, |sh| raw_tz.min(sh));
+        let tz = surface_height
+            .filter(|sh| sh.is_finite())
+            .map_or(raw_tz, |sh| raw_tz.min(sh));
+        let clamped_from = (from.0, from.1, fz.round() as i32);
         let clamped_to = (to.0, to.1, tz.round() as i32);
 
         // 1. Dynamic barriers & virtual obstacles strictly precede static BVH queries.
         if dynamic_world.dynamic_barriers_block_segment(fx, fy, fz, tx, ty, tz, barriers, false)
             || dynamic_world.virtual_obstacles_block_segment(fx, fy, tx, ty)
         {
-            return (false, from);
+            return (false, clamped_from);
         }
 
         let total_len = ((tx - fx).powi(2) + (ty - fy).powi(2) + (tz - fz).powi(2)).sqrt();
@@ -872,8 +1037,9 @@ impl L2g2Backend {
             return (true, clamped_to);
         }
 
+        let probe_h = (self.min_walk_clearance * 0.5).clamp(4.0, 23.0);
         let crossed = collect_crossed_regions(fx, fy, tx, ty);
-        let mut last_ok = from;
+        let mut last_ok = clamped_from;
         for &(rx, ry, t0, t1) in &crossed {
             let p0 = [
                 (fx + (tx - fx) * t0) as f32,
@@ -896,19 +1062,9 @@ impl L2g2Backend {
                 );
                 continue;
             };
-            if let Some(hit) = region.raycast_server(p0, p1) {
-                let d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-                let seg_len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                let safe_frac = if seg_len > 1e-4 {
-                    ((hit.t - 16.0_f32.min(hit.t)).max(0.0) / seg_len).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let stop = (
-                    (p0[0] + d[0] * safe_frac).round() as i32,
-                    (p0[1] + d[1] * safe_frac).round() as i32,
-                    (p0[2] + d[2] * safe_frac).round() as i32,
-                );
+            if let Some(stop) =
+                Self::trace_floating_region_server(region, p0, p1, surface_height, probe_h)
+            {
                 return (false, stop);
             }
             last_ok = (
@@ -1008,11 +1164,35 @@ impl L2g2Backend {
         dynamic_world: &GeodataWorld,
         barriers: DynamicBarriers<'_>,
     ) -> Option<Vec<(i32, i32, i32)>> {
+        self.find_path_with_goal(
+            from,
+            to,
+            max_nodes,
+            256.0,
+            f64::INFINITY,
+            dynamic_world,
+            barriers,
+        )
+    }
+
+    /// Server-frame `.l2g2` pathfinding honoring caller `goal_radius` and
+    /// `goal_z_tolerance` against the goal region's walkable `NavMesh`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_path_with_goal(
+        &self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        max_nodes: u32,
+        goal_radius: f64,
+        goal_z_tolerance: f64,
+        dynamic_world: &GeodataWorld,
+        barriers: DynamicBarriers<'_>,
+    ) -> Option<Vec<(i32, i32, i32)>> {
         if max_nodes == 0 {
             return None;
         }
-        let (fx, fy, fz) = (f64::from(from.0), f64::from(from.1), f64::from(from.2));
-        let (tx, ty, tz) = (f64::from(to.0), f64::from(to.1), f64::from(to.2));
+        let (fx, fy, _fz) = (f64::from(from.0), f64::from(from.1), f64::from(from.2));
+        let (tx, ty, _tz) = (f64::from(to.0), f64::from(to.1), f64::from(to.2));
         let srx = region_x_of(from.0);
         let sry = region_y_of(from.1);
         let erx = region_x_of(to.0);
@@ -1049,71 +1229,198 @@ impl L2g2Backend {
 
         let from_s = [from.0 as f32, from.1 as f32, from.2 as f32];
         let to_s = [to.0 as f32, to.1 as f32, to.2 as f32];
+        let goal_region = self.get_region(erx, ery)?;
+        let goal_candidates =
+            self.collect_goal_candidates(goal_region, to_s, goal_radius, goal_z_tolerance, dynamic_world);
+        if goal_candidates.is_empty() {
+            return None;
+        }
 
         // 1. Single-region pathfinding with dynamic-barrier edge filtering so A*
         //    actually detours around closed doors/gates instead of failing post-hoc.
         if srx == erx && sry == ery {
             let region = self.get_region(srx, sry)?;
-            let raw_pts = region.find_path_with_edge_filter_server(
-                from_s,
-                to_s,
-                self.min_walk_clearance,
-                max_nodes as usize,
-                |a, b| !edge_blocked(a, b),
-            )?;
-            let out: Vec<(i32, i32, i32)> = raw_pts
-                .into_iter()
-                .map(|p| (p[0].round() as i32, p[1].round() as i32, p[2].round() as i32))
-                .collect();
-            return validate_segments(&out).then_some(out);
+            for cand_to in goal_candidates {
+                let Some(raw_pts) = region.find_path_with_edge_filter_server(
+                    from_s,
+                    cand_to,
+                    self.min_walk_clearance,
+                    max_nodes as usize,
+                    |a, b| !edge_blocked(a, b),
+                ) else {
+                    continue;
+                };
+                let out: Vec<(i32, i32, i32)> = raw_pts
+                    .into_iter()
+                    .map(|p| (p[0].round() as i32, p[1].round() as i32, p[2].round() as i32))
+                    .collect();
+                if validate_segments(&out) {
+                    return Some(out);
+                }
+            }
+            return None;
         }
 
         // Both endpoint regions must be loaded before any cross-region shortcut or stitch.
         let _start_region = self.get_region(srx, sry)?;
-        let _goal_region = self.get_region(erx, ery)?;
 
         // 2. Fast cross-region straight-walk only when EVERY crossed region is loaded.
         if crossed
             .iter()
             .all(|&(rx, ry, _, _)| self.get_region(rx, ry).is_some())
-            && self.walk_straight_end(from, to, dynamic_world, barriers).0
         {
-            let out = vec![from, to];
-            return validate_segments(&out).then_some(out);
+            for &cand_to in &goal_candidates {
+                let cand_i = (
+                    cand_to[0].round() as i32,
+                    cand_to[1].round() as i32,
+                    cand_to[2].round() as i32,
+                );
+                if self.walk_straight_end(from, cand_i, dynamic_world, barriers).0 {
+                    let out = vec![from, cand_i];
+                    if validate_segments(&out) {
+                        return Some(out);
+                    }
+                }
+            }
         }
 
         // 3. Bounded cardinal best-first search over loaded regions (`2..=MAX_MULTI_REGION_HOPS`).
         let chains = self.collect_region_chains((srx, sry), (erx, ery));
         let mut calls_left = MAX_MULTI_REGION_STITCH_CALLS;
         for chain in chains {
-            if calls_left == 0 {
-                break;
-            }
-            let per_region_budget = (max_nodes as usize / chain.len().max(1)).max(1);
-            let mut stitched: Vec<[f32; 3]> = Vec::new();
-            if self.stitch_region_chain(
-                &chain,
-                0,
-                from_s,
-                to_s,
-                per_region_budget,
-                &mut calls_left,
-                dynamic_world,
-                barriers,
-                &mut stitched,
-            ) {
-                let mut out: Vec<(i32, i32, i32)> = stitched
-                    .into_iter()
-                    .map(|p| (p[0].round() as i32, p[1].round() as i32, p[2].round() as i32))
-                    .collect();
-                out.dedup();
-                if validate_segments(&out) {
-                    return Some(out);
+            for &cand_to in &goal_candidates {
+                if calls_left == 0 {
+                    return None;
+                }
+                let per_region_budget = (max_nodes as usize / chain.len().max(1)).max(1);
+                let mut stitched: Vec<[f32; 3]> = Vec::new();
+                if self.stitch_region_chain(
+                    &chain,
+                    0,
+                    from_s,
+                    cand_to,
+                    per_region_budget,
+                    &mut calls_left,
+                    dynamic_world,
+                    barriers,
+                    &mut stitched,
+                ) {
+                    let mut out: Vec<(i32, i32, i32)> = stitched
+                        .into_iter()
+                        .map(|p| (p[0].round() as i32, p[1].round() as i32, p[2].round() as i32))
+                        .collect();
+                    out.dedup();
+                    if validate_segments(&out) {
+                        return Some(out);
+                    }
                 }
             }
         }
-        let _ = (fx, fy, fz, tx, ty, tz);
         None
+    }
+
+    fn collect_goal_candidates(
+        &self,
+        region: &L2g2Region,
+        to_s: [f32; 3],
+        goal_radius: f64,
+        goal_z_tolerance: f64,
+        dynamic_world: &GeodataWorld,
+    ) -> Vec<[f32; 3]> {
+        let Some(nm) = region.navmesh() else {
+            return Vec::new();
+        };
+        let eff_radius = if goal_radius.is_finite() && goal_radius > 0.0 {
+            goal_radius.min(4096.0) as f32
+        } else {
+            0.0
+        };
+        let eff_z_tol = if goal_z_tolerance.is_finite() && goal_z_tolerance >= 0.0 {
+            goal_z_tolerance as f32
+        } else {
+            f32::INFINITY
+        };
+        let to_raw = [to_s[0], to_s[1], l2g2_core::server_to_raw_z(to_s[2])];
+        let z_ok = |raw_z: f32| -> bool {
+            let sz = l2g2_core::raw_to_server_z(raw_z);
+            (sz - to_s[2]).abs() <= eff_z_tol + 0.5
+        };
+        let xy_ok = |pt: [f32; 3]| -> bool {
+            let dx = pt[0] - to_s[0];
+            let dy = pt[1] - to_s[1];
+            (dx * dx + dy * dy).sqrt() <= eff_radius.max(0.5)
+        };
+
+        let mut out: Vec<[f32; 3]> = Vec::with_capacity(8);
+        let z_probe = if eff_z_tol.is_finite() {
+            eff_z_tol.clamp(1.0, 256.0)
+        } else {
+            256.0
+        };
+        if let Some(pid) = nm.find_poly_containing_xy_near_z(to_raw, z_probe)
+            && nm
+                .poly_info(pid)
+                .is_some_and(|info| info.surface_tag.is_walkable())
+        {
+            let poly_z = nm.poly_z_at_xy(pid, to_raw[0], to_raw[1]);
+            if z_ok(poly_z) {
+                let to_i = (to_s[0].round() as i32, to_s[1].round() as i32);
+                if !dynamic_world.is_in_virtual_obstacle(to_i.0, to_i.1) {
+                    out.push(to_s);
+                }
+            }
+        }
+        // Only fall back to searching nearby polygons when caller allows a positive radius.
+        if eff_radius > 0.0 || !out.is_empty() {
+            let search_r = eff_radius.max(16.0);
+            for (_pid, pt_raw, tag, _score) in nm.collect_polys_in_radius(to_raw, search_r) {
+                if out.len() >= 8 {
+                    break;
+                }
+                if !tag.is_walkable() || !z_ok(pt_raw[2]) {
+                    continue;
+                }
+                let pt_s = [pt_raw[0], pt_raw[1], l2g2_core::raw_to_server_z(pt_raw[2])];
+                if !xy_ok(pt_s) {
+                    continue;
+                }
+                if dynamic_world
+                    .is_in_virtual_obstacle(pt_s[0].round() as i32, pt_s[1].round() as i32)
+                {
+                    continue;
+                }
+                if out.iter().any(|p| {
+                    let dx = p[0] - pt_s[0];
+                    let dy = p[1] - pt_s[1];
+                    let dz = p[2] - pt_s[2];
+                    dx * dx + dy * dy + dz * dz < 16.0
+                }) {
+                    continue;
+                }
+                out.push(pt_s);
+            }
+        }
+        out
+    }
+
+    /// Returns server-space border samples `(along, server_z)` for hybrid region stitching.
+    pub fn border_samples_server(
+        region: &L2g2Region,
+        axis: u8,
+        max_edge: bool,
+        preferred_along: f32,
+        limit: usize,
+    ) -> Vec<(f32, f32)> {
+        let Some(nm) = region.navmesh() else {
+            return Vec::new();
+        };
+        nm.collect_border_polys(axis, max_edge, preferred_along, limit)
+            .into_iter()
+            .map(|(_pid, pt_raw, _tag)| {
+                let along = if axis == 0 { pt_raw[1] } else { pt_raw[0] };
+                (along, l2g2_core::raw_to_server_z(pt_raw[2]))
+            })
+            .collect()
     }
 
     fn collect_region_chains(
@@ -1531,12 +1838,19 @@ impl GeodataBackend for L2g2WithBarriers<'_> {
         from: (i32, i32, i32),
         to: (i32, i32, i32),
         max_nodes: u32,
-        _goal_radius: f64,
-        _goal_z_tolerance: f64,
+        goal_radius: f64,
+        goal_z_tolerance: f64,
         barriers: DynamicBarriers<'_>,
     ) -> Option<Vec<(i32, i32, i32)>> {
-        self.backend
-            .find_path(from, to, max_nodes, self.dynamic_world, barriers)
+        self.backend.find_path_with_goal(
+            from,
+            to,
+            max_nodes,
+            goal_radius,
+            goal_z_tolerance,
+            self.dynamic_world,
+            barriers,
+        )
     }
 }
 

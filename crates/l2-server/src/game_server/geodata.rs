@@ -537,6 +537,7 @@ pub(super) struct NativeGeodata {
     l2g2_loaded: HashSet<(i32, i32)>,
     l2g2_missing: HashSet<(i32, i32)>,
     l2g2_logged_loads: usize,
+    l2j_fallback_logged: HashSet<(i32, i32)>,
     shadow_stats: AbShadowStats,
     shadow_logged: usize,
     cache: SharedRegionCache,
@@ -614,20 +615,21 @@ impl NativeGeodata {
             .set_siege_castles(siege_castles)
             .expect("register static castle door barriers");
         if !dir.as_os_str().is_empty() && format != GeodataFormat::L2j {
-            let l2g2_count = fs::read_dir(&dir)
-                .ok()
-                .map(|rd| {
-                    rd.filter_map(Result::ok)
-                        .filter(|e| {
-                            e.path()
-                                .extension()
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("l2g2"))
-                        })
-                        .count()
-                })
-                .unwrap_or(0);
+            let mut l2g2_count = 0usize;
+            let mut l2j_count = 0usize;
+            if let Ok(rd) = fs::read_dir(&dir) {
+                for entry in rd.filter_map(Result::ok) {
+                    if let Some(ext) = entry.path().extension() {
+                        if ext.eq_ignore_ascii_case("l2g2") {
+                            l2g2_count += 1;
+                        } else if ext.eq_ignore_ascii_case("l2j") {
+                            l2j_count += 1;
+                        }
+                    }
+                }
+            }
             eprintln!(
-                "geodata: backend={} active (l2g2_files={l2g2_count})",
+                "geodata: backend={} active (l2g2_files={l2g2_count}, l2j_fallback_files={l2j_count})",
                 format.as_str()
             );
         }
@@ -641,6 +643,7 @@ impl NativeGeodata {
             l2g2_loaded: HashSet::new(),
             l2g2_missing: HashSet::new(),
             l2g2_logged_loads: 0,
+            l2j_fallback_logged: HashSet::new(),
             shadow_stats: AbShadowStats::default(),
             shadow_logged: 0,
             cache,
@@ -912,6 +915,7 @@ impl NativeGeodata {
         loaded
     }
 
+    #[allow(dead_code)]
     fn ensure_l2g2_region(&mut self, rx: i32, ry: i32) -> bool {
         self.ensure_l2g2_region_inner(rx, ry, true)
     }
@@ -974,6 +978,59 @@ impl NativeGeodata {
         loaded
     }
 
+    /// Resolves the active backend for region `(rx, ry)` with per-region `.l2g2`
+    /// preference and `.l2j` fallback in `L2g2` mode.
+    /// Returns `Some(true)` for `.l2g2` (`geodata_new`), `Some(false)` for `.l2j`
+    /// (`geodata_old`), or `None` when neither exists on disk.
+    fn ensure_hybrid_region(&mut self, rx: i32, ry: i32) -> Option<bool> {
+        if self.format != GeodataFormat::L2g2 {
+            return self.ensure_region_inner(rx, ry, false).then_some(false);
+        }
+        if self.ensure_l2g2_region_inner(rx, ry, false) {
+            return Some(true);
+        }
+        if self.ensure_region_inner(rx, ry, false) {
+            if self.l2j_fallback_logged.len() < L2G2_LOAD_LOG_CAP
+                && self.l2j_fallback_logged.insert((rx, ry))
+            {
+                eprintln!("geodata: hybrid fallback {rx}_{ry}.l2j (geodata_old)");
+            }
+            return Some(false);
+        }
+        None
+    }
+
+    fn ensure_hybrid_regions_along(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+    ) -> bool {
+        let mut all_loaded = true;
+        let mut prev: Option<(i32, i32)> = None;
+        for (rx, ry, _, _) in collect_crossed_regions(
+            f64::from(from.0),
+            f64::from(from.1),
+            f64::from(to.0),
+            f64::from(to.1),
+        ) {
+            if let Some((prx, pry)) = prev
+                && rx != prx
+                && ry != pry
+            {
+                let a = self.ensure_hybrid_region(prx, ry).is_some();
+                let b = self.ensure_hybrid_region(rx, pry).is_some();
+                if !a && !b {
+                    all_loaded = false;
+                }
+            }
+            if self.ensure_hybrid_region(rx, ry).is_none() {
+                all_loaded = false;
+            }
+            prev = Some((rx, ry));
+        }
+        all_loaded
+    }
+
     fn ensure_l2g2_regions_along(
         &mut self,
         from: (i32, i32, i32),
@@ -1005,6 +1062,60 @@ impl NativeGeodata {
             prev = Some((rx, ry));
         }
         all_loaded
+    }
+
+    /// Returns `true` if the region covering `(x, y)` currently has a loaded `.l2g2`
+    /// region with an `RWV1` water-volume section (`0x0004`).
+    pub(super) fn has_l2g2_water_volumes(&self, x: i32, y: i32) -> bool {
+        if self.format != GeodataFormat::L2g2 {
+            return false;
+        }
+        let rx = l2_geodata_core::region_x_of(x);
+        let ry = l2_geodata_core::region_y_of(y);
+        self.l2g2
+            .get_region(rx, ry)
+            .is_some_and(|r| r.water_volumes().is_some())
+    }
+
+    /// Returns `true` when this instance is configured in hybrid `.l2g2` mode.
+    pub(super) fn uses_l2g2_format(&self) -> bool {
+        self.format == GeodataFormat::L2g2
+    }
+
+    /// Queries the `.l2g2` `RWV1` water surface height in server coordinates
+    /// (`raw_z + SERVER_Z_OFFSET`) when the region covering `(x, y)` is loaded with `RWV1`.
+    #[cfg(test)]
+    pub(super) fn l2g2_water_surface_height(&self, x: i32, y: i32, z: i32) -> Option<f64> {
+        self.l2g2_water_surface_height_with_band(x, y, z, 0.0)
+    }
+
+    /// Queries the `.l2g2` `RWV1` water surface height in server coordinates
+    /// (`raw_z + SERVER_Z_OFFSET`) with an upward surface-band tolerance, returning
+    /// the true surface height (never expanded by `surface_band`).
+    pub(super) fn l2g2_water_surface_height_with_band(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        surface_band: f32,
+    ) -> Option<f64> {
+        if self.format != GeodataFormat::L2g2 {
+            return None;
+        }
+        let rx = l2_geodata_core::region_x_of(x);
+        let ry = l2_geodata_core::region_y_of(y);
+        let region = self.l2g2.get_region(rx, ry)?;
+        let z_raw = z as f32 - l2_geodata_core::SERVER_Z_OFFSET;
+        let (_bottom_raw, surface_raw) = region
+            .water_volumes()?
+            .water_volume_at_with_band(x as f32, y as f32, z_raw, surface_band)?;
+        Some(f64::from(surface_raw + l2_geodata_core::SERVER_Z_OFFSET))
+    }
+
+    /// Returns the floor Z of an already-loaded `.l2j` region at `(x, y, z)`
+    /// without triggering disk loads.
+    pub(super) fn loaded_l2j_floor_z(&self, x: i32, y: i32, z: i32) -> Option<i32> {
+        self.world.floor_z(x, y, z)
     }
 
     fn record_shadow_mismatch(
@@ -1040,19 +1151,28 @@ impl NativeGeodata {
 
     /// Returns any regions marked missing/unreadable since the previous call
     /// (recording them in `reported` so each failed file is sent only once).
+    /// In `L2g2` hybrid mode, a region is only reported missing when BOTH
+    /// `.l2g2` and `.l2j` fallback are absent.
     #[cfg_attr(not(feature = "bots"), allow(dead_code))]
     pub(super) fn drain_new_missing_regions(
         &self,
         reported: &mut HashSet<(i32, i32)>,
     ) -> Vec<(i32, i32)> {
         let mut out = Vec::new();
-        let src = match self.format {
-            GeodataFormat::L2g2 => &self.l2g2_missing,
-            GeodataFormat::L2j | GeodataFormat::AbShadow => &self.missing,
-        };
-        for &key in src {
-            if reported.insert(key) {
-                out.push(key);
+        match self.format {
+            GeodataFormat::L2g2 => {
+                for &key in &self.l2g2_missing {
+                    if self.missing.contains(&key) && !self.loaded.contains(&key) && reported.insert(key) {
+                        out.push(key);
+                    }
+                }
+            }
+            GeodataFormat::L2j | GeodataFormat::AbShadow => {
+                for &key in &self.missing {
+                    if reported.insert(key) {
+                        out.push(key);
+                    }
+                }
             }
         }
         out
@@ -1082,12 +1202,17 @@ impl NativeGeodata {
         let rx = l2_geodata_core::region_x_of(x);
         let ry = l2_geodata_core::region_y_of(y);
         match self.format {
-            GeodataFormat::L2g2 => {
-                let _ = self.ensure_l2g2_region(rx, ry);
-                self.l2g2
+            GeodataFormat::L2g2 => match self.ensure_hybrid_region(rx, ry) {
+                Some(true) => self
+                    .l2g2
                     .stand_point_walkable(x, y, z, max_z_diff, &self.world)
-                    .unwrap_or(true)
-            }
+                    .unwrap_or(true),
+                Some(false) => self
+                    .world
+                    .stand_point_walkable(x, y, z, max_z_diff)
+                    .unwrap_or(true),
+                None => !self.world.is_in_virtual_obstacle(x, y),
+            },
             GeodataFormat::L2j | GeodataFormat::AbShadow => {
                 let _ = self.ensure_region(rx, ry);
                 self.world
@@ -1098,14 +1223,16 @@ impl NativeGeodata {
     }
 
     /// Returns `true` when the geodata region covering world `(x, y)` is loaded
-    /// on disk (or injected in tests).
+    /// on disk (or injected in tests) in either `.l2g2` or `.l2j` fallback form.
     pub(super) fn has_region_for(&mut self, x: i32, y: i32) -> bool {
         let rx = l2_geodata_core::region_x_of(x);
         let ry = l2_geodata_core::region_y_of(y);
         match self.format {
-            GeodataFormat::L2g2 => {
-                self.ensure_l2g2_region(rx, ry) && self.l2g2.has_loaded_region(x, y)
-            }
+            GeodataFormat::L2g2 => match self.ensure_hybrid_region(rx, ry) {
+                Some(true) => self.l2g2.has_loaded_region(x, y),
+                Some(false) => self.world.has_loaded_region(x, y),
+                None => false,
+            },
             GeodataFormat::L2j | GeodataFormat::AbShadow => {
                 self.ensure_region(rx, ry) && self.world.has_loaded_region(x, y)
             }
@@ -1113,19 +1240,17 @@ impl NativeGeodata {
     }
 
     /// Returns the nearest geodata floor Z at world `(x, y, z)` in server standing
-    /// coordinates, lazy-loading the active backend region if present.
+    /// coordinates, lazy-loading `.l2g2` first and falling back per-region to `.l2j`.
     pub(super) fn floor_z(&mut self, x: i32, y: i32, z: i32) -> Option<i32> {
         let t0 = self.perf_start();
         let rx = l2_geodata_core::region_x_of(x);
         let ry = l2_geodata_core::region_y_of(y);
         let out = match self.format {
-            GeodataFormat::L2g2 => {
-                if !self.ensure_l2g2_region_inner(rx, ry, false) {
-                    None
-                } else {
-                    self.l2g2.floor_z(x, y, z)
-                }
-            }
+            GeodataFormat::L2g2 => match self.ensure_hybrid_region(rx, ry) {
+                Some(true) => self.l2g2.floor_z(x, y, z),
+                Some(false) => self.world.floor_z(x, y, z),
+                None => None,
+            },
             GeodataFormat::L2j => {
                 if !self.ensure_region_inner(rx, ry, false) {
                     None
@@ -1173,13 +1298,11 @@ impl NativeGeodata {
         let rx = l2_geodata_core::region_x_of(x);
         let ry = l2_geodata_core::region_y_of(y);
         let out = match self.format {
-            GeodataFormat::L2g2 => {
-                if !self.ensure_l2g2_region_inner(rx, ry, false) {
-                    None
-                } else {
-                    self.l2g2.has_ceiling_within(x, y, z, clearance)
-                }
-            }
+            GeodataFormat::L2g2 => match self.ensure_hybrid_region(rx, ry) {
+                Some(true) => self.l2g2.has_ceiling_within(x, y, z, clearance),
+                Some(false) => self.world.has_ceiling_within(x, y, z, clearance),
+                None => None,
+            },
             GeodataFormat::L2j => {
                 if !self.ensure_region_inner(rx, ry, false) {
                     None
@@ -1240,11 +1363,18 @@ impl NativeGeodata {
         let rx = l2_geodata_core::region_x_of(x);
         let ry = l2_geodata_core::region_y_of(y);
         let outcome = match self.format {
-            GeodataFormat::L2g2 => {
-                let _ = self.ensure_l2g2_region_inner(rx, ry, false);
-                self.l2g2
-                    .safe_dismount_landing(x, y, z, min_clearance, search_radius, &self.world)
-            }
+            GeodataFormat::L2g2 => match self.ensure_hybrid_region(rx, ry) {
+                Some(true) => self.l2g2.safe_dismount_landing(
+                    x,
+                    y,
+                    z,
+                    min_clearance,
+                    search_radius,
+                    &self.world,
+                ),
+                Some(false) | None => LegacyL2jBackend::new(&mut self.world)
+                    .safe_dismount_landing(x, y, z, min_clearance, search_radius),
+            },
             GeodataFormat::L2j | GeodataFormat::AbShadow => {
                 let _ = self.ensure_region_inner(rx, ry, false);
                 LegacyL2jBackend::new(&mut self.world).safe_dismount_landing(
@@ -1261,30 +1391,31 @@ impl NativeGeodata {
     }
 
     /// Snaps a waypoint to the nearest walkable stand point outside virtual
-    /// obstacles (probing cardinal/diagonal rings `32..=128u`). When the origin
-    /// region is loaded, probes the origin and ring neighbors at `max_z_diff = 128`
-    /// first (without lazy-loading adjacent regions from disk) so waypoints on
-    /// raised flat/walkable-top walls snap down to nearby ground rather than onto
-    /// a wall or roof. Only falls back to `u32::MAX` Z tolerance on the origin
-    /// cell (still rejecting `nswe == 0` closed cells) if no ground-level neighbor
-    /// exists, handling steep open hills/valleys. Returns `None` if no loaded
-    /// walkable cell exists within range; returns `Some((x, y, z))` when the
-    /// origin region is unloaded and outside virtual obstacles.
+    /// obstacles (probing cardinal/diagonal rings `32..=128u`). In `L2g2` mode,
+    /// uses `.l2g2` NavMesh search when the origin region is `.l2g2`, and falls
+    /// back per-region to `.l2j` ring probing (consulting `.l2g2` for any loaded
+    /// `.l2g2` neighbor cell).
     pub(super) fn nearest_walkable_point(
         &mut self,
         x: i32,
         y: i32,
         z: i32,
     ) -> Option<(i32, i32, i32)> {
-        if self.format == GeodataFormat::L2g2 {
+        let origin_mode = if self.format == GeodataFormat::L2g2 {
             let rx = l2_geodata_core::region_x_of(x);
             let ry = l2_geodata_core::region_y_of(y);
-            let _ = self.ensure_l2g2_region(rx, ry);
+            self.ensure_hybrid_region(rx, ry)
+        } else {
+            let rx = l2_geodata_core::region_x_of(x);
+            let ry = l2_geodata_core::region_y_of(y);
+            self.ensure_region(rx, ry).then_some(false)
+        };
+        if origin_mode == Some(true) {
             return self
                 .l2g2
                 .nearest_walkable_point(x, y, z, 256.0, &self.world);
         }
-        let origin_loaded = self.has_region_for(x, y);
+        let origin_loaded = origin_mode == Some(false) && self.world.has_loaded_region(x, y);
         let in_virtual = self.world.is_in_virtual_obstacle(x, y);
         if !origin_loaded && !in_virtual {
             return Some((x, y, z));
@@ -1311,7 +1442,9 @@ impl NativeGeodata {
                 if self.world.is_in_virtual_obstacle(cx, cy) {
                     continue;
                 }
-                let neighbor_loaded = self.world.has_loaded_region(cx, cy);
+                let neighbor_is_l2g2 =
+                    self.format == GeodataFormat::L2g2 && self.l2g2.has_loaded_region(cx, cy);
+                let neighbor_loaded = neighbor_is_l2g2 || self.world.has_loaded_region(cx, cy);
                 if origin_loaded {
                     if !neighbor_loaded {
                         continue;
@@ -1319,7 +1452,16 @@ impl NativeGeodata {
                 } else if !neighbor_loaded {
                     return Some((cx, cy, z));
                 }
-                if self.world.stand_point_walkable(cx, cy, z, 128) == Some(true) {
+                if neighbor_is_l2g2 {
+                    if self
+                        .l2g2
+                        .stand_point_walkable(cx, cy, z, 128, &self.world)
+                        == Some(true)
+                    {
+                        let fz = self.l2g2.floor_z(cx, cy, z).unwrap_or(z);
+                        first_walkable.get_or_insert((cx, cy, fz));
+                    }
+                } else if self.world.stand_point_walkable(cx, cy, z, 128) == Some(true) {
                     let fz = self.world.floor_z(cx, cy, z).unwrap_or(z);
                     if self.world.is_flat_cell_16u(cx, cy, fz) == Some(true) {
                         return Some((cx, cy, fz));
@@ -1383,41 +1525,30 @@ impl NativeGeodata {
         };
         let clear = match self.format {
             GeodataFormat::L2g2 => {
-                let _ = self.ensure_l2g2_regions_along(from, to);
-                self.l2g2
-                    .has_line_of_sight(from, to, &self.world, barriers)
+                let _ = self.ensure_hybrid_regions_along(from, to);
+                let crossed = collect_crossed_regions(
+                    f64::from(from.0),
+                    f64::from(from.1),
+                    f64::from(to.0),
+                    f64::from(to.1),
+                );
+                let any_l2g2 = crossed
+                    .iter()
+                    .any(|&(rx, ry, _, _)| self.l2g2.get_region(rx, ry).is_some());
+                let any_l2j = crossed
+                    .iter()
+                    .any(|&(rx, ry, _, _)| self.l2g2.get_region(rx, ry).is_none());
+                if any_l2g2 && !any_l2j {
+                    self.l2g2
+                        .has_line_of_sight(from, to, &self.world, barriers)
+                } else if !any_l2g2 {
+                    self.l2j_has_line_of_sight_inner(from, to, barriers)
+                } else {
+                    self.hybrid_has_line_of_sight_inner(from, to, &crossed, barriers)
+                }
             }
             GeodataFormat::L2j | GeodataFormat::AbShadow => {
-                let start_rx = l2_geodata_core::region_x_of(from.0);
-                let start_ry = l2_geodata_core::region_y_of(from.1);
-                let end_rx = l2_geodata_core::region_x_of(to.0);
-                let end_ry = l2_geodata_core::region_y_of(to.1);
-                let mut l2j_clear = !self.world.fail_closed_missing_regions();
-                if self.ensure_region_inner(start_rx, start_ry, false)
-                    && self.ensure_region_inner(end_rx, end_ry, false)
-                {
-                    for _ in 0..16 {
-                        match self.world.has_line_of_sight(
-                            f64::from(from.0),
-                            f64::from(from.1),
-                            f64::from(from.2),
-                            f64::from(to.0),
-                            f64::from(to.1),
-                            f64::from(to.2),
-                            barriers,
-                        ) {
-                            l2_geodata_core::LosOutcome::Result(res) => {
-                                l2j_clear = res;
-                                break;
-                            }
-                            l2_geodata_core::LosOutcome::NeedRegion(rx, ry) => {
-                                if !self.ensure_region_inner(rx, ry, false) {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
+                let l2j_clear = self.l2j_has_line_of_sight_inner(from, to, barriers);
                 if self.format == GeodataFormat::AbShadow
                     && self.ensure_l2g2_regions_along(from, to)
                 {
@@ -1440,6 +1571,122 @@ impl NativeGeodata {
         };
         self.record_perf_since(t0);
         clear
+    }
+
+    fn l2j_has_line_of_sight_inner(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        barriers: DynamicBarriers<'_>,
+    ) -> bool {
+        let start_rx = l2_geodata_core::region_x_of(from.0);
+        let start_ry = l2_geodata_core::region_y_of(from.1);
+        let end_rx = l2_geodata_core::region_x_of(to.0);
+        let end_ry = l2_geodata_core::region_y_of(to.1);
+        let mut l2j_clear = !self.world.fail_closed_missing_regions();
+        if self.ensure_region_inner(start_rx, start_ry, false)
+            && self.ensure_region_inner(end_rx, end_ry, false)
+        {
+            for _ in 0..16 {
+                match self.world.has_line_of_sight(
+                    f64::from(from.0),
+                    f64::from(from.1),
+                    f64::from(from.2),
+                    f64::from(to.0),
+                    f64::from(to.1),
+                    f64::from(to.2),
+                    barriers,
+                ) {
+                    l2_geodata_core::LosOutcome::Result(res) => {
+                        l2j_clear = res;
+                        break;
+                    }
+                    l2_geodata_core::LosOutcome::NeedRegion(rx, ry) => {
+                        if !self.ensure_region_inner(rx, ry, false) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        l2j_clear
+    }
+
+    fn hybrid_has_line_of_sight_inner(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        crossed: &[(i32, i32, f64, f64)],
+        barriers: DynamicBarriers<'_>,
+    ) -> bool {
+        let (fx, fy, fz) = (f64::from(from.0), f64::from(from.1), f64::from(from.2));
+        let (tx, ty, tz) = (f64::from(to.0), f64::from(to.1), f64::from(to.2));
+        if self
+            .world
+            .dynamic_barriers_block_segment(fx, fy, fz, tx, ty, tz, barriers, true)
+            || self.world.virtual_obstacles_block_segment(fx, fy, tx, ty)
+        {
+            return false;
+        }
+        let dist_2d = (tx - fx).hypot(ty - fy);
+        if dist_2d < 64.0 && !l2_geodata_core::los_near_2d_clear(dist_2d, from.2, to.2) {
+            return false;
+        }
+        let seg_len = dist_2d.max(1.0);
+        let eye_offset = self.l2g2.los_eye_offset();
+        let fail_closed = self.world.fail_closed_missing_regions();
+        for (idx, &(rx, ry, t0, t1)) in crossed.iter().enumerate() {
+            let eps_t = (1.0 / seg_len).min((t1 - t0) * 0.25);
+            let a_t = if idx > 0 { t0 + eps_t } else { t0 };
+            let b_t = if idx + 1 < crossed.len() {
+                t1 - eps_t
+            } else {
+                t1
+            };
+            let p0 = (
+                fx + (tx - fx) * a_t,
+                fy + (ty - fy) * a_t,
+                fz + (tz - fz) * a_t,
+            );
+            let p1 = (
+                fx + (tx - fx) * b_t,
+                fy + (ty - fy) * b_t,
+                fz + (tz - fz) * b_t,
+            );
+            if let Some(region) = self.l2g2.get_region(rx, ry) {
+                if !region.has_line_of_sight_server(
+                    [p0.0 as f32, p0.1 as f32, p0.2 as f32],
+                    [p1.0 as f32, p1.1 as f32, p1.2 as f32],
+                    eye_offset,
+                ) {
+                    return false;
+                }
+            } else if self.ensure_region_inner(rx, ry, false) {
+                let mut slice_clear = !fail_closed;
+                for _ in 0..8 {
+                    match self
+                        .world
+                        .has_line_of_sight(p0.0, p0.1, p0.2, p1.0, p1.1, p1.2, barriers)
+                    {
+                        l2_geodata_core::LosOutcome::Result(res) => {
+                            slice_clear = res;
+                            break;
+                        }
+                        l2_geodata_core::LosOutcome::NeedRegion(nrx, nry) => {
+                            if !self.ensure_region_inner(nrx, nry, false) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !slice_clear {
+                    return false;
+                }
+            } else if fail_closed {
+                return false;
+            }
+        }
+        true
     }
 
     /// Checks straight-line geodata walkability between two world points,
@@ -1471,54 +1718,30 @@ impl NativeGeodata {
         };
         let (can_walk, end_pos) = match self.format {
             GeodataFormat::L2g2 => {
-                let _ = self.ensure_l2g2_regions_along(from, to);
-                self.l2g2
-                    .walk_straight_end(from, to, &self.world, barriers)
+                let _ = self.ensure_hybrid_regions_along(from, to);
+                let crossed = collect_crossed_regions(
+                    f64::from(from.0),
+                    f64::from(from.1),
+                    f64::from(to.0),
+                    f64::from(to.1),
+                );
+                let any_l2g2 = crossed
+                    .iter()
+                    .any(|&(rx, ry, _, _)| self.l2g2.get_region(rx, ry).is_some());
+                let any_l2j = crossed
+                    .iter()
+                    .any(|&(rx, ry, _, _)| self.l2g2.get_region(rx, ry).is_none());
+                if any_l2g2 && !any_l2j {
+                    self.l2g2
+                        .walk_straight_end(from, to, &self.world, barriers)
+                } else if !any_l2g2 {
+                    self.l2j_walk_straight_end_inner(from, to, barriers)
+                } else {
+                    self.hybrid_walk_straight_end_inner(from, to, &crossed, barriers)
+                }
             }
             GeodataFormat::L2j | GeodataFormat::AbShadow => {
-                let start_rx = l2_geodata_core::region_x_of(from.0);
-                let start_ry = l2_geodata_core::region_y_of(from.1);
-                let end_rx = l2_geodata_core::region_x_of(to.0);
-                let end_ry = l2_geodata_core::region_y_of(to.1);
-                let mut l2j_ok = !self.world.fail_closed_missing_regions();
-                let mut l2j_end = if l2j_ok { to } else { from };
-                if self.ensure_region_inner(start_rx, start_ry, false)
-                    && self.ensure_region_inner(end_rx, end_ry, false)
-                {
-                    for _ in 0..16 {
-                        match self.world.walk_straight(
-                            f64::from(from.0),
-                            f64::from(from.1),
-                            f64::from(from.2),
-                            f64::from(to.0),
-                            f64::from(to.1),
-                            f64::from(to.2),
-                            barriers,
-                        ) {
-                            l2_geodata_core::WalkStraightOutcome::Result {
-                                reached,
-                                stop_cx,
-                                stop_cy,
-                                stop_cz,
-                            } => {
-                                l2j_ok = reached;
-                                if !reached {
-                                    l2j_end = (
-                                        stop_cx.saturating_mul(16).saturating_add(8),
-                                        stop_cy.saturating_mul(16).saturating_add(8),
-                                        super::f64_to_i32(stop_cz),
-                                    );
-                                }
-                                break;
-                            }
-                            l2_geodata_core::WalkStraightOutcome::NeedRegion(rx, ry) => {
-                                if !self.ensure_region_inner(rx, ry, false) {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
+                let (l2j_ok, l2j_end) = self.l2j_walk_straight_end_inner(from, to, barriers);
                 if self.format == GeodataFormat::AbShadow
                     && self.ensure_l2g2_regions_along(from, to)
                 {
@@ -1541,6 +1764,234 @@ impl NativeGeodata {
         };
         self.record_perf_since(t0);
         (can_walk, end_pos)
+    }
+
+    fn l2j_walk_straight_end_inner(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        barriers: DynamicBarriers<'_>,
+    ) -> (bool, (i32, i32, i32)) {
+        let start_rx = l2_geodata_core::region_x_of(from.0);
+        let start_ry = l2_geodata_core::region_y_of(from.1);
+        let end_rx = l2_geodata_core::region_x_of(to.0);
+        let end_ry = l2_geodata_core::region_y_of(to.1);
+        let mut l2j_ok = !self.world.fail_closed_missing_regions();
+        let mut l2j_end = if l2j_ok { to } else { from };
+        if self.ensure_region_inner(start_rx, start_ry, false)
+            && self.ensure_region_inner(end_rx, end_ry, false)
+        {
+            for _ in 0..16 {
+                match self.world.walk_straight(
+                    f64::from(from.0),
+                    f64::from(from.1),
+                    f64::from(from.2),
+                    f64::from(to.0),
+                    f64::from(to.1),
+                    f64::from(to.2),
+                    barriers,
+                ) {
+                    l2_geodata_core::WalkStraightOutcome::Result {
+                        reached,
+                        stop_cx,
+                        stop_cy,
+                        stop_cz,
+                    } => {
+                        l2j_ok = reached;
+                        if !reached {
+                            l2j_end = (
+                                stop_cx.saturating_mul(16).saturating_add(8),
+                                stop_cy.saturating_mul(16).saturating_add(8),
+                                super::f64_to_i32(stop_cz),
+                            );
+                        }
+                        break;
+                    }
+                    l2_geodata_core::WalkStraightOutcome::NeedRegion(rx, ry) => {
+                        if !self.ensure_region_inner(rx, ry, false) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        (l2j_ok, l2j_end)
+    }
+
+    fn hybrid_walk_straight_end_inner(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        crossed: &[(i32, i32, f64, f64)],
+        barriers: DynamicBarriers<'_>,
+    ) -> (bool, (i32, i32, i32)) {
+        const SEAM_MAX_STEP_Z: f32 = 64.0;
+        let (fx, fy, fz) = (f64::from(from.0), f64::from(from.1), f64::from(from.2));
+        let (tx, ty, tz) = (f64::from(to.0), f64::from(to.1), f64::from(to.2));
+        if self
+            .world
+            .dynamic_barriers_block_segment(fx, fy, fz, tx, ty, tz, barriers, false)
+            || self.world.virtual_obstacles_block_segment(fx, fy, tx, ty)
+        {
+            return (false, from);
+        }
+        let seg_len = (tx - fx).hypot(ty - fy).max(1.0);
+        let min_clearance = self.l2g2.min_walk_clearance();
+        let fail_closed = self.world.fail_closed_missing_regions();
+        let mut last_ok = from;
+        let mut cur_z = fz;
+        for (idx, &(rx, ry, t0, t1)) in crossed.iter().enumerate() {
+            let eps_t = (1.0 / seg_len).min((t1 - t0) * 0.25);
+            let a_t = if idx > 0 { t0 + eps_t } else { t0 };
+            let b_t = if idx + 1 < crossed.len() {
+                t1 - eps_t
+            } else {
+                t1
+            };
+            let x0 = fx + (tx - fx) * a_t;
+            let y0 = fy + (ty - fy) * a_t;
+            let x1 = fx + (tx - fx) * b_t;
+            let y1 = fy + (ty - fy) * b_t;
+            let z1_hint = fz + (tz - fz) * b_t;
+            if let Some(region) = self.l2g2.get_region(rx, ry).cloned() {
+                let z0 = if idx > 0 {
+                    match region.floor_z_server(x0 as f32, y0 as f32, cur_z as f32, SEAM_MAX_STEP_Z)
+                    {
+                        Some((gz0, tag0))
+                            if tag0.is_walkable()
+                                && (gz0 - cur_z as f32).abs() <= SEAM_MAX_STEP_Z =>
+                        {
+                            gz0
+                        }
+                        _ => return (false, last_ok),
+                    }
+                } else {
+                    cur_z as f32
+                };
+                let z1 = region
+                    .floor_z_server(x1 as f32, y1 as f32, z1_hint as f32, SEAM_MAX_STEP_Z)
+                    .map_or(z1_hint as f32, |(gz1, _)| gz1);
+                let (reached, stop) =
+                    region.walk_straight_end_server([x0 as f32, y0 as f32, z0], [x1 as f32, y1 as f32, z1], min_clearance);
+                let stop_i = (stop[0].round() as i32, stop[1].round() as i32, stop[2].round() as i32);
+                if !reached {
+                    return (false, stop_i);
+                }
+                let probe_h = (min_clearance * 0.5).clamp(4.0, 24.0);
+                let pad_t = (1.5 / seg_len).min(0.25);
+                if idx + 1 < crossed.len() {
+                    let s0 = (t1 - pad_t).max(0.0);
+                    let s1 = (t1 + pad_t).min(1.0);
+                    let a = [
+                        (fx + (tx - fx) * s0) as f32,
+                        (fy + (ty - fy) * s0) as f32,
+                        z1 + probe_h,
+                    ];
+                    let b = [
+                        (fx + (tx - fx) * s1) as f32,
+                        (fy + (ty - fy) * s1) as f32,
+                        z1 + probe_h,
+                    ];
+                    if region.raycast_server(a, b).is_some() {
+                        return (false, stop_i);
+                    }
+                }
+                if idx > 0 {
+                    let s0 = (t0 - pad_t).max(0.0);
+                    let s1 = (t0 + pad_t).min(1.0);
+                    let a = [
+                        (fx + (tx - fx) * s0) as f32,
+                        (fy + (ty - fy) * s0) as f32,
+                        z0 + probe_h,
+                    ];
+                    let b = [
+                        (fx + (tx - fx) * s1) as f32,
+                        (fy + (ty - fy) * s1) as f32,
+                        z0 + probe_h,
+                    ];
+                    if region.raycast_server(a, b).is_some() {
+                        return (false, last_ok);
+                    }
+                }
+                cur_z = f64::from(z1);
+                last_ok = (x1.round() as i32, y1.round() as i32, z1.round() as i32);
+            } else if self.ensure_region_inner(rx, ry, false) {
+                let x0_i = x0.floor() as i32;
+                let y0_i = y0.floor() as i32;
+                let z0_i = if idx > 0 {
+                    let Some(gz0) = self.world.floor_z(x0_i, y0_i, cur_z.round() as i32) else {
+                        return (false, last_ok);
+                    };
+                    if (gz0 as f32 - cur_z as f32).abs() > SEAM_MAX_STEP_Z
+                        || self.world.stand_point_walkable(x0_i, y0_i, gz0, u32::MAX)
+                            == Some(false)
+                    {
+                        return (false, last_ok);
+                    }
+                    gz0
+                } else {
+                    cur_z.round() as i32
+                };
+                let x1_i = x1.floor() as i32;
+                let y1_i = y1.floor() as i32;
+                let z1_i = self
+                    .world
+                    .floor_z(x1_i, y1_i, z1_hint.round() as i32)
+                    .unwrap_or(z1_hint.round() as i32);
+                let mut ok = !fail_closed;
+                let mut stop_pos = last_ok;
+                for _ in 0..8 {
+                    match self.world.walk_straight(
+                        x0,
+                        y0,
+                        f64::from(z0_i),
+                        x1,
+                        y1,
+                        f64::from(z1_i),
+                        barriers,
+                    ) {
+                        l2_geodata_core::WalkStraightOutcome::Result {
+                            reached,
+                            stop_cx,
+                            stop_cy,
+                            stop_cz,
+                        } => {
+                            ok = reached;
+                            stop_pos = if reached {
+                                (x1_i, y1_i, z1_i)
+                            } else {
+                                (
+                                    stop_cx.saturating_mul(16).saturating_add(8),
+                                    stop_cy.saturating_mul(16).saturating_add(8),
+                                    super::f64_to_i32(stop_cz),
+                                )
+                            };
+                            break;
+                        }
+                        l2_geodata_core::WalkStraightOutcome::NeedRegion(nrx, nry) => {
+                            if !self.ensure_region_inner(nrx, nry, false) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !ok {
+                    return (false, stop_pos);
+                }
+                cur_z = f64::from(z1_i);
+                last_ok = (x1_i, y1_i, z1_i);
+            } else if fail_closed {
+                return (false, last_ok);
+            } else {
+                cur_z = z1_hint;
+                last_ok = (
+                    x1.round() as i32,
+                    y1.round() as i32,
+                    z1_hint.round() as i32,
+                );
+            }
+        }
+        (true, to)
     }
 
     #[cfg(test)]
@@ -1613,64 +2064,439 @@ impl NativeGeodata {
             clan_hall_closed_mask,
         };
         let result = if self.format == GeodataFormat::L2g2 {
-            let _ = self.ensure_l2g2_regions_along(from, to);
-            self.l2g2
-                .find_path(from, to, max_nodes, &self.world, barriers)
+            let _ = self.ensure_hybrid_regions_along(from, to);
+            let crossed = collect_crossed_regions(
+                f64::from(from.0),
+                f64::from(from.1),
+                f64::from(to.0),
+                f64::from(to.1),
+            );
+            let any_l2g2 = crossed
+                .iter()
+                .any(|&(rx, ry, _, _)| self.l2g2.get_region(rx, ry).is_some());
+            let any_l2j = crossed
+                .iter()
+                .any(|&(rx, ry, _, _)| self.l2g2.get_region(rx, ry).is_none());
+            if any_l2g2 && !any_l2j {
+                self.l2g2.find_path_with_goal(
+                    from,
+                    to,
+                    max_nodes,
+                    goal_radius,
+                    goal_z_tolerance,
+                    &self.world,
+                    barriers,
+                )
+            } else if !any_l2g2 {
+                self.l2j_find_path_inner(
+                    from,
+                    to,
+                    max_nodes,
+                    goal_radius,
+                    goal_z_tolerance,
+                    barriers,
+                )
+            } else {
+                self.hybrid_find_path_inner(
+                    from,
+                    to,
+                    max_nodes,
+                    goal_radius,
+                    goal_z_tolerance,
+                    barriers,
+                )
+            }
         } else {
-            let opts = FindPathOptions {
+            self.l2j_find_path_inner(
+                from,
+                to,
                 max_nodes,
                 goal_radius,
                 goal_z_tolerance,
-                heuristic_weight: 1.25,
-                preserve_turns: false,
-            };
-            // The start/end regions must be present before A* can seed cells.
-            let start_rx = (from.0 >> 15) + 20;
-            let start_ry = (from.1 >> 15) + 18;
-            let end_rx = (to.0 >> 15) + 20;
-            let end_ry = (to.1 >> 15) + 18;
-            let mut found = None;
-            if self.ensure_region_inner(start_rx, start_ry, false)
-                && self.ensure_region_inner(end_rx, end_ry, false)
-            {
-                for _ in 0..64 {
-                    match self.world.find_path(
-                        f64::from(from.0),
-                        f64::from(from.1),
-                        f64::from(from.2),
-                        f64::from(to.0),
-                        f64::from(to.1),
-                        f64::from(to.2),
-                        opts,
-                        barriers,
-                    ) {
-                        FindPathOutcome::Found { points, .. } => {
-                            let out: Vec<(i32, i32, i32)> = points
-                                .into_iter()
-                                .map(|(x, y, z)| {
-                                    (
-                                        x.round() as i32,
-                                        y.round() as i32,
-                                        z.round() as i32,
-                                    )
-                                })
-                                .collect();
-                            found = Some(out);
-                            break;
-                        }
-                        FindPathOutcome::NeedRegion(rx, ry) => {
-                            if !self.ensure_region_inner(rx, ry, false) {
-                                break;
-                            }
-                        }
-                        FindPathOutcome::NotFound { .. } => break,
-                    }
-                }
-            }
-            found
+                barriers,
+            )
         };
         self.record_perf_since(t0);
         result
+    }
+
+    fn l2j_find_path_inner(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        max_nodes: u32,
+        goal_radius: f64,
+        goal_z_tolerance: f64,
+        barriers: DynamicBarriers<'_>,
+    ) -> Option<Vec<(i32, i32, i32)>> {
+        let opts = FindPathOptions {
+            max_nodes,
+            goal_radius,
+            goal_z_tolerance,
+            heuristic_weight: 1.25,
+            preserve_turns: false,
+        };
+        let start_rx = (from.0 >> 15) + 20;
+        let start_ry = (from.1 >> 15) + 18;
+        let end_rx = (to.0 >> 15) + 20;
+        let end_ry = (to.1 >> 15) + 18;
+        let mut found = None;
+        if self.ensure_region_inner(start_rx, start_ry, false)
+            && self.ensure_region_inner(end_rx, end_ry, false)
+        {
+            for _ in 0..64 {
+                match self.world.find_path(
+                    f64::from(from.0),
+                    f64::from(from.1),
+                    f64::from(from.2),
+                    f64::from(to.0),
+                    f64::from(to.1),
+                    f64::from(to.2),
+                    opts,
+                    barriers,
+                ) {
+                    FindPathOutcome::Found { points, .. } => {
+                        let out: Vec<(i32, i32, i32)> = points
+                            .into_iter()
+                            .map(|(x, y, z)| (x.round() as i32, y.round() as i32, z.round() as i32))
+                            .collect();
+                        found = Some(out);
+                        break;
+                    }
+                    FindPathOutcome::NeedRegion(rx, ry) => {
+                        if !self.ensure_region_inner(rx, ry, false) {
+                            // In hybrid mode an `.l2j` leg adjacent to an `.l2g2` region
+                            // legitimately peeks 1 cell across the border during A* expansion.
+                            // Continue after marking the `.l2j` slot missing (outer stitch
+                            // validates any returned segment that actually enters `.l2g2`).
+                            if self.format == GeodataFormat::L2g2
+                                && self.l2g2.get_region(rx, ry).is_some()
+                            {
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                    FindPathOutcome::NotFound { .. } => break,
+                }
+            }
+        }
+        found
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hybrid_find_path_inner(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        max_nodes: u32,
+        goal_radius: f64,
+        goal_z_tolerance: f64,
+        barriers: DynamicBarriers<'_>,
+    ) -> Option<Vec<(i32, i32, i32)>> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        const MAX_HOPS: usize = 8;
+        const MAX_EXPANDED: usize = 32;
+        const MAX_CHAINS: usize = 4;
+        const MAX_PORTALS: usize = 8;
+        const SEAM_INSET: f32 = 16.0;
+        const SEAM_MAX_STEP_Z: f32 = 64.0;
+
+        let srx = l2_geodata_core::region_x_of(from.0);
+        let sry = l2_geodata_core::region_y_of(from.1);
+        let erx = l2_geodata_core::region_x_of(to.0);
+        let ery = l2_geodata_core::region_y_of(to.1);
+        if self.ensure_hybrid_region(srx, sry).is_none()
+            || self.ensure_hybrid_region(erx, ery).is_none()
+        {
+            return None;
+        }
+        let crossed = collect_crossed_regions(
+            f64::from(from.0),
+            f64::from(from.1),
+            f64::from(to.0),
+            f64::from(to.1),
+        );
+        if crossed
+            .iter()
+            .all(|&(rx, ry, _, _)| self.ensure_hybrid_region(rx, ry).is_some())
+            && self
+                .hybrid_walk_straight_end_inner(from, to, &crossed, barriers)
+                .0
+        {
+            return Some(vec![from, to]);
+        }
+
+        // Cardinal best-first search over loaded regions (either `.l2g2` or `.l2j`).
+        let manhattan = |a: (i32, i32), b: (i32, i32)| -> usize {
+            a.0.abs_diff(b.0) as usize + a.1.abs_diff(b.1) as usize
+        };
+        let mut heap: BinaryHeap<Reverse<(usize, usize, Vec<(i32, i32)>)>> = BinaryHeap::new();
+        let mut visits: HashMap<(i32, i32), usize> = HashMap::new();
+        let mut chains: Vec<Vec<(i32, i32)>> = Vec::new();
+        let mut expanded = 0usize;
+        heap.push(Reverse((manhattan((srx, sry), (erx, ery)), 1, vec![(srx, sry)])));
+        while let Some(Reverse((_f, _g, chain))) = heap.pop() {
+            if expanded >= MAX_EXPANDED || chains.len() >= MAX_CHAINS {
+                break;
+            }
+            let cur = *chain.last().expect("non-empty chain");
+            if cur == (erx, ery) {
+                chains.push(chain);
+                continue;
+            }
+            let seen = visits.entry(cur).or_insert(0);
+            if *seen >= MAX_CHAINS {
+                continue;
+            }
+            *seen += 1;
+            expanded += 1;
+            if chain.len() >= MAX_HOPS {
+                continue;
+            }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let nbr = (cur.0 + dx, cur.1 + dy);
+                if chain.contains(&nbr) || self.ensure_hybrid_region(nbr.0, nbr.1).is_none() {
+                    continue;
+                }
+                let mut next = chain.clone();
+                next.push(nbr);
+                let g = next.len();
+                let h = manhattan(nbr, (erx, ery));
+                if g + h <= MAX_HOPS {
+                    heap.push(Reverse((g + h, g, next)));
+                }
+            }
+        }
+
+        let mut calls_left = 32usize;
+        for chain in chains {
+            let per_region_budget = (max_nodes / chain.len().max(1) as u32).max(1);
+            let mut stitched: Vec<(i32, i32, i32)> = Vec::new();
+            let mut ok = true;
+            let mut cur_pt = from;
+            for idx in 0..chain.len() {
+                if calls_left == 0 {
+                    ok = false;
+                    break;
+                }
+                let k0 = chain[idx];
+                if idx + 1 == chain.len() {
+                    calls_left -= 1;
+                    let seg = if self.l2g2.get_region(k0.0, k0.1).is_some() {
+                        self.l2g2.find_path_with_goal(
+                            cur_pt,
+                            to,
+                            per_region_budget,
+                            goal_radius,
+                            goal_z_tolerance,
+                            &self.world,
+                            barriers,
+                        )
+                    } else {
+                        self.l2j_find_path_inner(
+                            cur_pt,
+                            to,
+                            per_region_budget,
+                            goal_radius,
+                            goal_z_tolerance,
+                            barriers,
+                        )
+                    };
+                    if let Some(pts) = seg {
+                        let valid_crossings = if self.l2g2.get_region(k0.0, k0.1).is_some() {
+                            true
+                        } else {
+                            pts.windows(2).all(|w| {
+                                let (a, b) = (w[0], w[1]);
+                                let rx_a = l2_geodata_core::region_x_of(a.0);
+                                let ry_a = l2_geodata_core::region_y_of(a.1);
+                                let rx_b = l2_geodata_core::region_x_of(b.0);
+                                let ry_b = l2_geodata_core::region_y_of(b.1);
+                                if (rx_a, ry_a) == k0 && (rx_b, ry_b) == k0 {
+                                    true
+                                } else {
+                                    let sub = collect_crossed_regions(
+                                        f64::from(a.0),
+                                        f64::from(a.1),
+                                        f64::from(b.0),
+                                        f64::from(b.1),
+                                    );
+                                    self.hybrid_walk_straight_end_inner(a, b, &sub, barriers).0
+                                }
+                            })
+                        };
+                        if valid_crossings {
+                            stitched.extend(pts);
+                        } else {
+                            ok = false;
+                        }
+                    } else {
+                        ok = false;
+                    }
+                    break;
+                }
+                let k1 = chain[idx + 1];
+                let axis: u8 = if k1.0 != k0.0 { 0 } else { 1 };
+                let max_edge_0 = if axis == 0 { k1.0 > k0.0 } else { k1.1 > k0.1 };
+                const REGION_WORLD_SIZE_I32: i32 = 32_768;
+                let region_sz = REGION_WORLD_SIZE_I32 as f32;
+                let ox0 = ((k0.0 - l2_geodata_core::REGION_OFFSET_X) * REGION_WORLD_SIZE_I32) as f32;
+                let oy0 = ((k0.1 - l2_geodata_core::REGION_OFFSET_Y) * REGION_WORLD_SIZE_I32) as f32;
+                let ox1 = ((k1.0 - l2_geodata_core::REGION_OFFSET_X) * REGION_WORLD_SIZE_I32) as f32;
+                let oy1 = ((k1.1 - l2_geodata_core::REGION_OFFSET_Y) * REGION_WORLD_SIZE_I32) as f32;
+                let border_w = if axis == 0 {
+                    if max_edge_0 { ox0 + region_sz } else { ox0 }
+                } else if max_edge_0 {
+                    oy0 + region_sz
+                } else {
+                    oy0
+                };
+                let (min_along, max_along) = if axis == 0 {
+                    (oy0 + SEAM_INSET, oy0 + region_sz - SEAM_INSET)
+                } else {
+                    (ox0 + SEAM_INSET, ox0 + region_sz - SEAM_INSET)
+                };
+                let (a_perp, b_perp, a_along, b_along) = if axis == 0 {
+                    (cur_pt.0 as f32, to.0 as f32, cur_pt.1 as f32, to.1 as f32)
+                } else {
+                    (cur_pt.1 as f32, to.1 as f32, cur_pt.0 as f32, to.0 as f32)
+                };
+                let pref_along = if (b_perp - a_perp).abs() > 1e-4 {
+                    let t = ((border_w - a_perp) / (b_perp - a_perp)).clamp(0.0, 1.0);
+                    (a_along + (b_along - a_along) * t).clamp(min_along, max_along)
+                } else {
+                    ((a_along + b_along) * 0.5).clamp(min_along, max_along)
+                };
+                let hint_z = ((cur_pt.2 + to.2) as f32) * 0.5;
+                let mut samples: Vec<(f32, f32)> = vec![(pref_along, hint_z)];
+                if let Some(r0) = self.l2g2.get_region(k0.0, k0.1) {
+                    for (a, z) in L2g2Backend::border_samples_server(
+                        r0,
+                        axis,
+                        max_edge_0,
+                        pref_along,
+                        MAX_PORTALS * 2,
+                    ) {
+                        samples.push((a.clamp(min_along, max_along), z));
+                    }
+                }
+                if let Some(r1) = self.l2g2.get_region(k1.0, k1.1) {
+                    for (a, z) in L2g2Backend::border_samples_server(
+                        r1,
+                        axis,
+                        !max_edge_0,
+                        pref_along,
+                        MAX_PORTALS * 2,
+                    ) {
+                        samples.push((a.clamp(min_along, max_along), z));
+                    }
+                }
+                for offset in [-1024.0f32, -512.0, -256.0, -128.0, -64.0, 64.0, 128.0, 256.0, 512.0, 1024.0] {
+                    samples.push(((pref_along + offset).clamp(min_along, max_along), hint_z));
+                }
+
+                let mut portals: Vec<(f32, (i32, i32, i32), (i32, i32, i32))> = Vec::new();
+                for (along, z_guess) in samples {
+                    if portals.iter().any(|(pa, _, _)| (along - *pa).abs() < 48.0) {
+                        continue;
+                    }
+                    let (p0x, p0y, p1x, p1y) = if axis == 0 {
+                        let x0 = if max_edge_0 { ox0 + region_sz - SEAM_INSET } else { ox0 + SEAM_INSET };
+                        let x1 = if max_edge_0 { ox1 + SEAM_INSET } else { ox1 + region_sz - SEAM_INSET };
+                        (x0, along, x1, along)
+                    } else {
+                        let y0 = if max_edge_0 { oy0 + region_sz - SEAM_INSET } else { oy0 + SEAM_INSET };
+                        let y1 = if max_edge_0 { oy1 + SEAM_INSET } else { oy1 + region_sz - SEAM_INSET };
+                        (along, y0, along, y1)
+                    };
+                    let z0 = if let Some(r0) = self.l2g2.get_region(k0.0, k0.1) {
+                        match r0.floor_z_server(p0x, p0y, z_guess, SEAM_MAX_STEP_Z) {
+                            Some((z, t)) if t.is_walkable() => z,
+                            _ => continue,
+                        }
+                    } else {
+                        match self.world.floor_z(p0x.floor() as i32, p0y.floor() as i32, z_guess.round() as i32) {
+                            Some(z) if self.world.stand_point_walkable(p0x.floor() as i32, p0y.floor() as i32, z, u32::MAX) == Some(true) => z as f32,
+                            _ => continue,
+                        }
+                    };
+                    let z1 = if let Some(r1) = self.l2g2.get_region(k1.0, k1.1) {
+                        match r1.floor_z_server(p1x, p1y, z0, SEAM_MAX_STEP_Z) {
+                            Some((z, t)) if t.is_walkable() => z,
+                            _ => continue,
+                        }
+                    } else {
+                        match self.world.floor_z(p1x.floor() as i32, p1y.floor() as i32, z0.round() as i32) {
+                            Some(z) if self.world.stand_point_walkable(p1x.floor() as i32, p1y.floor() as i32, z, u32::MAX) == Some(true) => z as f32,
+                            _ => continue,
+                        }
+                    };
+                    if (z1 - z0).abs() > SEAM_MAX_STEP_Z {
+                        continue;
+                    }
+                    let p0 = (p0x.round() as i32, p0y.round() as i32, z0.round() as i32);
+                    let p1 = (p1x.round() as i32, p1y.round() as i32, z1.round() as i32);
+                    let sub_cross = collect_crossed_regions(
+                        f64::from(p0.0),
+                        f64::from(p0.1),
+                        f64::from(p1.0),
+                        f64::from(p1.1),
+                    );
+                    if !self
+                        .hybrid_walk_straight_end_inner(p0, p1, &sub_cross, barriers)
+                        .0
+                    {
+                        continue;
+                    }
+                    portals.push((along, p0, p1));
+                }
+                portals.sort_unstable_by(|a, b| {
+                    (a.0 - pref_along)
+                        .abs()
+                        .total_cmp(&(b.0 - pref_along).abs())
+                });
+                portals.truncate(MAX_PORTALS);
+
+                let mut advanced = false;
+                for (_along, p_a, p_b) in portals {
+                    if calls_left == 0 {
+                        break;
+                    }
+                    calls_left -= 1;
+                    let seg = if self.l2g2.get_region(k0.0, k0.1).is_some() {
+                        self.l2g2.find_path_with_goal(
+                            cur_pt,
+                            p_a,
+                            per_region_budget,
+                            48.0,
+                            128.0,
+                            &self.world,
+                            barriers,
+                        )
+                    } else {
+                        self.l2j_find_path_inner(cur_pt, p_a, per_region_budget, 48.0, 128.0, barriers)
+                    };
+                    if let Some(pts) = seg {
+                        stitched.extend(pts);
+                        cur_pt = p_b;
+                        advanced = true;
+                        break;
+                    }
+                }
+                if !advanced {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && !stitched.is_empty() {
+                stitched.dedup();
+                return Some(stitched);
+            }
+        }
+        None
     }
 
     /// Configures whether missing/empty regions fail closed (blocking LOS and straight walk).
@@ -1701,17 +2527,53 @@ impl NativeGeodata {
             clan_hall_closed_mask,
         };
         if self.format == GeodataFormat::L2g2 {
-            let _ = self.ensure_l2g2_regions_along(from, to);
-            let res = self.l2g2.walk_straight_floating_end(
-                from,
-                to,
-                surface_height,
-                &self.world,
-                barriers,
+            let _ = self.ensure_hybrid_regions_along(from, to);
+            let crossed = collect_crossed_regions(
+                f64::from(from.0),
+                f64::from(from.1),
+                f64::from(to.0),
+                f64::from(to.1),
             );
+            let any_l2g2 = crossed
+                .iter()
+                .any(|&(rx, ry, _, _)| self.l2g2.get_region(rx, ry).is_some());
+            let any_l2j = crossed
+                .iter()
+                .any(|&(rx, ry, _, _)| self.l2g2.get_region(rx, ry).is_none());
+            let res = if any_l2g2 && !any_l2j {
+                self.l2g2.walk_straight_floating_end(
+                    from,
+                    to,
+                    surface_height,
+                    &self.world,
+                    barriers,
+                )
+            } else if !any_l2g2 {
+                self.l2j_walk_straight_floating_end_inner(from, to, surface_height, barriers)
+            } else {
+                self.hybrid_walk_straight_floating_end_inner(
+                    from,
+                    to,
+                    surface_height,
+                    &crossed,
+                    barriers,
+                )
+            };
             self.record_perf_since(t0);
             return res;
         }
+        let res = self.l2j_walk_straight_floating_end_inner(from, to, surface_height, barriers);
+        self.record_perf_since(t0);
+        res
+    }
+
+    fn l2j_walk_straight_floating_end_inner(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        surface_height: Option<f64>,
+        barriers: DynamicBarriers<'_>,
+    ) -> (bool, (i32, i32, i32)) {
         let start_rx = l2_geodata_core::region_x_of(from.0);
         let start_ry = l2_geodata_core::region_y_of(from.1);
         let end_rx = l2_geodata_core::region_x_of(to.0);
@@ -1756,8 +2618,161 @@ impl NativeGeodata {
                 }
             }
         }
-        self.record_perf_since(t0);
         (can_walk, end_pos)
+    }
+
+    fn hybrid_walk_straight_floating_end_inner(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        surface_height: Option<f64>,
+        crossed: &[(i32, i32, f64, f64)],
+        barriers: DynamicBarriers<'_>,
+    ) -> (bool, (i32, i32, i32)) {
+        let seabed_at = |geo: &Self, x: i32, y: i32, raw_z: f64| -> Option<f64> {
+            let rx = l2_geodata_core::region_x_of(x);
+            let ry = l2_geodata_core::region_y_of(y);
+            if let Some(region) = geo.l2g2.get_region(rx, ry) {
+                region
+                    .floor_z_server(x as f32, y as f32, raw_z as f32, 0.0)
+                    .map(|(z, _)| f64::from(z))
+            } else {
+                geo.world
+                    .floor_z(x, y, raw_z.round() as i32)
+                    .map(f64::from)
+            }
+        };
+        let clamp_z = |geo: &Self, x: i32, y: i32, raw: f64| {
+            let Some(sh) = surface_height.filter(|sh| sh.is_finite()) else {
+                return raw;
+            };
+            let clamped = raw.min(sh);
+            // On `RWV1 -> .l2j` crossings where `.l2j` `surface_height` sits 26u lower
+            // than `RWV1`, never push `fz`/`tz` beneath a shallow seabed under `raw`.
+            match seabed_at(geo, x, y, raw) {
+                Some(bed) if clamped < bed && raw >= bed => {
+                    let safe_min = (bed + 1.0).min(raw);
+                    clamped.max(safe_min)
+                }
+                _ => clamped,
+            }
+        };
+        let fx = f64::from(from.0);
+        let fy = f64::from(from.1);
+        let raw_fz = f64::from(from.2);
+        let raw_tz = f64::from(to.2);
+        let fz = clamp_z(self, from.0, from.1, raw_fz);
+        let tx = f64::from(to.0);
+        let ty = f64::from(to.1);
+        let tz = clamp_z(self, to.0, to.1, raw_tz);
+        let clamped_from = (from.0, from.1, fz.round() as i32);
+        let clamped_to = (to.0, to.1, tz.round() as i32);
+        if self
+            .world
+            .dynamic_barriers_block_segment(fx, fy, fz, tx, ty, tz, barriers, false)
+            || self.world.virtual_obstacles_block_segment(fx, fy, tx, ty)
+        {
+            return (false, clamped_from);
+        }
+        let seg_len = (tx - fx).hypot(ty - fy).max(1.0);
+        let fail_closed = self.world.fail_closed_missing_regions();
+        let mut last_ok = clamped_from;
+        let probe_h = (self.l2g2.min_walk_clearance() * 0.5).clamp(4.0, 23.0);
+        for (idx, &(rx, ry, t0, t1)) in crossed.iter().enumerate() {
+            let eps_t = (1.0 / seg_len).min((t1 - t0) * 0.25);
+            let a_t = if idx > 0 { t0 + eps_t } else { t0 };
+            let b_t = if idx + 1 < crossed.len() {
+                t1 - eps_t
+            } else {
+                t1
+            };
+            let p0 = [
+                (fx + (tx - fx) * a_t) as f32,
+                (fy + (ty - fy) * a_t) as f32,
+                (fz + (tz - fz) * a_t) as f32,
+            ];
+            let p1 = [
+                (fx + (tx - fx) * b_t) as f32,
+                (fy + (ty - fy) * b_t) as f32,
+                (fz + (tz - fz) * b_t) as f32,
+            ];
+            if let Some(region) = self.l2g2.get_region(rx, ry) {
+                // Keep interpolated `RWV1` endpoints above a shallow seabed when
+                // `.l2j` `surface_height` drops below the shelf, without lifting
+                // past the un-clamped ray height (preserves real walls/cliffs).
+                let mut rp0 = p0;
+                let mut rp1 = p1;
+                for (pt, t_val) in [(&mut rp0, a_t), (&mut rp1, b_t)] {
+                    let orig_z = raw_fz + (raw_tz - raw_fz) * t_val;
+                    if let Some((bed, _)) =
+                        region.floor_z_server(pt[0], pt[1], orig_z as f32, 0.0)
+                    {
+                        let bed_f = f64::from(bed);
+                        if f64::from(pt[2]) < bed_f && orig_z >= bed_f {
+                            pt[2] = (bed_f + 1.0).min(orig_z) as f32;
+                        }
+                    }
+                }
+                if let Some(stop) = L2g2Backend::trace_floating_region_server(
+                    region,
+                    rp0,
+                    rp1,
+                    surface_height,
+                    probe_h,
+                ) {
+                    return (false, stop);
+                }
+                last_ok = (rp1[0].round() as i32, rp1[1].round() as i32, rp1[2].round() as i32);
+            } else if self.ensure_region_inner(rx, ry, false) {
+                let mut ok = !fail_closed;
+                let mut stop_pos = last_ok;
+                for _ in 0..8 {
+                    match self.world.walk_straight_floating(
+                        f64::from(p0[0]),
+                        f64::from(p0[1]),
+                        f64::from(p0[2]),
+                        f64::from(p1[0]),
+                        f64::from(p1[1]),
+                        f64::from(p1[2]),
+                        surface_height,
+                        barriers,
+                    ) {
+                        l2_geodata_core::WalkStraightOutcome::Result {
+                            reached,
+                            stop_cx,
+                            stop_cy,
+                            stop_cz,
+                        } => {
+                            ok = reached;
+                            stop_pos = if reached {
+                                (p1[0].round() as i32, p1[1].round() as i32, p1[2].round() as i32)
+                            } else {
+                                (
+                                    stop_cx.saturating_mul(16).saturating_add(8),
+                                    stop_cy.saturating_mul(16).saturating_add(8),
+                                    super::f64_to_i32(stop_cz),
+                                )
+                            };
+                            break;
+                        }
+                        l2_geodata_core::WalkStraightOutcome::NeedRegion(nrx, nry) => {
+                            if !self.ensure_region_inner(nrx, nry, false) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !ok {
+                    return (false, stop_pos);
+                }
+                last_ok = stop_pos;
+            } else if fail_closed {
+                return (false, last_ok);
+            } else {
+                last_ok = (p1[0].round() as i32, p1[1].round() as i32, p1[2].round() as i32);
+            }
+        }
+        (true, clamped_to)
     }
 
     /// Bidirectional straight-walk validation (`MoveStraightTest` both ways).
@@ -1847,8 +2862,20 @@ impl NativeGeodata {
         marked
     }
 
-    /// Returns `true` when `(x, y, z)` lies strictly inside a stamped static water box.
+    /// Returns `true` when `(x, y, z)` lies strictly inside a stamped static water box
+    /// (`.l2j`) or a loaded `.l2g2` `RWV1` water volume (`raw_z + SERVER_Z_OFFSET`).
     pub(super) fn is_in_static_water(&self, x: i32, y: i32, z: i32) -> bool {
+        if self.format == GeodataFormat::L2g2 {
+            let rx = l2_geodata_core::region_x_of(x);
+            let ry = l2_geodata_core::region_y_of(y);
+            if let Some(region) = self.l2g2.get_region(rx, ry)
+                && region.water_volumes().is_some()
+            {
+                return region
+                    .water_volume_at_server(x as f32, y as f32, z as f32)
+                    .is_some();
+            }
+        }
         self.world.is_in_static_water(x, y, z)
     }
 
@@ -3027,5 +4054,502 @@ mod tests {
             "expected stitched detour through (21, 18), got {path:?}"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hybrid_l2g2_l2j_seam_both_directions_synthetic() {
+        let dir = std::env::temp_dir().join(format!(
+            "l2_geo_hybrid_seam_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::create_dir_all(&dir);
+
+        // Region (20, 18) (`x=0..32768, y=0..32768`) as `.l2g2` (`raw_z=0` -> `server_z=26`),
+        // with a small ceiling roof patch at (256..512, 256..512, raw_z=200) and a wall at (32000, 16000..16300).
+        let mut tris = Vec::new();
+        // Flat floor covering whole region (20, 18) so the eastern seam (x=32768) is open.
+        tris.push([[0.0f32, 0.0, 0.0], [32_768.0, 0.0, 0.0], [32_768.0, 32_768.0, 0.0]]);
+        tris.push([[0.0f32, 0.0, 0.0], [32_768.0, 32_768.0, 0.0], [0.0, 32_768.0, 0.0]]);
+        // Overhead roof at (256..512, 256..512, raw_z=200 -> server_z=226).
+        tris.push([[256.0f32, 256.0, 200.0], [512.0, 256.0, 200.0], [512.0, 512.0, 200.0]]);
+        tris.push([[256.0f32, 256.0, 200.0], [512.0, 512.0, 200.0], [256.0, 512.0, 200.0]]);
+        // Static wall on `.l2g2` side near seam at x=32500, y=2000..2300, z=-50..250.
+        tris.push([[32_500.0f32, 2_000.0, -50.0], [32_500.0, 2_300.0, -50.0], [32_500.0, 2_300.0, 250.0]]);
+        tris.push([[32_500.0f32, 2_000.0, -50.0], [32_500.0, 2_300.0, 250.0], [32_500.0, 2_000.0, 250.0]]);
+        let quads = [(0u16, 0u16, 2048u16, 2048u16, 0i16, 0u8)];
+        let reg_l2g2 = super::super::siege::tests::build_synthetic_server_l2g2(20, 18, &tris, &quads, 0);
+
+        // Region (21, 18) (`x=32768..65536, y=0..32768`) as `.l2j` (`server_z=26`),
+        // with a closed wall block (`nswe=0`) at x=33024..33152, y=1024..1152 and
+        // a 2-layer ceiling block at (34000, 1000) (`z=26` + `z=226`).
+        let mut l2j_index = vec![0i32; BLOCKS];
+        let fz = 26i16.to_le_bytes();
+        let wz = 26i16.to_le_bytes();
+        let mut l2j_bytes = vec![0u8, fz[0], fz[1]];
+        // Complex wall block at index 3 (`nswe=0`).
+        let wall_off = l2j_bytes.len() as i32;
+        l2j_bytes.push(1u8);
+        let wall_cell = ((((26i16) / 8) as u16) << 4) | 0x00;
+        for _ in 0..64 {
+            l2j_bytes.push((wall_cell & 0xff) as u8);
+            l2j_bytes.push((wall_cell >> 8) as u8);
+        }
+        let _ = wz;
+        let wall_bx = (33_024 - 32_768) >> 7;
+        let wall_by = 1_024 >> 7;
+        l2j_index[((wall_bx as usize) << 8) + (wall_by as usize)] = wall_off;
+        // Multi-layer ceiling block at (34000, 1000): floor=26, ceiling=226.
+        let ceil_off = l2j_bytes.len() as i32;
+        l2j_bytes.push(2u8);
+        for _ in 0..64 {
+            l2j_bytes.push(2u8);
+            l2j_bytes.extend_from_slice(&((((26i16 / 8) as u16) << 4) | 0x0f).to_le_bytes());
+            l2j_bytes.extend_from_slice(&((((226i16 / 8) as u16) << 4) | 0x0f).to_le_bytes());
+        }
+        let ceil_bx = (34_000 - 32_768) >> 7;
+        let ceil_by = 1_000 >> 7;
+        l2j_index[((ceil_bx as usize) << 8) + (ceil_by as usize)] = ceil_off;
+
+        let mut geo = NativeGeodata::new_with_format(dir.clone(), GeodataFormat::L2g2);
+        geo.register_test_l2g2_region(20, 18, reg_l2g2);
+        geo.register_test_region(21, 18, l2j_index, l2j_bytes).unwrap();
+
+        // 1. Per-region presence + exact Z continuity (0u jump, no +-26u drift).
+        assert!(geo.has_region_for(32_600, 5_000));
+        assert!(geo.has_region_for(32_900, 5_000));
+        assert_eq!(geo.floor_z(32_600, 5_000, 26), Some(26));
+        assert_eq!(geo.floor_z(32_900, 5_000, 26), Some(26));
+
+        // 2. Ceiling check uses `.l2g2` on (20,18) and `.l2j` on (21,18).
+        assert_eq!(geo.has_ceiling_within(320, 320, 26, 300), Some(true));
+        assert_eq!(geo.has_ceiling_within(34_000, 1_000, 26, 300), Some(true));
+        assert_eq!(geo.has_ceiling_within(32_900, 5_000, 26, 300), Some(false));
+
+        // 3. Open seam straight walk + LOS BOTH directions.
+        assert_eq!(
+            geo.walk_straight_end((32_400, 5_000, 26), (33_100, 5_000, 26)),
+            (true, (33_100, 5_000, 26))
+        );
+        assert_eq!(
+            geo.walk_straight_end((33_100, 5_000, 26), (32_400, 5_000, 26)),
+            (true, (32_400, 5_000, 26))
+        );
+        assert!(geo.has_line_of_sight((32_400, 5_000, 26), (33_100, 5_000, 26)));
+        assert!(geo.has_line_of_sight((33_100, 5_000, 26), (32_400, 5_000, 26)));
+
+        // 4. `.l2j` closed wall blocks `.l2g2 -> .l2j` walk (and reverse); `.l2g2` wall blocks `.l2j -> .l2g2` LOS/walk.
+        assert!(!geo.walk_straight_end((32_400, 1_080, 26), (33_200, 1_080, 26)).0);
+        assert!(!geo.walk_straight_end((33_200, 1_080, 26), (32_400, 1_080, 26)).0);
+        assert!(!geo.walk_straight_end((33_000, 2_150, 26), (32_200, 2_150, 26)).0);
+        assert!(!geo.has_line_of_sight((33_000, 2_150, 26), (32_200, 2_150, 26)));
+
+        // 5. Hybrid find_path crosses BOTH directions cleanly, including detour around `.l2j` wall.
+        let p_fwd = geo
+            .find_path((32_400, 5_000, 26), (33_200, 5_000, 26))
+            .expect("l2g2 -> l2j open seam path");
+        assert_eq!(p_fwd.first().copied(), Some((32_400, 5_000, 26)));
+        assert_eq!(p_fwd.last().copied(), Some((33_200, 5_000, 26)));
+        let p_rev = geo
+            .find_path((33_200, 5_000, 26), (32_400, 5_000, 26))
+            .expect("l2j -> l2g2 open seam path");
+        assert_eq!(p_rev.first().copied(), Some((33_200, 5_000, 26)));
+        assert_eq!(p_rev.last().copied(), Some((32_400, 5_000, 26)));
+        let p_detour = geo
+            .find_path((32_400, 1_080, 26), (33_400, 1_080, 26))
+            .expect("hybrid path must detour around .l2j wall");
+        assert_eq!(p_detour.first().copied(), Some((32_400, 1_080, 26)));
+        let detour_end = *p_detour.last().unwrap();
+        let detour_dist = ((detour_end.0 - 33_400) as f64).hypot((detour_end.1 - 1_080) as f64);
+        assert!(detour_dist <= 48.5 && detour_end.2 == 26, "expected detour end within goal_radius=48 of (33400,1080,26), got {detour_end:?}");
+        assert!(
+            p_detour.iter().any(|p| p.1 < 1_024 || p.1 > 1_152),
+            "detour must route around .l2j wall block y=1024..1152, got {p_detour:?}"
+        );
+
+        // 6. Floating / swim crossing BOTH directions with surface clamp and `.l2j` wall block.
+        assert_eq!(
+            geo.walk_straight_floating_end((32_400, 5_000, 80), (33_100, 5_000, 120), Some(100.0)),
+            (true, (33_100, 5_000, 100))
+        );
+        assert_eq!(
+            geo.walk_straight_floating_end((33_100, 5_000, 120), (32_400, 5_000, 80), Some(100.0)),
+            (true, (32_400, 5_000, 80))
+        );
+        assert!(
+            !geo.walk_straight_floating_end((32_400, 1_080, 26), (33_200, 1_080, 26), Some(100.0)).0
+        );
+
+        // 7. Dismount falls back to `.l2j` on (21, 18) (allows open floor, denies closed block).
+        assert_eq!(
+            geo.safe_dismount_landing(32_900, 5_000, 120),
+            DismountOutcome::Allow {
+                z: 26.0,
+                tag: SurfaceTag::Walkable,
+            }
+        );
+        assert_eq!(
+            geo.safe_dismount_landing(33_060, 1_060, 120),
+            DismountOutcome::Deny
+        );
+
+        // 8. Missing-region drain ignores `.l2j`-backed fallback regions.
+        geo.l2g2_missing.insert((21, 18));
+        geo.missing.insert((22, 18));
+        geo.l2g2_missing.insert((22, 18));
+        let mut seen = HashSet::new();
+        let drained = geo.drain_new_missing_regions(&mut seen);
+        assert!(drained.contains(&(22, 18)), "region missing in BOTH backends must be reported: {drained:?}");
+        assert!(!drained.contains(&(21, 18)), "fallback .l2j region must not be reported missing: {drained:?}");
+        assert!(!drained.contains(&(20, 18)), "loaded .l2g2 region must not be reported missing: {drained:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hybrid_real_17_25_with_l2j_neighbors_seam_probe() {
+        let (Ok(pilot_dir), Ok(l2j_dir)) = (
+            std::env::var("L2G2_TEST_PILOT_DIR"),
+            std::env::var("L2J_TEST_GEODATA_DIR"),
+        ) else {
+            return;
+        };
+        let pilot = PathBuf::from(pilot_dir).join("17_25.l2g2");
+        if !pilot.is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "l2_geo_real_hybrid_17_25_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&pilot, dir.join("17_25.l2g2")).unwrap();
+            for name in [
+                "16_24.l2j",
+                "16_25.l2j",
+                "16_26.l2j",
+                "17_24.l2j",
+                "17_26.l2j",
+                "18_24.l2j",
+                "18_25.l2j",
+                "18_26.l2j",
+            ] {
+                let src = PathBuf::from(&l2j_dir).join(name);
+                if src.is_file() {
+                    std::os::unix::fs::symlink(src, dir.join(name)).unwrap();
+                }
+            }
+        }
+        let mut geo = NativeGeodata::new_with_format(dir.clone(), GeodataFormat::L2g2);
+        // Probe all 4 borders of 17_25 (`x=[-98304..-65536], y=[229376..262144]`).
+        let mut total_walk_ok = 0usize;
+        let mut total_walk_tested = 0usize;
+        for (label, samples) in [
+            (
+                "17_25.W<->16_25.E",
+                (0..64)
+                    .map(|i| {
+                        let y = 229_400 + i * 512;
+                        ((-98_272, y), (-98_336, y))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "17_25.E<->18_25.W",
+                (0..64)
+                    .map(|i| {
+                        let y = 229_400 + i * 512;
+                        ((-65_568, y), (-65_504, y))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "17_25.N<->17_24.S",
+                (0..64)
+                    .map(|i| {
+                        let x = -98_272 + i * 512;
+                        ((x, 229_408), (x, 229_344))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "17_25.S<->17_26.N",
+                (0..64)
+                    .map(|i| {
+                        let x = -98_272 + i * 512;
+                        ((x, 262_112), (x, 262_176))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        ] {
+            let mut deltas = Vec::new();
+            let mut fwd_ok = 0usize;
+            let mut rev_ok = 0usize;
+            let mut los_ok = 0usize;
+            let mut fwd_fails = 0usize;
+            let mut rev_fails = 0usize;
+            for (p_in, p_out) in samples {
+                let z_in = geo.floor_z(p_in.0, p_in.1, -3_750);
+                let z_out = geo.floor_z(p_out.0, p_out.1, z_in.unwrap_or(-3_750));
+                if let (Some(zi), Some(zo)) = (z_in, z_out) {
+                    deltas.push((zi - zo).abs());
+                    total_walk_tested += 1;
+                    let (wf, sf) = geo.walk_straight_end((p_in.0, p_in.1, zi), (p_out.0, p_out.1, zo));
+                    if wf {
+                        fwd_ok += 1;
+                        total_walk_ok += 1;
+                    } else if fwd_fails < 3 {
+                        fwd_fails += 1;
+                        eprintln!("  FWD_FAIL {label} {p_in:?}@{zi} -> {p_out:?}@{zo} stop={sf:?}");
+                    }
+                    let (wr, sr) = geo.walk_straight_end((p_out.0, p_out.1, zo), (p_in.0, p_in.1, zi));
+                    if wr {
+                        rev_ok += 1;
+                    } else if rev_fails < 3 {
+                        rev_fails += 1;
+                        eprintln!("  REV_FAIL {label} {p_out:?}@{zo} -> {p_in:?}@{zi} stop={sr:?}");
+                    }
+                    if geo.has_line_of_sight((p_in.0, p_in.1, zi), (p_out.0, p_out.1, zo)) {
+                        los_ok += 1;
+                    }
+                } else if label.contains("16_25") && fwd_fails < 3 {
+                    fwd_fails += 1;
+                    eprintln!("  FLOOR_NONE {label} {p_in:?}->{z_in:?} {p_out:?}->{z_out:?}");
+                }
+            }
+            deltas.sort_unstable();
+            let n = deltas.len();
+            let med = if n > 0 { deltas[n / 2] } else { -1 };
+            let p95 = if n > 0 { deltas[(n * 95) / 100] } else { -1 };
+            let max = deltas.last().copied().unwrap_or(-1);
+            eprintln!(
+                "HYBRID_SEAM {label}: n={n} dz_med={med} dz_p95={p95} dz_max={max} walk_fwd={fwd_ok}/{n} walk_rev={rev_ok}/{n} los={los_ok}/{n}"
+            );
+            assert!(n > 0, "{label} must return floor_z on both sides");
+        }
+        assert!(total_walk_tested > 0 && total_walk_ok > 0);
+        // Verify 17_25.l2g2 ocean uses RWV1 (`-4754..-3754` server frame).
+        assert!(geo.has_l2g2_water_volumes(-66_000, 240_000));
+        assert!(geo.is_in_static_water(-66_000, 240_000, -3_760));
+        assert!(!geo.is_in_static_water(-66_000, 240_000, -3_740));
+        assert_eq!(geo.l2g2_water_surface_height(-66_000, 240_000, -3_760), Some(-3753.9931640625));
+        // Check 17_25.S swimming surface (-3760) vs seabed border wall (`tri_index=275344`).
+        let swim_s_fwd = geo.walk_straight_floating_end((-80_000, 262_112, -3_760), (-80_000, 262_176, -3_760), Some(-3_754.0));
+        let swim_s_rev = geo.walk_straight_floating_end((-80_000, 262_176, -3_780), (-80_000, 262_112, -3_780), Some(-3_754.0));
+        let swim_e_fwd = geo.walk_straight_floating_end((-65_568, 240_000, -3_760), (-65_504, 240_000, -3_760), Some(-3_754.0));
+        let swim_e_rev = geo.walk_straight_floating_end((-65_504, 240_000, -3_780), (-65_568, 240_000, -3_780), Some(-3_754.0));
+        let rc_s_surf = geo.l2g2.get_region(17, 25).unwrap().raycast_server([-80_000.0, 262_112.0, -3_760.0], [-80_000.0, 262_144.0, -3_760.0]);
+        eprintln!("  SWIM_S fwd={swim_s_fwd:?} rev={swim_s_rev:?} rc_s_surf={rc_s_surf:?} | SWIM_E fwd={swim_e_fwd:?} rev={swim_e_rev:?}");
+        assert!(swim_s_fwd.0 && swim_s_rev.0, "ocean surface swim across 17_25.S<->17_26.N must succeed both ways");
+        assert!(swim_e_fwd.0 && swim_e_rev.0, "ocean surface swim across 17_25.E<->18_25.W must succeed both ways");
+        // Verify live smoke regressions on 17_25.l2g2: east_ocean shoreline swim + magic_shop_to_harbor ramp.
+        let eo_a = (-68_176, 255_436, -3_759);
+        let eo_b = (-67_905, 255_460, -3_809);
+        let eo_c = (-65_200, 255_436, -4_656);
+        let eo_surf = (-65_800, 255_436, -3_765);
+        let fl_ab = geo.walk_straight_floating_end(eo_a, eo_b, Some(-3_754.0));
+        let fl_ac = geo.walk_straight_floating_end(eo_a, eo_c, Some(-3_754.0));
+        let fl_as = geo.walk_straight_floating_end(eo_a, eo_surf, Some(-3_754.0));
+        let ws_ab = geo.walk_straight_end(eo_a, eo_b);
+        let ws_hr = geo.walk_straight_end((-89_313, 244_126, -3_466), (-89_540, 244_228, -3_450));
+        assert!(fl_ab.0, "east_ocean wp72->73 swim must clear gently sloping seabed: {fl_ab:?}");
+        assert!(fl_ac.0, "east_ocean shoreline->deep seabed swim must clear sloping seabed: {fl_ac:?}");
+        assert!(fl_as.0, "east_ocean shoreline->ocean surface swim must succeed: {fl_as:?}");
+        assert!(ws_ab.0, "east_ocean wp72->73 walk_straight must succeed: {ws_ab:?}");
+        assert!(ws_hr.0, "magic_shop_to_harbor bowed ramp pid=5200 must walk cleanly: {ws_hr:?}");
+        // Check 17_25.W land crossing using actual land hint_z from 16_25.
+        let mut w_ok_fwd = 0usize;
+        let mut w_ok_rev = 0usize;
+        let mut w_n = 0usize;
+        let mut w_deltas = Vec::new();
+        for i in 0..64 {
+            let y = 229_400 + i * 512;
+            let z_out = geo.floor_z(-98_336, y, -2_000);
+            let z_in = geo.floor_z(-98_272, y, z_out.unwrap_or(-2_000));
+            if let (Some(zi), Some(zo)) = (z_in, z_out) {
+                w_n += 1;
+                w_deltas.push((zi - zo).abs());
+                if geo.walk_straight_end((-98_272, y, zi), (-98_336, y, zo)).0 {
+                    w_ok_fwd += 1;
+                }
+                if geo.walk_straight_end((-98_336, y, zo), (-98_272, y, zi)).0 {
+                    w_ok_rev += 1;
+                }
+            }
+        }
+        w_deltas.sort_unstable();
+        if !w_deltas.is_empty() {
+            let wn = w_deltas.len();
+            eprintln!("HYBRID_SEAM_W_HIGH_HINT: n={w_n} dz_med={} dz_p95={} dz_max={} walk_fwd={w_ok_fwd}/{w_n} walk_rev={w_ok_rev}/{w_n}", w_deltas[wn/2], w_deltas[(wn*95)/100], w_deltas[wn-1]);
+        }
+        // Neighbor regions are loaded as `.l2j` fallback, NOT `.l2g2`.
+        assert!(geo.l2g2_loaded.contains(&(17, 25)));
+        for nbr in [(16, 25), (17, 24), (18, 25), (17, 26)] {
+            assert!(!geo.l2g2_loaded.contains(&nbr));
+            assert!(geo.loaded.contains(&nbr));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hybrid_rwv1_to_l2j_clamp_stays_above_shallow_seabed() {
+        let crc32 = |bytes: &[u8]| -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        };
+        let build_l2g2 = |tris: Vec<[[f32; 3]; 3]>| -> Arc<L2g2Region> {
+            let mut rwv1 = Vec::new();
+            rwv1.extend_from_slice(b"RWV1");
+            rwv1.extend_from_slice(&[1u8, 20, 18, 0]);
+            rwv1.extend_from_slice(&1u32.to_le_bytes());
+            rwv1.extend_from_slice(&0u32.to_le_bytes());
+            for v in [0.0f32, 0.0, -4_780.0, 32_768.0, 32_768.0, -3_780.0] {
+                rwv1.extend_from_slice(&v.to_le_bytes());
+            }
+            rwv1.extend_from_slice(&[0u8, 0, 0, 0]);
+            rwv1.extend_from_slice(&(-3_780.0f32).to_le_bytes());
+            rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+            rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+            rwv1.extend_from_slice(&4u32.to_le_bytes());
+            for [px, py] in [
+                [0.0f32, 0.0],
+                [32_768.0, 0.0],
+                [32_768.0, 32_768.0],
+                [0.0, 32_768.0],
+            ] {
+                rwv1.extend_from_slice(&px.to_le_bytes());
+                rwv1.extend_from_slice(&py.to_le_bytes());
+            }
+            let mut min_z = f32::INFINITY;
+            let mut max_z = f32::NEG_INFINITY;
+            for tri in &tris {
+                for p in tri {
+                    min_z = min_z.min(p[2]);
+                    max_z = max_z.max(p[2]);
+                }
+            }
+            let nverts = (tris.len() * 3) as u32;
+            let ntris = tris.len() as u32;
+            let mut bvh = Vec::new();
+            bvh.extend_from_slice(&nverts.to_le_bytes());
+            bvh.extend_from_slice(&ntris.to_le_bytes());
+            bvh.extend_from_slice(&1u32.to_le_bytes());
+            bvh.extend_from_slice(&(0x02u32 | 0x04u32).to_le_bytes());
+            for v in [0.0f32, 0.0, min_z, 32_768.0, 32_768.0, max_z] {
+                bvh.extend_from_slice(&v.to_le_bytes());
+            }
+            bvh.extend_from_slice(&0.0f32.to_le_bytes());
+            bvh.extend_from_slice(&0u32.to_le_bytes());
+            for tri in &tris {
+                for p in tri {
+                    for c in p {
+                        bvh.extend_from_slice(&c.to_le_bytes());
+                    }
+                }
+            }
+            for i in 0..nverts {
+                bvh.extend_from_slice(&i.to_le_bytes());
+            }
+            for v in [0.0f32, 0.0, min_z, 32_768.0, 32_768.0, max_z] {
+                bvh.extend_from_slice(&v.to_le_bytes());
+            }
+            bvh.extend_from_slice(&0u32.to_le_bytes());
+            bvh.extend_from_slice(&ntris.to_le_bytes());
+            let sections = [(0x0002u16, 1u16, bvh), (0x0004u16, 0u16, rwv1)];
+            let dir_end = 64 + sections.len() * 24;
+            let mut cursor = dir_end;
+            let mut entries = Vec::new();
+            for (kind, flags, payload) in &sections {
+                let off = (cursor + 7) & !7;
+                entries.push((*kind, *flags, crc32(payload), off as u64, payload.len() as u32));
+                cursor = off + payload.len();
+            }
+            let mut reg_bytes = vec![0u8; cursor];
+            for (e, (_, _, payload)) in entries.iter().zip(sections.iter()) {
+                let s = e.3 as usize;
+                reg_bytes[s..s + payload.len()].copy_from_slice(payload);
+            }
+            let payload_crc = crc32(&reg_bytes[dir_end..]);
+            for (i, e) in entries.iter().enumerate() {
+                let p = 64 + i * 24;
+                reg_bytes[p..p + 2].copy_from_slice(&e.0.to_le_bytes());
+                reg_bytes[p + 2..p + 4].copy_from_slice(&e.1.to_le_bytes());
+                reg_bytes[p + 4..p + 8].copy_from_slice(&e.2.to_le_bytes());
+                reg_bytes[p + 8..p + 16].copy_from_slice(&e.3.to_le_bytes());
+                reg_bytes[p + 16..p + 20].copy_from_slice(&e.4.to_le_bytes());
+                reg_bytes[p + 20..p + 24].copy_from_slice(&e.4.to_le_bytes());
+            }
+            reg_bytes[0..4].copy_from_slice(b"L2G2");
+            reg_bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+            reg_bytes[10] = 20;
+            reg_bytes[11] = 18;
+            reg_bytes[14] = 16;
+            reg_bytes[15] = 4;
+            reg_bytes[16..18].copy_from_slice(&4500u16.to_le_bytes());
+            reg_bytes[18..20].copy_from_slice(&46u16.to_le_bytes());
+            reg_bytes[20..22].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+            reg_bytes[28..32].copy_from_slice(&payload_crc.to_le_bytes());
+            let total_len = reg_bytes.len() as u64;
+            reg_bytes[32..40].copy_from_slice(&total_len.to_le_bytes());
+            reg_bytes[48..52].copy_from_slice(&(min_z as i32).to_le_bytes());
+            reg_bytes[52..56].copy_from_slice(&1u32.to_le_bytes());
+            let hcrc = crc32(&reg_bytes[0..64]);
+            reg_bytes[24..28].copy_from_slice(&hcrc.to_le_bytes());
+            Arc::new(L2g2Region::from_bytes(&reg_bytes).expect("decode shallow rwv1 l2g2"))
+        };
+
+        // Shallow seabed at raw `-3796` -> server `-3770` (10u ABOVE `.l2j` surface `-3780`).
+        // RWV1 surface is raw `-3780` -> server `-3754`.
+        let shallow_tris = vec![
+            [[0.0f32, 0.0, -3_796.0], [32_768.0, 0.0, -3_796.0], [32_768.0, 32_768.0, -3_796.0]],
+            [[0.0f32, 0.0, -3_796.0], [32_768.0, 32_768.0, -3_796.0], [0.0, 32_768.0, -3_796.0]],
+        ];
+        let mut geo = NativeGeodata::new_with_format(PathBuf::new(), GeodataFormat::L2g2);
+        geo.register_test_l2g2_region(20, 18, build_l2g2(shallow_tris.clone()));
+        let zb = (-4_656i16).to_le_bytes();
+        geo.register_test_region(21, 18, vec![0i32; 65_536], vec![0u8, zb[0], zb[1]])
+            .unwrap();
+
+        // Crossing from shallow RWV1 shelf at z=-3760 into deep .l2j ocean with surface_height=-3780
+        // must NOT clamp fz below the -3770 seabed and must succeed.
+        let (ok, end) = geo.walk_straight_floating_end(
+            (32_500, 500, -3_760),
+            (33_100, 500, -3_765),
+            Some(-3_780.0),
+        );
+        assert!(ok, "shallow RWV1 -> .l2j crossing must not fail under seabed: {end:?}");
+        assert_eq!(end, (33_100, 500, -3_780));
+
+        // Negative control: adding a vertical wall at x=32650 inside the RWV1 shelf still blocks.
+        let mut wall_tris = shallow_tris;
+        wall_tris.push([[32_650.0, 0.0, -3_900.0], [32_650.0, 1_000.0, -3_900.0], [32_650.0, 1_000.0, -3_600.0]]);
+        wall_tris.push([[32_650.0, 0.0, -3_900.0], [32_650.0, 1_000.0, -3_600.0], [32_650.0, 0.0, -3_600.0]]);
+        geo.register_test_l2g2_region(20, 18, build_l2g2(wall_tris));
+        let (wall_ok, wall_stop) = geo.walk_straight_floating_end(
+            (32_500, 500, -3_760),
+            (33_100, 500, -3_765),
+            Some(-3_780.0),
+        );
+        assert!(!wall_ok, "vertical wall on shallow shelf must still block");
+        assert!(wall_stop.0 >= 32_500 && wall_stop.0 < 32_650, "unexpected wall stop: {wall_stop:?}");
     }
 }

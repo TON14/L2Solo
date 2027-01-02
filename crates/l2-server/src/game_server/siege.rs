@@ -5770,13 +5770,22 @@ pub(super) fn try_dismount_wyvern_with_refresh(
     let Some(plan) = resolve_wyvern_dismount_landing(state, conn_id) else {
         return WyvernDismountResult::NotMounted;
     };
-    let relocate_to = match plan.outcome {
-        super::geodata::DismountOutcome::Allow { .. } => None,
-        super::geodata::DismountOutcome::Relocate { x, y, z, .. } => Some((
-            super::f64_to_i32(f64::from(x.round())),
-            super::f64_to_i32(f64::from(y.round())),
-            super::f64_to_i32(f64::from(z.round())),
-        )),
+    let (relocate_to, snap_allow_to) = match plan.outcome {
+        super::geodata::DismountOutcome::Allow { z, .. } => {
+            let snap = plan.pos.and_then(|(px, py, pz)| {
+                let gz = super::f64_to_i32(f64::from(z.round()));
+                ((gz - pz).abs() > 16).then_some((px, py, gz))
+            });
+            (None, snap)
+        }
+        super::geodata::DismountOutcome::Relocate { x, y, z, .. } => (
+            Some((
+                super::f64_to_i32(f64::from(x.round())),
+                super::f64_to_i32(f64::from(y.round())),
+                super::f64_to_i32(f64::from(z.round())),
+            )),
+            None,
+        ),
         super::geodata::DismountOutcome::Deny => {
             let msg = encode_speak(
                 0,
@@ -5798,7 +5807,7 @@ pub(super) fn try_dismount_wyvern_with_refresh(
             actor.mount_npc_id = 0;
         }
     }
-    if let Some((rx, ry, rz)) = relocate_to {
+    if let Some((rx, ry, rz)) = relocate_to.or(snap_allow_to) {
         apply_wyvern_relocation(
             state,
             refresh.map(|(_, store)| store),
@@ -5827,6 +5836,9 @@ pub(super) fn try_dismount_wyvern_with_refresh(
             false,
             outbound,
         );
+    } else if let Some((rx, ry, rz)) = snap_allow_to {
+        let val_pkt = super::encode_validate_location(plan.char_id as i32, rx, ry, rz, plan.head);
+        super::broadcast_to_player_and_viewers(state, conn_id, &val_pkt, outbound);
     }
     WyvernDismountResult::Dismounted
 }
@@ -12062,7 +12074,7 @@ pub(super) mod tests {
             }
         };
 
-        // 1. Living Allow: open ground -> Dismounted in place, no TeleportToLocation.
+        // 1. Living Allow: airborne over open ground -> dismounts, snaps Z to ground via ValidateLocation(0x61), no TeleportToLocation(0x28).
         mount_player(&mut state, 512.0, 512.0, 120.0);
         let mut out = Vec::new();
         assert_eq!(
@@ -12079,7 +12091,28 @@ pub(super) mod tests {
         assert_eq!(state.sessions[&1].mounted_pet_control_item_id, None);
         let ops = extract_opcodes(&out, 1);
         assert!(ops.contains(&0x86));
+        assert!(ops.contains(&0x61), "airborne Allow must snap down to floor via ValidateLocation(0x61)");
         assert!(!ops.contains(&0x28));
+        let snap_allow = state.hot_world.get_entity(char_id as u32).unwrap();
+        assert!((snap_allow.z - 26.0).abs() < 1.0, "Allow must snap to floor server_z=26, got {}", snap_allow.z);
+
+        // 1b. Living Allow already grounded: no redundant ValidateLocation(0x61) or TeleportToLocation(0x28).
+        mount_player(&mut state, 512.0, 512.0, 26.0);
+        out.clear();
+        assert_eq!(
+            try_dismount_wyvern_with_refresh(
+                Some((&runtime.world_data, &runtime.store)),
+                &mut state,
+                1,
+                0,
+                &mut out,
+            ),
+            WyvernDismountResult::Dismounted
+        );
+        let ops = extract_opcodes(&out, 1);
+        assert!(ops.contains(&0x86));
+        assert!(!ops.contains(&0x28));
+        assert!(!ops.contains(&0x61), "already-grounded Allow must not emit redundant ValidateLocation");
 
         // 2. Living Relocate: roof -> skips isolated Ramp, lands on connected ground (`server_z=26`).
         mount_player(&mut state, 128.0, 128.0, 350.0);
@@ -12121,8 +12154,30 @@ pub(super) mod tests {
         assert!(ops.contains(&0x4a), "Deny must send system feedback message");
         assert!(ops.contains(&0x25), "Deny must emit ActionFailed(0x25)");
 
-        // 4. Death Allow: clears mount cleanly without teleport.
+        // 4. Death Allow: airborne over open ground -> snaps corpse to floor via ValidateLocation(0x61), no teleport.
         mount_player(&mut state, 512.0, 512.0, 120.0);
+        out.clear();
+        assert!(super::super::summon::force_dismount_if_mounted_with_store(
+            Some(&runtime.store),
+            &mut state,
+            1,
+            &mut out,
+        ));
+        assert_eq!(state.sessions[&1].mount_npc_id, 0);
+        let ops = extract_opcodes(&out, 1);
+        assert!(ops.contains(&0x86));
+        assert!(!ops.contains(&0x28));
+        assert!(ops.contains(&0x61), "airborne death Allow must snap corpse to floor via ValidateLocation(0x61)");
+        let snap_death_allow = state.hot_world.get_entity(char_id as u32).unwrap();
+        assert!((snap_death_allow.z - 26.0).abs() < 1.0, "death Allow must snap to floor server_z=26, got {}", snap_death_allow.z);
+        {
+            let st = runtime.store.lock().unwrap();
+            let ch = st.character_by_id(char_id).unwrap();
+            assert_eq!(ch.loc_z, 26, "death Allow must persist snapped floor Z to SQLite");
+        }
+
+        // 4b. Death Allow already grounded: clears mount cleanly without ValidateLocation or teleport.
+        mount_player(&mut state, 512.0, 512.0, 26.0);
         out.clear();
         assert!(super::super::summon::force_dismount_if_mounted(&mut state, 1, &mut out));
         assert_eq!(state.sessions[&1].mount_npc_id, 0);

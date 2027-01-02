@@ -16,7 +16,8 @@ use l2_geodata_core::{
 use l2g2_core::{
     BvhData, BvhNodeF32, BvhNodes, BvhVertices, EncodeHeaderParams, MIN_RELOCATE_COMPONENT_POLYS,
     NO_POLY_NEIGHBOR, NavMeshData, NavVertex, PolyMeta, SEC_FLAG_REQUIRED, SECTION_KIND_NAVMESH,
-    SECTION_KIND_STATIC_LOS_BVH, ZFrame, encode_container,
+    SECTION_KIND_STATIC_LOS_BVH, SECTION_KIND_WATER_VOLUMES, WaterVolumeRecord, WaterVolumeShape,
+    WaterVolumesData, ZFrame, encode_container,
 };
 
 fn build_region_bytes(
@@ -1022,5 +1023,403 @@ fn l2g2_find_path_multi_region_three_regions_and_missing_middle_detour() {
         ),
         None,
         "10-region stitched path must be rejected by MAX_MULTI_REGION_HOPS (8)"
+    );
+}
+
+#[test]
+fn l2g2_find_path_respects_goal_radius_and_goal_z_tolerance() {
+    let mut backend = L2g2Backend::new();
+    backend.register_shared_region(
+        20,
+        18,
+        build_connected_grid_region(20, 18, 2, 2, 32, &[]),
+    );
+    let world = GeodataWorld::new();
+    let z = SERVER_Z_OFFSET.round() as i32;
+    let start = (128, 128, z);
+
+    // Goal is 100u off-mesh (mesh covers 0..1024); tight goal_radius rejects it.
+    assert_eq!(
+        backend.find_path_with_goal(start, (1_124, 128, z), 2_048, 16.0, 128.0, &world, empty_barriers()),
+        None
+    );
+    // Goal is on-mesh XY but 200u above; tight goal_z_tolerance rejects it.
+    assert_eq!(
+        backend.find_path_with_goal(start, (512, 512, z + 200), 2_048, 48.0, 16.0, &world, empty_barriers()),
+        None
+    );
+    // Wide goal_radius accepts off-mesh goal by snapping to a walkable polygon inside 200u.
+    let snapped = backend
+        .find_path_with_goal(start, (1_124, 128, z), 2_048, 200.0, 128.0, &world, empty_barriers())
+        .expect("wide goal_radius must snap onto walkable mesh within 200u");
+    let end = *snapped.last().expect("non-empty path");
+    let dist_xy = ((end.0 - 1_124) as f64).hypot((end.1 - 128) as f64);
+    assert!(dist_xy <= 200.5, "endpoint {end:?} exceeded goal_radius=200 (dist={dist_xy})");
+    assert!((end.2 - z).abs() <= 128, "endpoint Z {end:?} exceeded goal_z_tolerance=128");
+}
+
+#[test]
+fn l2g2_walk_straight_floating_clamps_from_and_to_to_surface() {
+    let mut backend = L2g2Backend::new();
+    backend.register_shared_region(
+        20,
+        18,
+        build_connected_grid_region(20, 18, 2, 2, 32, &[]),
+    );
+    let world = GeodataWorld::new();
+    let (ok, end) = backend.walk_straight_floating_end(
+        (128, 128, 300),
+        (512, 128, 300),
+        Some(120.0),
+        &world,
+        empty_barriers(),
+    );
+    assert!(ok, "open air/water trace clamped to surface=120 must succeed");
+    assert_eq!(end, (512, 128, 120), "must clamp cleanly with zero +-26u drift");
+    let (blocked_ok, stop) = backend.walk_straight_floating_end(
+        (128, 128, 300),
+        (128, 128, 300),
+        Some(120.0),
+        &world,
+        empty_barriers(),
+    );
+    assert!(blocked_ok);
+    assert_eq!(stop, (128, 128, 120), "zero-length floating move must still clamp Z to surface");
+}
+
+#[test]
+fn l2g2_walk_straight_floating_clears_sloped_floor_under_surface_and_blocks_wall() {
+    // Sloping seabed rising +8u in the middle (x=256, raw_z=-92) between start (-100) and end (-100),
+    // plus a solid wall blocking x=700 (raw_z=-200..200).
+    let tris = vec![
+        [[0.0f32, 0.0, -100.0], [256.0, 0.0, -92.0], [256.0, 1024.0, -92.0]],
+        [[0.0, 0.0, -100.0], [256.0, 1024.0, -92.0], [0.0, 1024.0, -100.0]],
+        [[256.0, 0.0, -92.0], [512.0, 0.0, -100.0], [512.0, 1024.0, -100.0]],
+        [[256.0, 0.0, -92.0], [512.0, 1024.0, -100.0], [256.0, 1024.0, -92.0]],
+        [[700.0, 0.0, -200.0], [700.0, 1024.0, -200.0], [700.0, 1024.0, 200.0]],
+        [[700.0, 0.0, -200.0], [700.0, 1024.0, 200.0], [700.0, 0.0, 200.0]],
+    ];
+    let bytes = build_region_bytes(20, 18, tris, None);
+    let region = Arc::new(L2g2Region::from_bytes(&bytes).expect("decode sloped floor l2g2"));
+    let mut backend = L2g2Backend::new();
+    backend.register_shared_region(20, 18, region);
+    let world = GeodataWorld::new();
+    let sz = (SERVER_Z_OFFSET - 100.0).round() as i32;
+    let surf = f64::from(SERVER_Z_OFFSET - 50.0);
+
+    // Swimming with surface_height lifts raycast to chest height and clears the +8u seabed bump.
+    let (ok, end) = backend.walk_straight_floating_end(
+        (64, 512, sz),
+        (480, 512, sz),
+        Some(surf),
+        &world,
+        empty_barriers(),
+    );
+    assert!(ok, "swimming trace must clear +8u seabed bump, got end={end:?}");
+    assert_eq!(end, (480, 512, sz));
+
+    // Solid wall at x=700 must still block swimming strictly!
+    let (wall_ok, wall_stop) = backend.walk_straight_floating_end(
+        (480, 512, sz),
+        (800, 512, sz),
+        Some(surf),
+        &world,
+        empty_barriers(),
+    );
+    assert!(!wall_ok, "solid wall must still block swimming");
+    assert!(wall_stop.0 < 700, "stop must precede wall at x=700, got {wall_stop:?}");
+    assert_eq!(wall_stop.2, sz, "stop Z must remain in feet coordinates (no +probe_h jump)");
+}
+
+fn build_region_bytes_with_water(
+    rx: u8,
+    ry: u8,
+    tris: Vec<[[f32; 3]; 3]>,
+    navmesh: Option<NavMeshData>,
+    water: Option<WaterVolumesData>,
+) -> Vec<u8> {
+    let mut vertices = Vec::with_capacity(tris.len() * 3);
+    let mut indices = Vec::with_capacity(tris.len());
+    let mut min_b = [f32::INFINITY; 3];
+    let mut max_b = [f32::NEG_INFINITY; 3];
+    for tri in tris {
+        let base = vertices.len() as u32;
+        for p in tri {
+            for a in 0..3 {
+                min_b[a] = min_b[a].min(p[a]);
+                max_b[a] = max_b[a].max(p[a]);
+            }
+            vertices.push(p);
+        }
+        indices.push([base, base + 1, base + 2]);
+    }
+    let root = BvhNodeF32 {
+        min: min_b,
+        max: max_b,
+        first_or_right: 0,
+        count: indices.len() as u32,
+    };
+    let (scale, inv_scale) = BvhData::compute_region_scaling(min_b, max_b);
+    let bvh = BvhData {
+        origin_min: min_b,
+        aabb_max: max_b,
+        scale,
+        inv_scale,
+        max_quant_error_ue2: 0.0,
+        max_depth: 1,
+        nodes: BvhNodes::F32(vec![root]),
+        vertices: BvhVertices::F32(vertices),
+        indices,
+        tri_meta: None,
+        raw_vertex_count: 0,
+    };
+    let mut bvh_payload = Vec::new();
+    bvh.encode_payload(&mut bvh_payload);
+    let mut sections = vec![(SECTION_KIND_STATIC_LOS_BVH, SEC_FLAG_REQUIRED, bvh_payload)];
+    if let Some(nm) = navmesh {
+        let mut nm_payload = Vec::new();
+        nm.encode_payload(&mut nm_payload);
+        sections.push((SECTION_KIND_NAVMESH, SEC_FLAG_REQUIRED, nm_payload));
+    }
+    if let Some(wv) = water {
+        let mut wv_payload = Vec::new();
+        wv.try_encode_payload(&mut wv_payload).expect("encode rwv1");
+        sections.push((SECTION_KIND_WATER_VOLUMES, 0, wv_payload));
+    }
+    let z_origin = min_b[2].floor() as i32;
+    let z_span = (max_b[2] - min_b[2]).ceil().max(1.0) as u32;
+    encode_container(
+        EncodeHeaderParams {
+            schema_major: 1,
+            schema_minor: 0,
+            rx,
+            ry,
+            z_frame: ZFrame::RawUe2,
+            cs: 16,
+            ch: 4,
+            max_slope_deg_x100: 4500,
+            min_clearance_u: 46,
+            z_origin_raw: z_origin,
+            z_span_raw: z_span,
+        },
+        &sections,
+    )
+}
+
+#[test]
+fn l2g2_trace_floating_below_pz_clears_underwater_ridge_and_blocks_higher_or_step1_ridge() {
+    let build_ridge_region = |ridge_top_z: f32| -> Arc<L2g2Region> {
+        let tris = vec![
+            // Flat seabed at raw_z=-200 spanning x=[0, 512].
+            [[0.0f32, 0.0, -200.0], [512.0, 0.0, -200.0], [512.0, 1024.0, -200.0]],
+            [[0.0, 0.0, -200.0], [512.0, 1024.0, -200.0], [0.0, 1024.0, -200.0]],
+            // Gentle upward-sloping seabed bump across x=[32, 80] peaking at -155 (normal.z ~0.73 > 0.5)
+            // and returning to -200 at x=128 so initial raycast enters the 16u fallback.
+            [[32.0, 0.0, -200.0], [80.0, 0.0, -155.0], [80.0, 1024.0, -155.0]],
+            [[32.0, 0.0, -200.0], [80.0, 1024.0, -155.0], [32.0, 1024.0, -200.0]],
+            [[80.0, 0.0, -155.0], [128.0, 0.0, -200.0], [128.0, 1024.0, -200.0]],
+            [[80.0, 0.0, -155.0], [128.0, 1024.0, -200.0], [80.0, 1024.0, -155.0]],
+            // Underwater ridge across x=[200, 260] with flat top at `ridge_top_z` (>32u above -200).
+            [[200.0, 0.0, ridge_top_z], [260.0, 0.0, ridge_top_z], [260.0, 1024.0, ridge_top_z]],
+            [[200.0, 0.0, ridge_top_z], [260.0, 1024.0, ridge_top_z], [200.0, 1024.0, ridge_top_z]],
+            [[200.0, 0.0, -200.0], [200.0, 1024.0, -200.0], [200.0, 1024.0, ridge_top_z]],
+            [[200.0, 0.0, -200.0], [200.0, 1024.0, ridge_top_z], [200.0, 0.0, ridge_top_z]],
+        ];
+        Arc::new(L2g2Region::from_bytes(&build_region_bytes(20, 18, tris, None)).unwrap())
+    };
+
+    let world = GeodataWorld::new();
+    let start_z = (SERVER_Z_OFFSET - 200.0).round() as i32;
+    let end_z = (SERVER_Z_OFFSET - 80.0).round() as i32;
+    let surf = f64::from(SERVER_Z_OFFSET - 50.0);
+
+    // 1. Ridge at raw_z=-150 (+50u > FLOATING_MAX_CLIMB=32u above seabed -200) sits below
+    //    the ascending swimmer's ray Z at x=192 (-133.3 raw), so `below_pz` lets it clear.
+    let mut pass_backend = L2g2Backend::new();
+    pass_backend.register_shared_region(20, 18, build_ridge_region(-150.0));
+    let (ok, end) = pass_backend.walk_straight_floating_end(
+        (32, 512, start_z),
+        (320, 512, end_z),
+        Some(surf),
+        &world,
+        empty_barriers(),
+    );
+    assert!(ok, "ascending underwater ray must clear >32u ridge below ray Z, got stop={end:?}");
+    assert_eq!(end, (320, 512, end_z));
+
+    // 2. Ridge at raw_z=-120 (above swimmer ray Z -133.3 at x=192, still below surface -50)
+    //    MUST stay blocked strictly.
+    let mut block_backend = L2g2Backend::new();
+    block_backend.register_shared_region(20, 18, build_ridge_region(-120.0));
+    let (blocked_ok, blocked_stop) = block_backend.walk_straight_floating_end(
+        (32, 512, start_z),
+        (320, 512, end_z),
+        Some(surf),
+        &world,
+        empty_barriers(),
+    );
+    assert!(!blocked_ok, "ridge rising above ascending swimmer ray Z must block");
+    assert!(
+        blocked_stop.0 < 208,
+        "expected stop before blocking ridge at x=200, got {blocked_stop:?}"
+    );
+
+    // 3. Step-1 guard (`below_pz == None` on i == 1): ascending ray starting at -200
+    //    hitting a +50u upward-normal ridge shelf (-150) at x=44.8 (step i=1 samples x=48)
+    //    must stay blocked, matching `geodata_old` (`lib.rs:2219-2220`).
+    let step1_tris = vec![
+        [[0.0f32, 0.0, -200.0], [512.0, 0.0, -200.0], [512.0, 1024.0, -200.0]],
+        [[0.0, 0.0, -200.0], [512.0, 1024.0, -200.0], [0.0, 1024.0, -200.0]],
+        // Flat +50u ridge shelf starting at x=42 (crossed by ray at x=44.8 with normal.z=+1,
+        // sampled on step i=1 at x=48) at raw_z=-150 (< target_z=-140, > start_base+32=-168).
+        [[42.0, 0.0, -150.0], [80.0, 0.0, -150.0], [80.0, 1024.0, -150.0]],
+        [[42.0, 0.0, -150.0], [80.0, 1024.0, -150.0], [42.0, 1024.0, -150.0]],
+    ];
+    let step1_region =
+        Arc::new(L2g2Region::from_bytes(&build_region_bytes(20, 18, step1_tris, None)).unwrap());
+    let p0 = [32.0, 512.0, SERVER_Z_OFFSET - 200.0];
+    let p1 = [64.0, 512.0, SERVER_Z_OFFSET - 80.0];
+    let step1_stop = L2g2Backend::trace_floating_region_server(
+        &step1_region,
+        p0,
+        p1,
+        Some(surf),
+        2.0,
+    );
+    assert!(
+        step1_stop.is_some(),
+        "step-1 >32u ridge must remain blocked when below_pz is None"
+    );
+    assert!(
+        step1_stop.unwrap().0 < 48,
+        "expected step-1 stop before x=48, got {step1_stop:?}"
+    );
+}
+
+#[test]
+fn l2g2_stand_point_walkable_water_negative_controls_and_off_mesh_recovery() {
+    let mut tris = Vec::new();
+    // Walkable ground slab x=[0, 1024], y=[0, 1024], raw_z=0.
+    tris.extend(quad_tris(0.0, 0.0, 1024.0, 1024.0, 0.0));
+    // Non-water DetachedFlat slab x=[256, 512], y=[256, 512], raw_z=150 (no NavMesh poly).
+    tris.extend(quad_tris(256.0, 256.0, 512.0, 512.0, 150.0));
+    // Steep wall/cliff at x=600, y=[0, 400], raw_z=[0, 200] separating off-mesh point (620, 200)
+    // from walkable ground on the left side (x < 600).
+    tris.push([[600.0, 0.0, 0.0], [600.0, 400.0, 0.0], [600.0, 400.0, 200.0]]);
+    tris.push([[600.0, 0.0, 0.0], [600.0, 400.0, 200.0], [600.0, 0.0, 200.0]]);
+    // Seabed slab under RWV1 water volume x=[1024, 2048], y=[0, 1024], raw_z=-200 (no NavMesh poly).
+    tris.extend(quad_tris(1024.0, 0.0, 2048.0, 1024.0, -200.0));
+
+    // NavMesh has ONLY walkable ground on x=[0, 512] (leaving x=[512, 1024] off-mesh for recovery tests)
+    // and excludes the y=[256, 512] high DetachedFlat slab by staying at raw_z=0.
+    let nm = build_navmesh_with_quads(
+        20,
+        18,
+        &[
+            (0, 0, 32, 64, 0, SurfaceTag::Walkable),
+        ],
+    );
+    let water = WaterVolumesData {
+        rx: 20,
+        ry: 18,
+        flags: 0,
+        volumes: vec![WaterVolumeRecord {
+            min: [1024.0, 0.0, -300.0],
+            max: [2048.0, 1024.0, -50.0],
+            shape: WaterVolumeShape::ConvexPrism {
+                z_ref: -50.0,
+                slope_x: 0.0,
+                slope_y: 0.0,
+                verts_xy: vec![
+                    [1024.0, 0.0],
+                    [2048.0, 0.0],
+                    [2048.0, 1024.0],
+                    [1024.0, 1024.0],
+                ],
+            },
+        }],
+    };
+    let region = Arc::new(
+        L2g2Region::from_bytes(&build_region_bytes_with_water(20, 18, tris, Some(nm), Some(water)))
+            .expect("decode region with water"),
+    );
+    let mut backend = L2g2Backend::new();
+    backend.register_shared_region(20, 18, region);
+    let mut world = GeodataWorld::new();
+    let sz = |raw_z: f32| (raw_z + SERVER_Z_OFFSET).round() as i32;
+
+    // Walkable ground allowed.
+    assert_eq!(backend.stand_point_walkable(128, 128, sz(0.0), 128, &world), Some(true));
+    // Non-water DetachedFlat rejected even with max_z_diff = u32::MAX.
+    assert_eq!(backend.stand_point_walkable(384, 384, sz(150.0), 128, &world), Some(false));
+    assert_eq!(backend.stand_point_walkable(384, 384, sz(150.0), u32::MAX, &world), Some(false));
+    // Inside RWV1 water volume allowed with u32::MAX even over non-NavMesh seabed.
+    assert_eq!(backend.stand_point_walkable(1500, 512, sz(-100.0), u32::MAX, &world), Some(true));
+    assert_eq!(backend.stand_point_walkable(1500, 512, sz(-50.0), u32::MAX, &world), Some(true));
+    // Above RWV1 surface (+10u) remains rejected here (callers clamp surface-band clicks first).
+    assert_eq!(backend.stand_point_walkable(1500, 512, sz(-40.0), u32::MAX, &world), Some(false));
+
+    // Off-mesh recovery refuses blinking across a solid BVH wall at x=600.
+    assert_eq!(
+        backend.recover_off_mesh(620, 200, sz(0.0), &world, empty_barriers()),
+        None,
+        "off-mesh recovery must not blink across static BVH wall"
+    );
+
+    // Off-mesh recovery at (560, 700) (open corridor, no wall between x=560 and NavMesh edge x=512)
+    // succeeds when door is open and refuses when a closed dynamic door stands at x=540.
+    world
+        .set_clan_hall_barriers(vec![vertical_door_plane(540.0, 500.0, 900.0, -100.0, 200.0)])
+        .expect("register recovery test door");
+    let open = DynamicBarriers {
+        garden_closed: false,
+        siege_masks: &[],
+        clan_hall_closed_mask: 0,
+    };
+    let closed = DynamicBarriers {
+        garden_closed: false,
+        siege_masks: &[],
+        clan_hall_closed_mask: 1u128 << 0,
+    };
+    let recovered = backend.recover_off_mesh(560, 700, sz(0.0), &world, open);
+    assert!(recovered.is_some(), "open corridor off-mesh point must recover onto NavMesh");
+    assert!(recovered.unwrap().0 <= 512, "recovered X must land inside NavMesh, got {recovered:?}");
+    assert_eq!(
+        backend.recover_off_mesh(560, 700, sz(0.0), &world, closed),
+        None,
+        "off-mesh recovery must refuse blinking across closed dynamic door"
+    );
+
+    // Virtual obstacle inside RWV1 water volume still blocks stand_point_walkable.
+    world
+        .set_region_obstacles(
+            20,
+            18,
+            vec![ObstacleShape::Circle {
+                x: 1500.0,
+                y: 512.0,
+                r_sq: 32.0 * 32.0,
+            }],
+        )
+        .expect("register water virtual obstacle");
+    assert_eq!(backend.stand_point_walkable(1500, 512, sz(-100.0), u32::MAX, &world), Some(false));
+}
+
+#[test]
+fn real_sample_17_25_bowed_terrain_stand_point_walkable() {
+    let Some(dir) = sample_dir() else {
+        eprintln!("skipping real_sample_17_25_bowed_terrain_stand_point_walkable: L2G2_SAMPLE_DIR not set");
+        return;
+    };
+    let r17 = Arc::new(L2g2Region::from_file(dir.join("17_25.l2g2")).expect("load 17_25.l2g2"));
+    let mut backend = L2g2Backend::new();
+    backend.register_shared_region(17, 25, r17);
+    let world = GeodataWorld::new();
+    let server_z = (-3_581.0 + SERVER_Z_OFFSET).round() as i32; // -3_555 (raw -3_580.861 + 26u)
+    assert_eq!(backend.floor_z(-88_839, 240_956, server_z), Some(-3_555));
+    assert_eq!(
+        backend.stand_point_walkable(-88_839, 240_956, server_z, 128, &world),
+        Some(true),
+        "zxc poly #5614 bowed terrain interior must be stand_point_walkable at server_z={server_z}"
     );
 }

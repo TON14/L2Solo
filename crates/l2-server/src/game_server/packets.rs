@@ -775,8 +775,8 @@ pub(super) fn build_user_info_and_view_with_context(
         } else {
             1.0
         };
-        let swim_wire = if tmpl_swim_speed > 0 && mult > 0.0 {
-            f64_to_i32(f64::from(tmpl_swim_speed) / mult)
+        let swim_wire = if tmpl_swim_speed > 0 && mult.is_finite() && mult > 0.0 {
+            f64_to_i32(f64::from(tmpl_swim_speed) / mult).max(1)
         } else {
             tmpl_swim_speed
         };
@@ -1008,6 +1008,17 @@ pub(super) fn build_char_info_packet(
     z: i32,
     is_dead: bool,
 ) -> Vec<u8> {
+    build_char_info_packet_with_swimming(view, x, y, z, is_dead, false)
+}
+
+pub(super) fn build_char_info_packet_with_swimming(
+    view: &PlayerActorView,
+    x: i32,
+    y: i32,
+    z: i32,
+    is_dead: bool,
+    swimming: bool,
+) -> Vec<u8> {
     let weapon_self_id = if view.paperdoll[7].self_id != 0 {
         view.paperdoll[7].self_id
     } else {
@@ -1037,8 +1048,13 @@ pub(super) fn build_char_info_packet(
     ints[19] = view.atk_spd;
     ints[20] = view.base_run_speed;
     ints[21] = view.base_walk_speed;
-    ints[22] = view.swim_speed;
-    ints[23] = view.swim_speed;
+    let swim_wire = if view.swim_speed > 0 && view.move_mult.is_finite() && view.move_mult > 0.0 {
+        f64_to_i32(f64::from(view.swim_speed) / view.move_mult).max(1)
+    } else {
+        view.swim_speed
+    };
+    ints[22] = swim_wire;
+    ints[23] = swim_wire;
     ints[24] = view.hair;
     ints[25] = view.hair_color;
     ints[26] = view.face;
@@ -1053,7 +1069,7 @@ pub(super) fn build_char_info_packet(
     ints[34] = mount_type; // mount_type
     ints[35] = i32::from(view.private_store_type); // private_store_type
     ints[36] = view.abnormal_mask as i32; // abnormal_mask
-    ints[37] = 0; // swimming
+    ints[37] = i32::from(swimming); // swimming
     ints[38] = view.eval_score.clamp(0, i16::MAX as i32); // eval_score
     ints[39] = mount_npc_wire; // mount_npc_id
     ints[40] = weapon_enchant_effect(&view.paperdoll);
@@ -1808,5 +1824,101 @@ mod tests {
         let female_ci = build_char_info_packet(&female_view, 0, 0, 0, false);
         assert_eq!(read_user_info_collision(&female_ui), (1, 0, 8.0, 23.5));
         assert_eq!(read_char_info_collision(&female_ci), (1, 0, 8.0, 23.5));
+    }
+
+    fn read_char_info_swim_speeds(pkt: &[u8]) -> (i32, i32, f64) {
+        let mut r = PacketReader::new(pkt);
+        assert_eq!(r.opcode(), Some(0x03));
+        for _ in 0..5 {
+            r.read_d().unwrap(); // x, y, z, boat_id, actor_id
+        }
+        let _ = r.read_s().unwrap(); // name
+        for _ in 0..14 {
+            r.read_d().unwrap(); // race..hair_slot
+        }
+        for _ in 0..6 {
+            r.read_d().unwrap(); // pvp, karma, cast_spd, atk_spd, pvp, karma
+        }
+        let _run = r.read_d().unwrap();
+        let _walk = r.read_d().unwrap();
+        let swim_a = r.read_d().unwrap();
+        let swim_b = r.read_d().unwrap();
+        for _ in 0..4 {
+            r.read_d().unwrap(); // float/fly speeds
+        }
+        let move_mult = r.read_f().unwrap();
+        (swim_a, swim_b, move_mult)
+    }
+
+    fn read_user_info_swim_speeds(pkt: &[u8]) -> (i32, i32, f64) {
+        let mut r = PacketReader::new(pkt);
+        assert_eq!(r.opcode(), Some(0x04));
+        for _ in 0..5 {
+            r.read_d().unwrap(); // x, y, z, boat_id, actor_id
+        }
+        let _ = r.read_s().unwrap(); // name
+        for _ in 0..16 {
+            r.read_d().unwrap(); // race..sp
+        }
+        for _ in 0..3 {
+            r.read_d().unwrap(); // cur_load, max_load, 0x28
+        }
+        for _ in 0..32 {
+            r.read_d().unwrap(); // paperdoll
+        }
+        for _ in 0..12 {
+            r.read_d().unwrap(); // combat stats..karma
+        }
+        let _run = r.read_d().unwrap();
+        let _walk = r.read_d().unwrap();
+        let swim_a = r.read_d().unwrap();
+        let swim_b = r.read_d().unwrap();
+        for _ in 0..4 {
+            r.read_d().unwrap(); // float/fly speeds
+        }
+        let move_mult = r.read_f().unwrap();
+        (swim_a, swim_b, move_mult)
+    }
+
+    #[test]
+    fn char_info_swim_speed_scales_by_move_mult_matching_user_info() {
+        let world = LoadedWorldData::minimal_builtin();
+        let ch = fighter_with(vec![]);
+        let (ui_pkt, mut view) = build_user_info_and_view_with_stats(&ch, &world, 0, true);
+        let (ui_swim_a, ui_swim_b, ui_mult) = read_user_info_swim_speeds(&ui_pkt);
+        assert_eq!(ui_swim_a, ui_swim_b);
+
+        let ci_pkt = build_char_info_packet(&view, 0, 0, 0, false);
+        let (ci_swim_a, ci_swim_b, ci_mult) = read_char_info_swim_speeds(&ci_pkt);
+        assert_eq!((ci_swim_a, ci_swim_b, ci_mult), (ui_swim_a, ui_swim_b, ui_mult));
+
+        // Positive scaling: 50 / 1.5 -> 33 (matching UserInfo formula), 50 / 0.5 -> 100.
+        view.swim_speed = 50;
+        view.move_mult = 1.5;
+        let fast_ci = build_char_info_packet(&view, 0, 0, 0, false);
+        assert_eq!(read_char_info_swim_speeds(&fast_ci), (33, 33, 1.5));
+
+        view.move_mult = 0.5;
+        let slow_ci = build_char_info_packet(&view, 0, 0, 0, false);
+        assert_eq!(read_char_info_swim_speeds(&slow_ci), (100, 100, 0.5));
+
+        // Huge move_mult clamps minimum positive wire swim speed to 1.
+        view.move_mult = 1_000.0;
+        let min_ci = build_char_info_packet(&view, 0, 0, 0, false);
+        assert_eq!(read_char_info_swim_speeds(&min_ci).0, 1);
+
+        // Non-positive and non-finite move_mult fall back to unscaled view.swim_speed.
+        for bad_mult in [0.0, -1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            view.move_mult = bad_mult;
+            let pkt = build_char_info_packet(&view, 0, 0, 0, false);
+            let (sa, sb, _) = read_char_info_swim_speeds(&pkt);
+            assert_eq!((sa, sb), (50, 50), "bad move_mult={bad_mult} must leave swim_speed unscaled");
+        }
+
+        // Non-positive swim_speed stays unscaled even with valid move_mult.
+        view.swim_speed = 0;
+        view.move_mult = 1.5;
+        let zero_ci = build_char_info_packet(&view, 0, 0, 0, false);
+        assert_eq!(read_char_info_swim_speeds(&zero_ci), (0, 0, 1.5));
     }
 }

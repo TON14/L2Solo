@@ -773,10 +773,6 @@ fn scan_available_geo_regions_for_format(
     dir: &std::path::Path,
     format: l2_geodata_core::GeodataFormat,
 ) -> HashSet<(i32, i32)> {
-    let suffix = match format {
-        l2_geodata_core::GeodataFormat::L2g2 => ".l2g2",
-        l2_geodata_core::GeodataFormat::L2j | l2_geodata_core::GeodataFormat::AbShadow => ".l2j",
-    };
     let mut regions = HashSet::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return regions;
@@ -787,7 +783,18 @@ fn scan_available_geo_regions_for_format(
             continue;
         }
         let name = entry.file_name();
-        let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(suffix)) else {
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let stem = match format {
+            l2_geodata_core::GeodataFormat::L2g2 => name_str
+                .strip_suffix(".l2g2")
+                .or_else(|| name_str.strip_suffix(".l2j")),
+            l2_geodata_core::GeodataFormat::L2j | l2_geodata_core::GeodataFormat::AbShadow => {
+                name_str.strip_suffix(".l2j")
+            }
+        };
+        let Some(stem) = stem else {
             continue;
         };
         let Some((rx_s, ry_s)) = stem.split_once('_') else {
@@ -915,13 +922,14 @@ fn snap_bot_to_walkable_stand_point_with_l2g2(
     if !in_virtual && !region_loaded {
         return false;
     }
-    let walkable = if let Some(b) = l2g2 {
+    let reg_l2g2 = l2g2.filter(|b| b.has_loaded_region(bot.loc_x, bot.loc_y));
+    let walkable = if let Some(b) = reg_l2g2 {
         b.stand_point_walkable(bot.loc_x, bot.loc_y, bot.loc_z, 128, gw)
     } else {
         gw.stand_point_walkable(bot.loc_x, bot.loc_y, bot.loc_z, 128)
     };
     if !in_virtual && walkable == Some(true) {
-        let floor_z = if let Some(b) = l2g2 {
+        let floor_z = if let Some(b) = reg_l2g2 {
             b.floor_z(bot.loc_x, bot.loc_y, bot.loc_z)
         } else {
             gw.floor_z(bot.loc_x, bot.loc_y, bot.loc_z)
@@ -935,7 +943,7 @@ fn snap_bot_to_walkable_stand_point_with_l2g2(
         }
         return false;
     }
-    if let Some(b) = l2g2
+    if let Some(b) = reg_l2g2
         && region_loaded
     {
         if let Some((cx, cy, cz)) =
@@ -1046,7 +1054,7 @@ fn pick_ambient_town_point_with_l2g2(
                 l2_geodata_core::region_y_of(ty),
             );
             if loaded_regions.contains(&key) {
-                let floor_z = if let Some(b) = l2g2 {
+                let floor_z = if let Some(b) = l2g2.filter(|b| b.has_loaded_region(tx, ty)) {
                     b.floor_z(tx, ty, bot.loc_z)
                 } else {
                     gw.floor_z(tx, ty, bot.loc_z)
@@ -1331,20 +1339,27 @@ fn check_bot_segment_with_world_and_l2g2(
         return SegmentCheck::NeedsRegion;
     }
     if let Some(b) = l2g2 {
-        for (rx, ry, _, _) in l2_geodata_core::collect_crossed_regions(
+        let crossed = l2_geodata_core::collect_crossed_regions(
             f64::from(from.0),
             f64::from(from.1),
             f64::from(to.0),
             f64::from(to.1),
-        ) {
+        );
+        for &(rx, ry, _, _) in &crossed {
             if available_regions.contains(&(rx, ry)) && !loaded_regions.contains(&(rx, ry)) {
                 return SegmentCheck::NeedsRegion;
             }
         }
-        if loaded_regions.contains(&end_key)
-            && b.stand_point_walkable(to.0, to.1, to.2, 128, geo_world) == Some(false)
-        {
-            return SegmentCheck::Blocked;
+        let end_l2g2 = b.has_loaded_region(to.0, to.1);
+        if loaded_regions.contains(&end_key) {
+            let end_walkable = if end_l2g2 {
+                b.stand_point_walkable(to.0, to.1, to.2, 128, geo_world)
+            } else {
+                geo_world.stand_point_walkable(to.0, to.1, to.2, 128)
+            };
+            if end_walkable == Some(false) {
+                return SegmentCheck::Blocked;
+            }
         }
         let (garden_closed, siege_masks, clan_hall_closed_mask) = barriers.map_or(
             (
@@ -1359,11 +1374,146 @@ fn check_bot_segment_with_world_and_l2g2(
             siege_masks: &siege_masks,
             clan_hall_closed_mask,
         };
-        return if b.walk_straight_end(from, to, geo_world, dyn_barriers).0 {
-            SegmentCheck::Clear
-        } else {
-            SegmentCheck::Blocked
-        };
+        let any_l2g2 = crossed
+            .iter()
+            .any(|&(rx, ry, _, _)| b.get_region(rx, ry).is_some());
+        let any_l2j = crossed
+            .iter()
+            .any(|&(rx, ry, _, _)| b.get_region(rx, ry).is_none());
+        if any_l2g2 && !any_l2j {
+            return if b.walk_straight_end(from, to, geo_world, dyn_barriers).0 {
+                SegmentCheck::Clear
+            } else {
+                SegmentCheck::Blocked
+            };
+        }
+        if any_l2g2 && any_l2j {
+            let (fx, fy, fz) = (f64::from(from.0), f64::from(from.1), f64::from(from.2));
+            let (tx, ty, tz) = (f64::from(to.0), f64::from(to.1), f64::from(to.2));
+            if geo_world.dynamic_barriers_block_segment(fx, fy, fz, tx, ty, tz, dyn_barriers, false)
+                || geo_world.virtual_obstacles_block_segment(fx, fy, tx, ty)
+            {
+                return SegmentCheck::Blocked;
+            }
+            let seg_len = (tx - fx).hypot(ty - fy).max(1.0);
+            let min_clearance = b.min_walk_clearance();
+            let mut cur_z = fz;
+            for (idx, &(rx, ry, t0, t1)) in crossed.iter().enumerate() {
+                let eps_t = (1.0 / seg_len).min((t1 - t0) * 0.25);
+                let a_t = if idx > 0 { t0 + eps_t } else { t0 };
+                let b_t = if idx + 1 < crossed.len() {
+                    t1 - eps_t
+                } else {
+                    t1
+                };
+                let x0 = fx + (tx - fx) * a_t;
+                let y0 = fy + (ty - fy) * a_t;
+                let x1 = fx + (tx - fx) * b_t;
+                let y1 = fy + (ty - fy) * b_t;
+                let z1_hint = fz + (tz - fz) * b_t;
+                if let Some(region) = b.get_region(rx, ry) {
+                    let z0 = if idx > 0 {
+                        match region.floor_z_server(x0 as f32, y0 as f32, cur_z as f32, 64.0) {
+                            Some((gz0, tag0))
+                                if tag0.is_walkable() && (gz0 - cur_z as f32).abs() <= 64.0 =>
+                            {
+                                gz0
+                            }
+                            _ => return SegmentCheck::Blocked,
+                        }
+                    } else {
+                        cur_z as f32
+                    };
+                    let z1 = region
+                        .floor_z_server(x1 as f32, y1 as f32, z1_hint as f32, 64.0)
+                        .map_or(z1_hint as f32, |(gz1, _)| gz1);
+                    if !region
+                        .walk_straight_end_server(
+                            [x0 as f32, y0 as f32, z0],
+                            [x1 as f32, y1 as f32, z1],
+                            min_clearance,
+                        )
+                        .0
+                    {
+                        return SegmentCheck::Blocked;
+                    }
+                    let probe_h = (min_clearance * 0.5).clamp(4.0, 24.0);
+                    let pad_t = (1.5 / seg_len).min(0.25);
+                    if idx + 1 < crossed.len() {
+                        let s0 = (t1 - pad_t).max(0.0);
+                        let s1 = (t1 + pad_t).min(1.0);
+                        if region
+                            .raycast_server(
+                                [(fx + (tx - fx) * s0) as f32, (fy + (ty - fy) * s0) as f32, z1 + probe_h],
+                                [(fx + (tx - fx) * s1) as f32, (fy + (ty - fy) * s1) as f32, z1 + probe_h],
+                            )
+                            .is_some()
+                        {
+                            return SegmentCheck::Blocked;
+                        }
+                    }
+                    if idx > 0 {
+                        let s0 = (t0 - pad_t).max(0.0);
+                        let s1 = (t0 + pad_t).min(1.0);
+                        if region
+                            .raycast_server(
+                                [(fx + (tx - fx) * s0) as f32, (fy + (ty - fy) * s0) as f32, z0 + probe_h],
+                                [(fx + (tx - fx) * s1) as f32, (fy + (ty - fy) * s1) as f32, z0 + probe_h],
+                            )
+                            .is_some()
+                        {
+                            return SegmentCheck::Blocked;
+                        }
+                    }
+                    cur_z = f64::from(z1);
+                } else if loaded_regions.contains(&(rx, ry)) {
+                    let x0_i = x0.floor() as i32;
+                    let y0_i = y0.floor() as i32;
+                    let z0_i = if idx > 0 {
+                        let Some(gz0) = geo_world.floor_z(x0_i, y0_i, cur_z.round() as i32) else {
+                            return SegmentCheck::Blocked;
+                        };
+                        if (gz0 as f32 - cur_z as f32).abs() > 64.0
+                            || geo_world.stand_point_walkable(x0_i, y0_i, gz0, u32::MAX)
+                                == Some(false)
+                        {
+                            return SegmentCheck::Blocked;
+                        }
+                        gz0
+                    } else {
+                        cur_z.round() as i32
+                    };
+                    let x1_i = x1.floor() as i32;
+                    let y1_i = y1.floor() as i32;
+                    let z1_i = geo_world
+                        .floor_z(x1_i, y1_i, z1_hint.round() as i32)
+                        .unwrap_or(z1_hint.round() as i32);
+                    match geo_world.walk_straight(
+                        x0,
+                        y0,
+                        f64::from(z0_i),
+                        x1,
+                        y1,
+                        f64::from(z1_i),
+                        dyn_barriers,
+                    ) {
+                        l2_geodata_core::WalkStraightOutcome::Result { reached: true, .. } => {}
+                        l2_geodata_core::WalkStraightOutcome::Result { reached: false, .. } => {
+                            return SegmentCheck::Blocked;
+                        }
+                        l2_geodata_core::WalkStraightOutcome::NeedRegion(nrx, nry) => {
+                            if available_regions.contains(&(nrx, nry)) {
+                                return SegmentCheck::NeedsRegion;
+                            }
+                        }
+                    }
+                    cur_z = f64::from(z1_i);
+                } else {
+                    cur_z = z1_hint;
+                }
+            }
+            return SegmentCheck::Clear;
+        }
     }
     if loaded_regions.contains(&end_key)
         && geo_world.stand_point_walkable(to.0, to.1, to.2, 128) == Some(false)
@@ -1481,6 +1631,7 @@ pub(in crate::game_server) struct LivingWorld {
     tick_geo_l2g2: Option<l2_geodata_core::L2g2Backend>,
     tick_geo_format: l2_geodata_core::GeodataFormat,
     tick_geo_loaded: HashSet<(i32, i32)>,
+    tick_geo_l2g2_loaded: HashSet<(i32, i32)>,
     tick_geo_failed: HashSet<(i32, i32)>,
     tick_geo_ch_barriers_synced: bool,
     tick_geo_goe_barriers_synced: bool,
@@ -4286,16 +4437,15 @@ impl LivingWorld {
             let l2g2 = self
                 .tick_geo_l2g2
                 .get_or_insert_with(l2_geodata_core::L2g2Backend::new);
-            let Some(barriers) = &self.geodata_barriers else {
-                return;
-            };
-            let new_regions =
-                barriers.l2g2_region_snapshot(&self.tick_geo_loaded, &self.tick_geo_failed);
-            for ((rx, ry), region) in new_regions {
-                l2g2.register_shared_region(rx, ry, region);
-                self.tick_geo_loaded.insert((rx, ry));
+            if let Some(barriers) = &self.geodata_barriers {
+                let new_regions = barriers
+                    .l2g2_region_snapshot(&self.tick_geo_l2g2_loaded, &self.tick_geo_failed);
+                for ((rx, ry), region) in new_regions {
+                    l2g2.register_shared_region(rx, ry, region);
+                    self.tick_geo_l2g2_loaded.insert((rx, ry));
+                    self.tick_geo_loaded.insert((rx, ry));
+                }
             }
-            return;
         }
         let Some(cache) = &self.geodata_cache else {
             return;
@@ -4304,7 +4454,9 @@ impl LivingWorld {
             Ok(map) => map
                 .iter()
                 .filter(|(k, _)| {
-                    !self.tick_geo_loaded.contains(k) && !self.tick_geo_failed.contains(k)
+                    !self.tick_geo_l2g2_loaded.contains(k)
+                        && !self.tick_geo_loaded.contains(k)
+                        && !self.tick_geo_failed.contains(k)
                 })
                 .map(|(k, v)| (*k, Arc::clone(v)))
                 .collect(),
@@ -5069,7 +5221,7 @@ impl LivingWorld {
                 let stepped_z = pos.loc_z as i32;
                 bot.loc_z = geo_world
                     .and_then(|gw| {
-                        if let Some(b) = geo_l2g2 {
+                        if let Some(b) = geo_l2g2.filter(|b| b.has_loaded_region(bot.loc_x, bot.loc_y)) {
                             b.floor_z(bot.loc_x, bot.loc_y, stepped_z)
                         } else {
                             gw.floor_z(bot.loc_x, bot.loc_y, stepped_z)
@@ -8873,7 +9025,8 @@ impl LivingWorld {
                         l2_geodata_core::region_y_of(y),
                     );
                     if loaded_regions.contains(&key) {
-                        let walkable = if let Some(b) = geo_l2g2 {
+                        let cell_l2g2 = geo_l2g2.filter(|b| b.has_loaded_region(x, y));
+                        let walkable = if let Some(b) = cell_l2g2 {
                             b.stand_point_walkable(x, y, plaza.loc_z, 128, gw)
                         } else {
                             gw.stand_point_walkable(x, y, plaza.loc_z, 128)
@@ -8881,7 +9034,7 @@ impl LivingWorld {
                         if walkable == Some(false) {
                             continue;
                         }
-                        let floor_z = if let Some(b) = geo_l2g2 {
+                        let floor_z = if let Some(b) = cell_l2g2 {
                             b.floor_z(x, y, plaza.loc_z)
                         } else {
                             gw.floor_z(x, y, plaza.loc_z)
@@ -11285,7 +11438,7 @@ mod tests {
         assert!(scanned_g2.contains(&(17, 25)));
         #[cfg(unix)]
         assert!(scanned_g2.contains(&(20, 22)), "symlinked .l2g2 files must be discovered");
-        assert!(!scanned_g2.contains(&(19, 21)), "L2g2 scan must ignore .l2j files");
+        assert!(scanned_g2.contains(&(19, 21)), "L2g2 hybrid scan must also discover fallback .l2j files");
         assert!(!scanned_g2.contains(&(41, 10)), "out-of-range .l2g2 must be ignored");
         assert!(!scanned_g2.contains(&(23, 18)), "directory named XX_YY.l2g2 must be ignored");
         let scanned_l2j =
@@ -11362,6 +11515,36 @@ mod tests {
             ),
             SegmentCheck::Blocked,
             "loaded .l2g2 region must block walk outside NavMesh"
+        );
+
+        // 1d. Hybrid fallback: register neighbor (21, 18) as `.l2j` in geodata_cache and verify
+        //     bots can cross (20, 18).l2g2 <-> (21, 18).l2j in both directions.
+        let mut l2j_idx = vec![0i32; 65_536];
+        let fz = 26i16.to_le_bytes();
+        let l2j_bytes = vec![0u8, fz[0], fz[1]];
+        l2j_idx[0] = 0;
+        let l2j_cache = Arc::new(Mutex::new(HashMap::new()));
+        l2j_cache.lock().unwrap().insert(
+            (21, 18),
+            Arc::new(l2_geodata_core::RegionData::new(l2j_idx, l2j_bytes).unwrap()),
+        );
+        l2g2_living.geodata_cache = Some(l2j_cache);
+        l2g2_living.available_geo_regions.insert((21, 18));
+        l2g2_living.sync_tick_geo_world();
+        assert!(l2g2_living.tick_geo_loaded.contains(&(21, 18)));
+        assert!(!l2g2_living.tick_geo_l2g2_loaded.contains(&(21, 18)));
+        assert_eq!(
+            check_bot_segment_with_world_and_l2g2(
+                l2g2_living.tick_geo_world.as_ref().unwrap(),
+                l2g2_living.tick_geo_l2g2.as_ref(),
+                &l2g2_living.available_geo_regions,
+                &l2g2_living.tick_geo_loaded,
+                Some(&barriers),
+                (32_900, 64, 26),
+                (33_100, 64, 26),
+            ),
+            SegmentCheck::Clear,
+            "fallback .l2j neighbor must be walkable in hybrid L2g2 mode"
         );
 
         // 2. drain_new_missing_regions reports each missing region once (non-vacuous).

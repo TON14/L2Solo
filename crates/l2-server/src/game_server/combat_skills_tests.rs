@@ -5059,12 +5059,14 @@ fn validate_position_underground_snap_and_guards() {
     assert_eq!(validate_locations(&pkts), vec![(5000, 5000, -300, 77)]);
     assert_eq!(player_position(&w).2, -300);
 
-    // Vehicle guard: vehicle_id > 0 skips underground snap.
+    // Vehicle guard: client-spoofed vehicle_id > 0 without an authoritative boat
+    // must NOT bypass underground snap (real boat passengers return early via
+    // `vehicles::validate_position_in_vehicle`).
     let _ = w.state.hot_world.set_position(w.player_id, 5000.0, 5000.0, -150.0);
     let mut out = Vec::new();
     rt.on_validate_position(&mut w.state, 1, 5000, 5000, -350, 77, 42, &mut out);
-    assert_eq!(validate_locations(&packets_of(&out)), vec![(5000, 5000, -350, 77)]);
-    assert_eq!(player_position(&w).2, -350);
+    assert_eq!(validate_locations(&packets_of(&out)), vec![(5000, 5000, -200, 77)]);
+    assert_eq!(player_position(&w).2, -200);
 
     // Water-zone guard: submerged coordinate inside water zone skips underground snap.
     let _ = w.state.hot_world.set_position(w.player_id, 500.0, 500.0, -150.0);
