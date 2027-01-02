@@ -1380,6 +1380,58 @@ fn validate_wyvern_step(
     Some((ex, ey, ez))
 }
 
+/// Surface-height margin passed to `walk_straight_floating_end` on shoreline
+/// `wet_ok` traces so unrounded `f32` beach heights that `geo.floor_z` rounds
+/// down to `<= sh` do not prematurely trip `trace_floating_region_server`'s
+/// `floor_z > sh - 0.5` cutoff (`0.5` `round()` + `0.5` `sh - 0.5` + `0.05`
+/// `f32` epsilon). Endpoints remain clamped to `<= sh_i`, so this never raises
+/// swimming height, and walls/cliffs (`normal[2] <= 0.5`) remain strictly blocked.
+const SHORE_FLOAT_SURFACE_EPS: f64 = 1.05;
+
+/// Returns `true` when `(mx, my)` at a shoreline transition lies in water
+/// rather than on dry ground strictly above `surface_server` (within
+/// [`l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z`]).
+///
+/// Uses a two-stage `floor_z` probe anchored to the water surface `sh_i`:
+/// 1. First probes `sh_i` (up to `sh_i + 32`), preserving under-pier water as
+///    wet when a seabed exists beneath an overhead pier deck.
+/// 2. Falls back to `sh_i + 96` (up to `sh_i + 128`) only when Stage 1 returns
+///    `None`, keeping high sloped beaches and dunes above `sh_i + 32` dry
+///    without latching onto overhead pier decks.
+#[inline]
+fn is_shore_sample_wet(
+    geo: &mut super::geodata::NativeGeodata,
+    water_zones: &[l2_world_data::zones::WaterZone],
+    mx: i32,
+    my: i32,
+    z_hint: i32,
+    allow_bridge: bool,
+    check_floor: bool,
+) -> bool {
+    let Some(sh) = query_water_surface_height(
+        geo,
+        water_zones,
+        mx,
+        my,
+        z_hint,
+        0,
+        allow_bridge,
+    ) else {
+        return false;
+    };
+    if !check_floor {
+        return true;
+    }
+    let sh_i = surface_to_i32(sh);
+    let floor = geo
+        .floor_z(mx, my, sh_i)
+        .or_else(|| geo.floor_z(mx, my, sh_i.saturating_add(96)));
+    floor.is_none_or(|fz| {
+        let fz_f = f64::from(fz);
+        fz_f <= sh || fz_f - sh > l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z
+    })
+}
+
 enum PartialWaterTrace {
     Reached((i32, i32, i32), bool),
     Clamped((i32, i32, i32), bool),
@@ -1410,6 +1462,7 @@ fn trace_partial_water_move(
         )
     };
     let horiz = (f64::from(dst.0 - cur.0)).hypot(f64::from(dst.1 - cur.1));
+    let check_floor = has_geo_from || has_geo_to;
     match (start_surface, end_surface) {
         (None, Some(end_sh)) => {
             let end_sh_i = surface_to_i32(end_sh);
@@ -1419,27 +1472,15 @@ fn trace_partial_water_move(
             for _ in 0..14 {
                 let mid = (lo + hi) * 0.5;
                 let (mx, my) = lerp_xy(mid);
-                let wet_here = if let Some(sh) = query_water_surface_height(
+                if is_shore_sample_wet(
                     geo,
                     water_zones,
                     mx,
                     my,
                     wet_dst_z,
-                    0,
                     allow_bridge_to_end,
+                    check_floor,
                 ) {
-                    if has_geo_from || has_geo_to {
-                        geo.floor_z(mx, my, wet_dst_z).is_none_or(|fz| {
-                            let fz_f = f64::from(fz);
-                            fz_f <= sh || fz_f - sh > l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z
-                        })
-                    } else {
-                        true
-                    }
-                } else {
-                    false
-                };
-                if wet_here {
                     hi = mid;
                 } else {
                     lo = mid;
@@ -1447,11 +1488,31 @@ fn trace_partial_water_move(
             }
             let (last_dry_x, last_dry_y) = lerp_xy(lo);
             let (first_wet_x, first_wet_y) = lerp_xy(hi);
+            let edge_dist = (f64::from(first_wet_x - last_dry_x))
+                .hypot(f64::from(first_wet_y - last_dry_y));
+            // Guarantee a non-degenerate transition edge (>= 1..2u past last_dry) so
+            // rounding collisions do not short-circuit the waterline ray check.
+            let (edge_wet_x, edge_wet_y) = if edge_dist >= 1.5 {
+                (first_wet_x, first_wet_y)
+            } else {
+                let rdx = f64::from(dst.0 - last_dry_x);
+                let rdy = f64::from(dst.1 - last_dry_y);
+                let rem = rdx.hypot(rdy);
+                if rem <= 2.0 {
+                    (dst.0, dst.1)
+                } else {
+                    let step = 2.0;
+                    (
+                        last_dry_x.saturating_add(f64_to_i32((rdx / rem * step).round())),
+                        last_dry_y.saturating_add(f64_to_i32((rdy / rem * step).round())),
+                    )
+                }
+            };
             let entry_sh = query_water_surface_height(
                 geo,
                 water_zones,
-                first_wet_x,
-                first_wet_y,
+                edge_wet_x,
+                edge_wet_y,
                 wet_dst_z,
                 0,
                 allow_bridge_to_end,
@@ -1480,33 +1541,30 @@ fn trace_partial_water_move(
                     return PartialWaterTrace::Clamped(dry_stop, false);
                 }
             }
-            // If stepping off a high pier/cliff above the waterline, verify no railing,
-            // wall, or closed door sits at the edge before descending into water.
-            let wet_start = if last_dry_floor <= entry_sh_i.saturating_add(32) {
-                (last_dry_x, last_dry_y, entry_sh_i)
-            } else {
-                let (edge_ok, _) = geo.walk_straight_floating_end(
-                    (last_dry_x, last_dry_y, last_dry_floor),
-                    (first_wet_x, first_wet_y, last_dry_floor),
-                    None,
-                );
-                if !edge_ok {
-                    let step_dist = (f64::from(last_dry_x - cur.0))
-                        .hypot(f64::from(last_dry_y - cur.1));
-                    if step_dist < 16.0 || geo.is_in_virtual_obstacle(last_dry_x, last_dry_y) {
-                        return PartialWaterTrace::Rejected;
-                    }
-                    return PartialWaterTrace::Clamped(
-                        (last_dry_x, last_dry_y, last_dry_floor),
-                        false,
-                    );
+            // Always verify no railing, wall, cliff, or closed door sits right at the
+            // waterline edge before entering the water volume.
+            let edge_z = last_dry_floor.max(entry_sh_i).saturating_add(16);
+            let (edge_ok, _) = geo.walk_straight_floating_end(
+                (last_dry_x, last_dry_y, edge_z),
+                (edge_wet_x, edge_wet_y, edge_z),
+                None,
+            );
+            if !edge_ok {
+                let step_dist = (f64::from(last_dry_x - cur.0))
+                    .hypot(f64::from(last_dry_y - cur.1));
+                if step_dist < 16.0 || geo.is_in_virtual_obstacle(last_dry_x, last_dry_y) {
+                    return PartialWaterTrace::Rejected;
                 }
-                (first_wet_x, first_wet_y, entry_sh_i)
-            };
+                return PartialWaterTrace::Clamped(
+                    (last_dry_x, last_dry_y, last_dry_floor),
+                    false,
+                );
+            }
+            let wet_start = (edge_wet_x, edge_wet_y, entry_sh_i);
             let (wet_ok, wet_stop) = geo.walk_straight_floating_end(
                 wet_start,
                 (dst.0, dst.1, wet_dst_z),
-                Some(end_sh.max(entry_sh)),
+                Some(end_sh.max(entry_sh) + SHORE_FLOAT_SURFACE_EPS),
             );
             let use_swim_speed = dry_dist < 16.0 || wet_dist > dry_dist;
             if !wet_ok {
@@ -1536,27 +1594,15 @@ fn trace_partial_water_move(
             for _ in 0..14 {
                 let mid = (lo + hi) * 0.5;
                 let (mx, my) = lerp_xy(mid);
-                let wet_here = if let Some(sh) = query_water_surface_height(
+                if is_shore_sample_wet(
                     geo,
                     water_zones,
                     mx,
                     my,
                     start_sh_i,
-                    0,
                     bridge_ok,
+                    check_floor,
                 ) {
-                    if has_geo_from || has_geo_to {
-                        geo.floor_z(mx, my, start_sh_i).is_none_or(|fz| {
-                            let fz_f = f64::from(fz);
-                            fz_f <= sh || fz_f - sh > l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z
-                        })
-                    } else {
-                        true
-                    }
-                } else {
-                    false
-                };
-                if wet_here {
                     lo = mid;
                 } else {
                     hi = mid;
@@ -1582,7 +1628,7 @@ fn trace_partial_water_move(
                 let (wet_ok, wet_stop) = geo.walk_straight_floating_end(
                     (cur.0, cur.1, start_eff_z),
                     (last_wet_x, last_wet_y, wet_exit_z),
-                    Some(start_sh.max(wet_exit_sh)),
+                    Some(start_sh.max(wet_exit_sh) + SHORE_FLOAT_SURFACE_EPS),
                 );
                 if !wet_ok {
                     let step_dist = (f64::from(wet_stop.0 - cur.0))
@@ -1594,7 +1640,7 @@ fn trace_partial_water_move(
                 }
             }
             let first_dry_floor = if has_geo_to {
-                geo.floor_z(first_dry_x, first_dry_y, dst.2)
+                geo.floor_z(first_dry_x, first_dry_y, end_cell_z)
                     .unwrap_or(end_cell_z)
             } else {
                 dst.2
@@ -1876,7 +1922,17 @@ pub(super) fn start_player_move_to(
     let in_water_zone = end_water_surface.is_some();
     let both_in_water = start_in_water_zone && in_water_zone;
     let clamp_to_end_l2j_surface = allow_bridge_to_end && both_in_water;
-    let effective_dst_z = end_water_surface.map_or(dst_z, |end_sh| dst_z.min(surface_to_i32(end_sh)));
+    let ez = end_water_surface.map_or(dst_z, |end_sh| dst_z.min(surface_to_i32(end_sh)));
+    let effective_dst_z = if end_uses_l2g2_water
+        && let Some(end_sh) = end_water_surface
+        && let Some(fz) = end_floor_z
+        && fz <= surface_to_i32(end_sh)
+        && (1..=L2G2_RAW_Z_SNAP_MAX_UP).contains(&(i64::from(fz) - i64::from(ez)))
+    {
+        fz
+    } else {
+        ez
+    };
     let start_effective_z =
         start_water_surface.map_or(cur_z, |start_sh| cur_z.min(surface_to_i32(start_sh)));
     let start_allow_bridge = start_wet_prev && state.geodata.uses_l2g2_format();
@@ -6702,5 +6758,1095 @@ mod tests {
         out.clear();
         runtime.on_validate_position(&mut state, 1, -83_255, 238_760, -3_758, 100, 0, &mut out);
         assert_eq!(packet_pos_xyz(&out, 1, 0x61), Some((-83_255, 238_760, -3_758)));
+    }
+
+    /// Builds a minimal `.l2g2` region with walkable `RNM1` quads plus optional
+    /// non-walkable `BVH`-only triangles (e.g., railings, walls, closed doors)
+    /// and a full-region `RWV1` water volume in raw UE2 coordinates.
+    fn build_test_l2g2_rwv1_region_with_walls(
+        rx: u8,
+        ry: u8,
+        origin_z: i32,
+        quads: &[(f32, f32, f32, f32, f32)],
+        extra_bvh_tris: &[[[f32; 3]; 3]],
+        water_min_raw_z: f32,
+        water_max_raw_z: f32,
+    ) -> Arc<super::geodata::L2g2Region> {
+        let crc32 = |bytes: &[u8]| -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        };
+        let wx = (i32::from(rx) - 20) * 32_768;
+        let wy = (i32::from(ry) - 18) * 32_768;
+        let wx_f = wx as f32;
+        let wy_f = wy as f32;
+        let mut tris: Vec<[[f32; 3]; 3]> =
+            Vec::with_capacity(quads.len() * 2 + extra_bvh_tris.len());
+        let mut min_b = [f32::INFINITY; 3];
+        let mut max_b = [f32::NEG_INFINITY; 3];
+        for &(x0, y0, x1, y1, z) in quads {
+            let p0 = [x0, y0, z];
+            let p1 = [x1, y0, z];
+            let p2 = [x1, y1, z];
+            let p3 = [x0, y1, z];
+            tris.push([p0, p1, p2]);
+            tris.push([p0, p2, p3]);
+        }
+        tris.extend_from_slice(extra_bvh_tris);
+        for tri in &tris {
+            for p in tri {
+                for a in 0..3 {
+                    min_b[a] = min_b[a].min(p[a]);
+                    max_b[a] = max_b[a].max(p[a]);
+                }
+            }
+        }
+
+        let mut bvh = Vec::new();
+        bvh.extend_from_slice(&((tris.len() * 3) as u32).to_le_bytes());
+        bvh.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+        bvh.extend_from_slice(&1u32.to_le_bytes());
+        bvh.extend_from_slice(&(0x02u32 | 0x04u32).to_le_bytes());
+        for c in min_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in max_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0.0f32.to_le_bytes());
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        for tri in &tris {
+            for p in tri {
+                for c in p {
+                    bvh.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        for i in 0..(tris.len() * 3) as u32 {
+            bvh.extend_from_slice(&i.to_le_bytes());
+        }
+        for c in min_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in max_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        bvh.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+
+        let n_quads = quads.len() as u32;
+        let mut nm = Vec::new();
+        nm.extend_from_slice(b"RNM1");
+        nm.extend_from_slice(&[1, rx, ry, 16, 2, 0]);
+        nm.extend_from_slice(&20u16.to_le_bytes());
+        nm.extend_from_slice(&46u16.to_le_bytes());
+        nm.extend_from_slice(&1u16.to_le_bytes());
+        nm.extend_from_slice(&(n_quads * 4).to_le_bytes());
+        nm.extend_from_slice(&n_quads.to_le_bytes());
+        nm.extend_from_slice(&(n_quads * 4).to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&n_quads.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        for &(x0, y0, x1, y1, z) in quads {
+            let zq = z.round() as i16;
+            for (px, py) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                let xc = ((px - wx_f) / 16.0).round() as u16;
+                let yc = ((py - wy_f) / 16.0).round() as u16;
+                nm.extend_from_slice(&xc.to_le_bytes());
+                nm.extend_from_slice(&yc.to_le_bytes());
+                nm.extend_from_slice(&zq.to_le_bytes());
+            }
+        }
+        for i in 0..=n_quads {
+            nm.extend_from_slice(&(i * 4).to_le_bytes());
+        }
+        for i in 0..(n_quads * 4) {
+            nm.extend_from_slice(&i.to_le_bytes());
+        }
+        for _ in 0..(n_quads * 4) {
+            nm.extend_from_slice(&u32::MAX.to_le_bytes());
+        }
+        for _ in 0..n_quads {
+            nm.extend_from_slice(&[0u8, 0, 0, 0]);
+        }
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&n_quads.to_le_bytes());
+        for i in 0..n_quads {
+            nm.extend_from_slice(&i.to_le_bytes());
+        }
+
+        let mut rwv1 = Vec::new();
+        rwv1.extend_from_slice(b"RWV1");
+        rwv1.extend_from_slice(&[1u8, rx, ry, 0]);
+        rwv1.extend_from_slice(&1u32.to_le_bytes());
+        rwv1.extend_from_slice(&0u32.to_le_bytes());
+        for v in [
+            wx_f,
+            wy_f,
+            water_min_raw_z,
+            wx_f + 32_768.0,
+            wy_f + 32_768.0,
+            water_max_raw_z,
+        ] {
+            rwv1.extend_from_slice(&v.to_le_bytes());
+        }
+        rwv1.extend_from_slice(&[0u8, 0, 0, 0]);
+        rwv1.extend_from_slice(&water_max_raw_z.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&4u32.to_le_bytes());
+        for [px, py] in [
+            [wx_f, wy_f],
+            [wx_f + 32_768.0, wy_f],
+            [wx_f + 32_768.0, wy_f + 32_768.0],
+            [wx_f, wy_f + 32_768.0],
+        ] {
+            rwv1.extend_from_slice(&px.to_le_bytes());
+            rwv1.extend_from_slice(&py.to_le_bytes());
+        }
+
+        let sections = [
+            (0x0002u16, 1u16, bvh),
+            (0x0003u16, 1u16, nm),
+            (0x0004u16, 0u16, rwv1),
+        ];
+        let dir_end = 64 + sections.len() * 24;
+        let mut cursor = dir_end;
+        let mut entries = Vec::new();
+        for (kind, flags, payload) in &sections {
+            let off = (cursor + 7) & !7;
+            entries.push((*kind, *flags, crc32(payload), off as u64, payload.len() as u32));
+            cursor = off + payload.len();
+        }
+        let mut out = vec![0u8; cursor];
+        for (e, (_, _, payload)) in entries.iter().zip(sections.iter()) {
+            let s = e.3 as usize;
+            out[s..s + payload.len()].copy_from_slice(payload);
+        }
+        let payload_crc = crc32(&out[dir_end..]);
+        for (i, e) in entries.iter().enumerate() {
+            let p = 64 + i * 24;
+            out[p..p + 2].copy_from_slice(&e.0.to_le_bytes());
+            out[p + 2..p + 4].copy_from_slice(&e.1.to_le_bytes());
+            out[p + 4..p + 8].copy_from_slice(&e.2.to_le_bytes());
+            out[p + 8..p + 16].copy_from_slice(&e.3.to_le_bytes());
+            out[p + 16..p + 20].copy_from_slice(&e.4.to_le_bytes());
+            out[p + 20..p + 24].copy_from_slice(&e.4.to_le_bytes());
+        }
+        out[0..4].copy_from_slice(b"L2G2");
+        out[4..6].copy_from_slice(&1u16.to_le_bytes());
+        out[10] = rx;
+        out[11] = ry;
+        out[14] = 16;
+        out[15] = 2;
+        out[16..18].copy_from_slice(&4500u16.to_le_bytes());
+        out[18..20].copy_from_slice(&46u16.to_le_bytes());
+        out[20..22].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        out[28..32].copy_from_slice(&payload_crc.to_le_bytes());
+        let total_len = out.len() as u64;
+        out[32..40].copy_from_slice(&total_len.to_le_bytes());
+        out[40..44].copy_from_slice(&wx.to_le_bytes());
+        out[44..48].copy_from_slice(&wy.to_le_bytes());
+        out[48..52].copy_from_slice(&origin_z.to_le_bytes());
+        out[52..56].copy_from_slice(&1u32.to_le_bytes());
+        let hcrc = crc32(&out[0..64]);
+        out[24..28].copy_from_slice(&hcrc.to_le_bytes());
+        Arc::new(super::geodata::L2g2Region::from_bytes(&out).expect("decode walled rwv1 l2g2"))
+    }
+
+    fn double_sided_x_wall_tris(
+        wall_x: f32,
+        y0: f32,
+        y1: f32,
+        z0: f32,
+        z1: f32,
+    ) -> [[[f32; 3]; 3]; 4] {
+        let p0 = [wall_x, y0, z0];
+        let p1 = [wall_x, y1, z0];
+        let p2 = [wall_x, y1, z1];
+        let p3 = [wall_x, y0, z1];
+        [
+            [p0, p1, p2],
+            [p0, p2, p3],
+            [p0, p2, p1],
+            [p0, p3, p2],
+        ]
+    }
+
+    fn has_action_failed(cmds: &[OutboundCmd]) -> bool {
+        cmds.iter().any(|cmd| {
+            matches!(cmd, OutboundCmd::Send(_, frame)
+                if unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x25))
+        })
+    }
+
+    #[test]
+    fn gentle_beach_server_and_raw_ue2_surface_and_bed_clicks() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("gentle_beach_clicks");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        let (run_spd, swim_spd) = {
+            let a = state.sessions[&1].actor.as_ref().unwrap();
+            (a.run_speed, a.swim_speed)
+        };
+        assert_ne!(run_spd, swim_spd);
+        // Sea raw -3780 -> server -3754.
+        // Low shore (y=240000..240400): raw -3766 -> srv -3740 (+14u <= sh_i + 32).
+        // High shore (y=240600..241000): raw -3732 -> srv -3706 (+48u > sh_i + 32).
+        // Gentle wading seabed (x=-85000..-84600): raw -3816 -> srv -3790 (depth 36u < 48u).
+        // Swim seabed (x=-84600..-84200): raw -3846 -> srv -3820 (depth 66u > 48u).
+        let region = build_test_l2g2_rwv1_region(
+            17,
+            25,
+            -4_682,
+            &[
+                (-85_504.0, 240_000.0, -85_000.0, 240_400.0, -3_766.0),
+                (-85_504.0, 240_600.0, -85_000.0, 241_000.0, -3_732.0),
+                (-85_000.0, 240_000.0, -84_600.0, 241_000.0, -3_816.0),
+                (-84_600.0, 240_000.0, -84_200.0, 241_000.0, -3_846.0),
+            ],
+            -4_780.0,
+            -3_780.0,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+
+        for (label, start_xyz, y) in [
+            ("low_shore", (-85_200.0, 240_200.0, -3_740.0), 240_200),
+            ("high_shore", (-85_200.0, 240_800.0, -3_706.0), 240_800),
+        ] {
+            for (click_label, dst_x, dst_z, expected_z, expected_spd) in [
+                ("wade_srv_surf", -84_900, -3_754, -3_754, run_spd),
+                ("wade_raw_surf", -84_900, -3_780, -3_780, run_spd),
+                ("wade_srv_bed", -84_900, -3_790, -3_790, run_spd),
+                ("wade_raw_bed", -84_900, -3_816, -3_790, run_spd),
+                ("swim_srv_surf", -84_400, -3_754, -3_754, swim_spd),
+                ("swim_raw_surf", -84_400, -3_780, -3_780, swim_spd),
+                ("swim_srv_bed", -84_400, -3_820, -3_820, swim_spd),
+                ("swim_raw_bed", -84_400, -3_846, -3_820, swim_spd),
+            ] {
+                {
+                    let s = state.sessions.get_mut(&1).unwrap();
+                    s.in_water = false;
+                    s.liquid_status = l2_geodata_core::LiquidStatus::Dry;
+                }
+                let _ = state.hot_world.set_position(pid, start_xyz.0, start_xyz.1, start_xyz.2);
+                let mut out = Vec::new();
+                assert!(
+                    start_player_move_to(
+                        &mut state,
+                        1,
+                        dst_x,
+                        y,
+                        dst_z,
+                        &runtime.world_data.water_zones,
+                        &mut out,
+                    ),
+                    "{label}/{click_label} should be accepted"
+                );
+                assert_eq!(
+                    first_move_dest(&out),
+                    Some((dst_x, y, expected_z)),
+                    "{label}/{click_label} dest mismatch"
+                );
+                assert_eq!(
+                    state.hot_world.get_entity(pid).unwrap().move_speed,
+                    expected_spd as f32,
+                    "{label}/{click_label} speed mismatch"
+                );
+            }
+        }
+
+        // Directly verify high-shore dry->wet does not collapse lo to 0.0 (dry_dist 200 > wet_dist 100).
+        match trace_partial_water_move(
+            &mut state.geodata,
+            &runtime.world_data.water_zones,
+            (-85_200, 240_800, -3_706),
+            -3_706,
+            (-84_900, 240_800, -3_754),
+            -3_790,
+            None,
+            Some(-3_754.0),
+            false,
+            true,
+            true,
+        ) {
+            PartialWaterTrace::Reached(end, swim) => {
+                assert_eq!(end, (-84_900, 240_800, -3_754));
+                assert!(!swim, "dry_dist=200 > wet_dist=100 must keep run speed until waterline");
+            }
+            _ => panic!("expected high-shore dry->wet trace to reach water"),
+        }
+    }
+
+    #[test]
+    fn shallow_wading_raw_ue2_surface_click_stays_wading_no_breath_bar() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("shallow_wading_raw");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        let run_spd = state.sessions[&1].actor.as_ref().unwrap().run_speed;
+        // Dry shore srv -3740, shallow wading bed raw -3792 -> srv -3766 (depth 12u < 18u vs sea -3754).
+        let region = build_test_l2g2_rwv1_region(
+            17,
+            25,
+            -4_682,
+            &[
+                (-85_504.0, 240_000.0, -85_000.0, 240_400.0, -3_766.0),
+                (-85_000.0, 240_000.0, -84_600.0, 240_400.0, -3_792.0),
+            ],
+            -4_780.0,
+            -3_780.0,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+
+        let _ = state.hot_world.set_position(pid, -85_100.0, 240_200.0, -3_740.0);
+        let mut out = Vec::new();
+        // RawUe2 surface click (-3780) is 14u below shallow seabed (-3766); Fix 4 clamps it up to -3766.
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -84_900,
+            240_200,
+            -3_780,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert_eq!(first_move_dest(&out), Some((-84_900, 240_200, -3_766)));
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, run_spd as f32);
+
+        out.clear();
+        sync_water_state(
+            &runtime.world_data,
+            &mut state,
+            1,
+            -84_900,
+            240_200,
+            -3_766,
+            1_000,
+            &mut out,
+        );
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::Wading
+        );
+        assert!(!state.sessions[&1].in_water);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+    }
+
+    #[test]
+    fn high_shore_wet_to_dry_swim_exit() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("high_shore_wet_to_dry");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        let swim_spd = state.sessions[&1].actor.as_ref().unwrap().swim_speed;
+        // High beach raw -3732 -> srv -3706 (sh_i + 48 > sh_i + 32, <= PLAYER_MOVE_GEO_MAX_Z_DIFF=64).
+        let region = build_test_l2g2_rwv1_region(
+            17,
+            25,
+            -4_682,
+            &[
+                (-85_504.0, 240_000.0, -85_000.0, 240_400.0, -3_732.0),
+                (-85_000.0, 240_000.0, -84_600.0, 240_400.0, -4_682.0),
+            ],
+            -4_780.0,
+            -3_780.0,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+
+        for (label, dst_z) in [("server_z", -3_706), ("raw_ue2_z", -3_732)] {
+            {
+                let s = state.sessions.get_mut(&1).unwrap();
+                s.in_water = true;
+                s.liquid_status = l2_geodata_core::LiquidStatus::SurfaceSwim;
+            }
+            let _ = state.hot_world.set_position(pid, -84_900.0, 240_200.0, -3_754.0);
+            let mut out = Vec::new();
+            assert!(
+                start_player_move_to(
+                    &mut state,
+                    1,
+                    -85_100,
+                    240_200,
+                    dst_z,
+                    &runtime.world_data.water_zones,
+                    &mut out,
+                ),
+                "{label} high-shore exit should succeed"
+            );
+            assert_eq!(first_move_dest(&out), Some((-85_100, 240_200, -3_706)));
+            assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, swim_spd as f32);
+
+            out.clear();
+            sync_water_state(
+                &runtime.world_data,
+                &mut state,
+                1,
+                -85_100,
+                240_200,
+                -3_706,
+                1_200,
+                &mut out,
+            );
+            assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Dry);
+            assert!(!state.sessions[&1].in_water);
+            assert!(setup_gauges_in(&out, 1).is_empty());
+        }
+    }
+
+    #[test]
+    fn shore_railing_wall_and_cliff_block_water_transitions() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("shore_blockers");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        let mut walls = Vec::new();
+        // Low-shore railing at x=-84999.0 (raw -3780..-3710 -> srv -3754..-3684).
+        walls.extend_from_slice(&double_sided_x_wall_tris(
+            -84_999.0, 240_000.0, 240_400.0, -3_780.0, -3_710.0,
+        ));
+        // High-shore railing at x=-84999.0 (raw -3726..-3666 -> srv -3700..-3640).
+        walls.extend_from_slice(&double_sided_x_wall_tris(
+            -84_999.0, 240_600.0, 241_000.0, -3_726.0, -3_666.0,
+        ));
+        let region = build_test_l2g2_rwv1_region_with_walls(
+            17,
+            25,
+            -4_682,
+            &[
+                // Low shore srv -3740 (with railing at x=-84999).
+                (-95_500.0, 240_000.0, -85_000.0, 240_400.0, -3_766.0),
+                // High shore srv -3700 (sh_i + 54, with railing at x=-84999).
+                (-85_504.0, 240_600.0, -85_000.0, 241_000.0, -3_726.0),
+                // Sheer cliff srv -3674 (sh_i + 80 > PLAYER_MOVE_GEO_MAX_Z_DIFF=64).
+                (-85_504.0, 241_200.0, -85_000.0, 241_600.0, -3_700.0),
+                // Open ocean seabed srv -4656 across all three lanes.
+                (-85_000.0, 240_000.0, -84_000.0, 241_600.0, -4_682.0),
+            ],
+            &walls,
+            -4_780.0,
+            -3_780.0,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+
+        // 1. Low-shore railing clamps when approaching from 50u back.
+        let _ = state.hot_world.set_position(pid, -85_050.0, 240_200.0, -3_740.0);
+        let mut out = Vec::new();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -84_850,
+            240_200,
+            -3_754,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        let clamped = first_move_dest(&out).expect("low railing should clamp");
+        assert!(clamped.0 <= -85_000 && clamped.2 == -3_740, "got {clamped:?}");
+
+        // 2. Low-shore railing rejects when starting <16u behind the railing.
+        let _ = state.hot_world.set_position(pid, -85_008.0, 240_200.0, -3_740.0);
+        out.clear();
+        assert!(!start_player_move_to(
+            &mut state,
+            1,
+            -84_850,
+            240_200,
+            -3_754,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert!(has_action_failed(&out));
+
+        // 3. Long-move (>9900u) cap call site also clamps at the waterline railing.
+        let _ = state.hot_world.set_position(pid, -94_500.0, 240_200.0, -3_740.0);
+        out.clear();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -84_200,
+            240_200,
+            -3_754,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        let long_clamped = first_move_dest(&out).expect("long move should clamp at railing");
+        assert!(long_clamped.0 <= -85_000 && long_clamped.2 == -3_740, "got {long_clamped:?}");
+
+        // 4. High-shore railing clamps on the high edge instead of stepping into water.
+        let _ = state.hot_world.set_position(pid, -85_050.0, 240_800.0, -3_700.0);
+        out.clear();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -84_850,
+            240_800,
+            -3_754,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        let high_clamped = first_move_dest(&out).expect("high railing should clamp");
+        assert!(high_clamped.0 <= -85_000 && high_clamped.2 == -3_700, "got {high_clamped:?}");
+
+        // 5. Sheer cliff (sh_i + 80 > 64) clamps in water during wet->dry exit.
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.in_water = true;
+            s.liquid_status = l2_geodata_core::LiquidStatus::SurfaceSwim;
+        }
+        let _ = state.hot_world.set_position(pid, -84_900.0, 241_400.0, -3_754.0);
+        out.clear();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -85_100,
+            241_400,
+            -3_674,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        let cliff_clamped = first_move_dest(&out).expect("sheer cliff should clamp in water");
+        assert!(
+            cliff_clamped.0 >= -85_000 && cliff_clamped.2 == -3_754,
+            "swimmer must not climb sheer cliff, got {cliff_clamped:?}"
+        );
+    }
+
+    #[test]
+    fn magic_shop_and_admin_buff_500_speed_preserve_movement_and_water() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("admin_buff_500_move");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        let now_ms = state.wall_clock.now_ms();
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.admin_buff_active = true;
+        }
+        let mut out = Vec::new();
+        super::super::effects::refresh_player_after_effect_change(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            1,
+            now_ms,
+            true,
+            &mut out,
+        );
+        let (run_spd, swim_spd) = {
+            let a = state.sessions[&1].actor.as_ref().unwrap();
+            (a.run_speed, a.swim_speed)
+        };
+        assert_eq!(run_spd, super::super::admin_buff::ADMIN_BUFF_RUN_SPEED);
+        assert_eq!(swim_spd, super::super::admin_buff::ADMIN_BUFF_SWIM_SPEED);
+
+        // 1. Magic Shop dry-land move with raw -26u click runs at 500 u/s, snaps to -3730, no breath bar.
+        let _ = state.hot_world.set_position(pid, -84_900.0, 240_937.0, -3_730.0);
+        out.clear();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -84_200,
+            240_937,
+            -3_755,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert_eq!(first_move_dest(&out), Some((-84_200, 240_937, -3_730)));
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, 500.0);
+
+        let _ = state.hot_world.step_movement(1.0, false);
+        let stepped = state.hot_world.get_entity(pid).unwrap();
+        assert!((stepped.x - (-84_400.0)).abs() < 1e-2, "expected 500u step, got x={}", stepped.x);
+
+        // Within 512u sqrt(STOP_MOVE_TOLERANCE_SQ): accepts raw -3755 at -84400 without rubberbanding or wetting.
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -84_400, 240_937, -3_755, 100, 0, &mut out);
+        assert_eq!(packet_pos_xyz(&out, 1, 0x61), Some((-84_400, 240_937, -3_730)));
+        assert!(!state.sessions[&1].in_water);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+
+        // 2. Dry beach -> deep ocean under .adminbuff stays at 500 u/s and enters SurfaceSwim cleanly.
+        let _ = state.hot_world.set_position(pid, -85_250.0, 240_937.0, -3_740.0);
+        out.clear();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -86_000,
+            240_937,
+            -3_754,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert_eq!(first_move_dest(&out), Some((-86_000, 240_937, -3_754)));
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, 500.0);
+
+        out.clear();
+        sync_water_state(
+            &runtime.world_data,
+            &mut state,
+            1,
+            -86_000,
+            240_937,
+            -3_754,
+            now_ms + 500,
+            &mut out,
+        );
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::SurfaceSwim);
+        assert!(state.sessions[&1].in_water);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+    }
+
+    #[test]
+    fn under_pier_wet_to_dry_stays_wet_under_overhead_deck() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("under_pier_wet_to_dry");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        // Mirrors p4246 (deck raw -3685 -> srv -3659, +95u above sea -3754) and
+        // p4280 (deck raw -3675.76 -> srv -3649.76, +104u above sea -3754) over seabed -3854.
+        let region = build_test_l2g2_rwv1_region(
+            17,
+            25,
+            -4_682,
+            &[
+                // Dry beach srv -3740.
+                (-85_504.0, 240_000.0, -85_000.0, 240_800.0, -3_766.0),
+                // Under-pier seabed srv -3854.
+                (-85_000.0, 240_000.0, -84_400.0, 240_800.0, -3_880.0),
+                // Overhead pier deck p4246 (raw -3685.02 -> srv -3659.02).
+                (-84_960.0, 240_000.0, -84_700.0, 240_400.0, -3_685.02),
+                // Overhead pier deck p4280 (raw -3675.76 -> srv -3649.76).
+                (-84_960.0, 240_400.0, -84_700.0, 240_800.0, -3_675.76),
+            ],
+            -4_780.0,
+            -3_780.0,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+
+        for (label, y) in [("p4246", 240_200), ("p4280", 240_600)] {
+            assert!(
+                is_shore_sample_wet(
+                    &mut state.geodata,
+                    &runtime.world_data.water_zones,
+                    -84_800,
+                    y,
+                    -3_754,
+                    false,
+                    true,
+                ),
+                "{label} under-pier sample must stay wet via Stage 1 seabed hit"
+            );
+            {
+                let s = state.sessions.get_mut(&1).unwrap();
+                s.in_water = true;
+                s.liquid_status = l2_geodata_core::LiquidStatus::SurfaceSwim;
+            }
+            let _ = state.hot_world.set_position(pid, -84_600.0, y as f32, -3_754.0);
+            let mut out = Vec::new();
+            assert!(
+                start_player_move_to(
+                    &mut state,
+                    1,
+                    -85_100,
+                    y,
+                    -3_740,
+                    &runtime.world_data.water_zones,
+                    &mut out,
+                ),
+                "{label} swim exit under pier should reach dry beach"
+            );
+            assert_eq!(first_move_dest(&out), Some((-85_100, y, -3_740)));
+        }
+    }
+
+    #[test]
+    fn synthetic_dune_above_sh_plus_32_stays_dry_in_shore_trace() {
+        let (_tmp, runtime, _char_id) = setup_magic_shop_l2g2_runtime("synthetic_dune");
+        let mut state = runtime.state.lock().unwrap();
+        // Inland shore srv -3720 (sh_i + 34), stepped dune -3696 (sh_i + 58) -> crest -3674
+        // (sh_i + 80, <= 128; each step <= 24u so walk_straight_end climbs cleanly), seabed -4656.
+        let region = build_test_l2g2_rwv1_region(
+            17,
+            25,
+            -4_682,
+            &[
+                (-85_300.0, 240_000.0, -85_100.0, 240_400.0, -3_746.0),
+                (-85_100.0, 240_000.0, -85_050.0, 240_400.0, -3_722.0),
+                (-85_050.0, 240_000.0, -85_000.0, 240_400.0, -3_700.0),
+                (-85_000.0, 240_000.0, -84_600.0, 240_400.0, -4_682.0),
+            ],
+            -4_780.0,
+            -3_780.0,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+
+        for (x, label) in [(-85_075, "mid_slope"), (-85_025, "crest")] {
+            assert!(
+                !is_shore_sample_wet(
+                    &mut state.geodata,
+                    &runtime.world_data.water_zones,
+                    x,
+                    240_200,
+                    -3_754,
+                    false,
+                    true,
+                ),
+                "dune {label} must stay dry via Stage 2 fallback"
+            );
+        }
+        // Inland (-85150, -3720) across dune (-85100..-85000, -3696/-3674) to ocean (-84900, -3754):
+        // dry_dist=150 > wet_dist=100, so lo must NOT collapse to 0.0 (use_swim_speed == false).
+        match trace_partial_water_move(
+            &mut state.geodata,
+            &runtime.world_data.water_zones,
+            (-85_150, 240_200, -3_720),
+            -3_720,
+            (-84_900, 240_200, -3_754),
+            -4_656,
+            None,
+            Some(-3_754.0),
+            false,
+            true,
+            true,
+        ) {
+            PartialWaterTrace::Reached(end, swim) => {
+                assert_eq!(end, (-84_900, 240_200, -3_754));
+                assert!(!swim, "dune must remain dry so lo stays at -85000 (dry_dist=150 > wet_dist=100)");
+            }
+            PartialWaterTrace::Clamped(stop, swim) => {
+                panic!("expected trace across synthetic dune to reach ocean, got Clamped({stop:?}, {swim})")
+            }
+            PartialWaterTrace::Rejected => {
+                panic!("expected trace across synthetic dune to reach ocean, got Rejected")
+            }
+        }
+        // wet->dry heading toward the dune crest (-3674 = sh_i + 80 > 64) keeps the dune dry
+        // and clamps in water at its ocean edge instead of swimming onto it.
+        match trace_partial_water_move(
+            &mut state.geodata,
+            &runtime.world_data.water_zones,
+            (-84_900, 240_200, -3_754),
+            -4_656,
+            (-85_025, 240_200, -3_674),
+            -3_674,
+            Some(-3_754.0),
+            None,
+            false,
+            true,
+            true,
+        ) {
+            PartialWaterTrace::Clamped(stop, swim) => {
+                assert!(stop.0 >= -85_000 && stop.2 == -3_754 && swim, "got ({stop:?}, {swim})");
+            }
+            _ => panic!("expected wet->dry into high dune to clamp at ocean edge"),
+        }
+    }
+
+    #[test]
+    fn lerp_xy_rounding_edge_executes_non_degenerate_waterline_check() {
+        let (_tmp, runtime, _char_id) = setup_magic_shop_l2g2_runtime("lerp_xy_edge");
+        let mut state = runtime.state.lock().unwrap();
+        let make_overhang_region = |with_railing: bool| {
+            let walls = if with_railing {
+                double_sided_x_wall_tris(-84_999.0, 240_000.0, 240_400.0, -3_780.0, -3_660.0)
+                    .to_vec()
+            } else {
+                Vec::new()
+            };
+            // High dry dock srv -3700 (sh_i + 54) ends at x=-85000 while seabed srv -4656 extends
+            // under the edge (-85000.5). At x=-85000, Stage 1 probes sh_i+32 (-3722 < -3700) and
+            // hits seabed -4656 -> wet=true, so binary search keeps lo=0.0 and lerp_xy(lo)==lerp_xy(hi).
+            build_test_l2g2_rwv1_region_with_walls(
+                17,
+                25,
+                -4_682,
+                &[
+                    (-85_504.0, 240_000.0, -85_000.0, 240_400.0, -3_726.0),
+                    (-85_000.5, 240_000.0, -84_600.0, 240_400.0, -4_682.0),
+                ],
+                &walls,
+                -4_780.0,
+                -3_780.0,
+            )
+        };
+
+        // 1. With railing at x=-84999 (between last_dry=-85000 and edge_wet=-84998):
+        //    proves edge_wet advances non-degenerately and edge_ok ray check executes.
+        state
+            .geodata
+            .register_test_l2g2_region(17, 25, make_overhang_region(true));
+        assert!(
+            is_shore_sample_wet(
+                &mut state.geodata,
+                &runtime.world_data.water_zones,
+                -85_000,
+                240_200,
+                -3_754,
+                false,
+                true,
+            ),
+            "setup precondition: x=-85000 must read wet under Stage 1 so lo==0 and lerp_xy(lo)==lerp_xy(hi)"
+        );
+        assert!(matches!(
+            trace_partial_water_move(
+                &mut state.geodata,
+                &runtime.world_data.water_zones,
+                (-85_000, 240_200, -3_700),
+                -3_700,
+                (-84_800, 240_200, -3_754),
+                -4_656,
+                None,
+                Some(-3_754.0),
+                false,
+                true,
+                true,
+            ),
+            PartialWaterTrace::Rejected
+        ));
+        // Tiny remaining distance (rem == 2.0) also hits railing without overshoot/div-by-zero.
+        assert!(matches!(
+            trace_partial_water_move(
+                &mut state.geodata,
+                &runtime.world_data.water_zones,
+                (-85_000, 240_200, -3_700),
+                -3_700,
+                (-84_998, 240_200, -3_754),
+                -4_656,
+                None,
+                Some(-3_754.0),
+                false,
+                true,
+                true,
+            ),
+            PartialWaterTrace::Rejected
+        ));
+
+        // 2. Without railing on identical geometry: both normal and rem==2.0 reach destination.
+        state
+            .geodata
+            .register_test_l2g2_region(17, 25, make_overhang_region(false));
+        assert!(matches!(
+            trace_partial_water_move(
+                &mut state.geodata,
+                &runtime.world_data.water_zones,
+                (-85_000, 240_200, -3_700),
+                -3_700,
+                (-84_800, 240_200, -3_754),
+                -4_656,
+                None,
+                Some(-3_754.0),
+                false,
+                true,
+                true,
+            ),
+            PartialWaterTrace::Reached((-84_800, 240_200, -3_754), true)
+        ));
+        assert!(matches!(
+            trace_partial_water_move(
+                &mut state.geodata,
+                &runtime.world_data.water_zones,
+                (-85_000, 240_200, -3_700),
+                -3_700,
+                (-84_998, 240_200, -3_754),
+                -4_656,
+                None,
+                Some(-3_754.0),
+                false,
+                true,
+                true,
+            ),
+            PartialWaterTrace::Reached((-84_998, 240_200, -3_754), true)
+        ));
+    }
+
+    #[test]
+    fn seabed_raw_z_snap_dz_33_and_37_negative_controls() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("seabed_dz_33_37");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        let run_spd = state.sessions[&1].actor.as_ref().unwrap().run_speed;
+        // Dry shore srv -3740, wading seabed raw -3816 -> srv -3790 (depth 36u vs sea -3754).
+        let region = build_test_l2g2_rwv1_region(
+            17,
+            25,
+            -4_682,
+            &[
+                (-85_504.0, 240_000.0, -85_000.0, 240_400.0, -3_766.0),
+                (-85_000.0, 240_000.0, -84_600.0, 240_400.0, -3_816.0),
+            ],
+            -4_780.0,
+            -3_780.0,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+
+        // dz=33 (<= L2G2_RAW_Z_SNAP_MAX_UP=36): RNM1 miss fallback returns fz=-3790 and Fix 4 clamps up.
+        let _ = state.hot_world.set_position(pid, -85_100.0, 240_200.0, -3_740.0);
+        let mut out = Vec::new();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -84_900,
+            240_200,
+            -3_823,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert_eq!(first_move_dest(&out), Some((-84_900, 240_200, -3_790)));
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, run_spd as f32);
+
+        // dz=37 (> L2G2_RAW_Z_SNAP_MAX_UP=36): Fix 4 does NOT clamp, stand_point_walkable rejects.
+        let _ = state.hot_world.set_position(pid, -85_100.0, 240_200.0, -3_740.0);
+        out.clear();
+        assert!(!start_player_move_to(
+            &mut state,
+            1,
+            -84_900,
+            240_200,
+            -3_827,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert!(has_action_failed(&out));
+    }
+
+    #[test]
+    fn gentle_slope_rounding_band_exits_and_enters_without_premature_clamp() {
+        let (_tmp, runtime, _char_id) = setup_magic_shop_l2g2_runtime("gentle_slope_rounding_band");
+        let mut state = runtime.state.lock().unwrap();
+        // Sea raw -3779.993164 -> srv -3753.993164 (sh_i = -3754).
+        // Shelf at raw -3779.60 -> srv -3753.60 (inside [sh - 0.4, sh + 0.4]):
+        // `geo.floor_z` rounds -3753.60 to -3754 (wet), while unrounded -3753.60
+        // exceeds both `sh - 0.5` (-3754.493) and `(sh + 0.55) - 0.5` (-3753.943).
+        // Second lane (y=240600..241000) adds a waterline railing to prove walls still block.
+        let walls = double_sided_x_wall_tris(
+            -84_980.0, 240_600.0, 241_000.0, -3_790.0, -3_700.0,
+        );
+        let region = build_test_l2g2_rwv1_region_with_walls(
+            17,
+            25,
+            -4_682,
+            &[
+                // Lane 1 (open): dry beach srv -3740, rounding-band shelf srv -3753.60, seabed srv -3854.
+                (-85_400.0, 240_000.0, -85_100.0, 240_400.0, -3_766.0),
+                (-85_100.0, 240_000.0, -84_960.0, 240_400.0, -3_779.60),
+                (-84_960.0, 240_000.0, -84_600.0, 240_400.0, -3_880.0),
+                // Lane 2 (railing at x=-84980): identical rounding-band shelf.
+                (-85_400.0, 240_600.0, -85_100.0, 241_000.0, -3_766.0),
+                (-85_100.0, 240_600.0, -84_960.0, 241_000.0, -3_779.60),
+                (-84_960.0, 240_600.0, -84_600.0, 241_000.0, -3_880.0),
+            ],
+            &walls,
+            -4_779.993_164_062_5,
+            -3_779.993_164_062_5,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+        let sea_sh = -3_753.993_164_062_5_f64;
+
+        // Precondition: shelf rounds to -3754 so is_shore_sample_wet reads wet=true.
+        assert_eq!(state.geodata.floor_z(-85_020, 240_200, -3_754), Some(-3_754));
+        assert!(is_shore_sample_wet(
+            &mut state.geodata,
+            &runtime.world_data.water_zones,
+            -85_020,
+            240_200,
+            -3_754,
+            false,
+            true,
+        ));
+
+        // 1. Open wet->dry exits fully onto dry beach without clamping inside the rounding band.
+        match trace_partial_water_move(
+            &mut state.geodata,
+            &runtime.world_data.water_zones,
+            (-84_700, 240_200, -3_754),
+            -3_854,
+            (-85_200, 240_200, -3_740),
+            -3_740,
+            Some(sea_sh),
+            None,
+            false,
+            true,
+            true,
+        ) {
+            PartialWaterTrace::Reached(end, swim) => {
+                assert_eq!(end, (-85_200, 240_200, -3_740));
+                assert!(swim);
+            }
+            PartialWaterTrace::Clamped(stop, swim) => {
+                panic!("wet->dry clamped prematurely at ({stop:?}, {swim})")
+            }
+            PartialWaterTrace::Rejected => panic!("wet->dry unexpectedly rejected"),
+        }
+
+        // 2. Open dry->wet enters fully across the rounding band without clamping on step 1.
+        match trace_partial_water_move(
+            &mut state.geodata,
+            &runtime.world_data.water_zones,
+            (-85_200, 240_200, -3_740),
+            -3_740,
+            (-84_700, 240_200, -3_754),
+            -3_854,
+            None,
+            Some(sea_sh),
+            false,
+            true,
+            true,
+        ) {
+            PartialWaterTrace::Reached(end, swim) => {
+                assert_eq!(end, (-84_700, 240_200, -3_754));
+                assert!(swim);
+            }
+            PartialWaterTrace::Clamped(stop, swim) => {
+                panic!("dry->wet clamped prematurely at ({stop:?}, {swim})")
+            }
+            PartialWaterTrace::Rejected => panic!("dry->wet unexpectedly rejected"),
+        }
+
+        // 3. Negative control: railing (normal[2] <= 0.5) inside the shelf still blocks both ways.
+        match trace_partial_water_move(
+            &mut state.geodata,
+            &runtime.world_data.water_zones,
+            (-84_700, 240_800, -3_754),
+            -3_854,
+            (-85_200, 240_800, -3_740),
+            -3_740,
+            Some(sea_sh),
+            None,
+            false,
+            true,
+            true,
+        ) {
+            PartialWaterTrace::Clamped(stop, swim) => {
+                assert!(stop.0 >= -84_980 && swim, "wet->dry must stop east of railing, got ({stop:?}, {swim})");
+            }
+            other => panic!("expected wet->dry clamp at railing, got {}", matches!(other, PartialWaterTrace::Reached(..))),
+        }
+        match trace_partial_water_move(
+            &mut state.geodata,
+            &runtime.world_data.water_zones,
+            (-85_200, 240_800, -3_740),
+            -3_740,
+            (-84_700, 240_800, -3_754),
+            -3_854,
+            None,
+            Some(sea_sh),
+            false,
+            true,
+            true,
+        ) {
+            PartialWaterTrace::Clamped(stop, _) => {
+                assert!(stop.0 <= -84_980, "dry->wet must stop west of railing, got {stop:?}");
+            }
+            other => panic!("expected dry->wet clamp at railing, got {}", matches!(other, PartialWaterTrace::Reached(..))),
+        }
     }
 }
