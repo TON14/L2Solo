@@ -15,7 +15,7 @@
 use std::sync::{Arc, Mutex};
 
 use l2_c4_protocol::game_responses::{encode_action_failed, encode_speak};
-use l2_c4_rules_core::{MAX_CAST_SPD, MAX_CRIT_RATE, MAX_MAGIC_CRIT_PERMILLE, MAX_PATK_SPD, MAX_RUN_SPD};
+use l2_c4_rules_core::{MAX_CAST_SPD, MAX_CRIT_RATE, MAX_MAGIC_CRIT_PERMILLE, MAX_PATK_SPD};
 use l2_hot_combat_core::{calc_atk_spd_multiplier, PlayerCombatStats};
 use l2_hot_world_core::FLAG_ALIVE;
 use l2_sim_clock::SimClock;
@@ -46,10 +46,13 @@ pub(super) const ADMIN_BUFF_STATE_OFF: &str = "OFF";
 pub(super) const ADMIN_BUFF_COLOR_ON: &str = "00FF00";
 pub(super) const ADMIN_BUFF_COLOR_OFF: &str = "FF6666";
 
-/// Safe C4 client/server movement and speed ceilings (zero rubberband, zero overflow).
-pub(super) const ADMIN_BUFF_RUN_SPEED: i32 = MAX_RUN_SPD;
-pub(super) const ADMIN_BUFF_WALK_SPEED: i32 = MAX_RUN_SPD;
-pub(super) const ADMIN_BUFF_SWIM_SPEED: i32 = MAX_RUN_SPD;
+/// Admin Buff movement speed (bypasses the canonical 250 C4 run cap strictly while
+/// `admin_buff_active` is true; equal run/walk/swim keeps `swim_wire == active_base`
+/// with zero rounding loss and leaves >1.0s headroom inside the 512u validation tolerance).
+/// Combat attack and cast speeds remain within canonical C4 ceilings.
+pub(super) const ADMIN_BUFF_RUN_SPEED: i32 = 500;
+pub(super) const ADMIN_BUFF_WALK_SPEED: i32 = 500;
+pub(super) const ADMIN_BUFF_SWIM_SPEED: i32 = 500;
 pub(super) const ADMIN_BUFF_ATK_SPD: i32 = MAX_PATK_SPD;
 pub(super) const ADMIN_BUFF_CAST_SPD: i32 = MAX_CAST_SPD;
 
@@ -118,7 +121,7 @@ pub(super) fn apply_admin_buff_vitals(
     )
 }
 
-/// Applies Admin Buff combat and speed overrides strictly within safe C4 caps.
+/// Applies Admin Buff combat overrides within safe C4 caps and sets lifted movement speeds.
 pub(super) fn apply_admin_buff_combat_stats(combat: &mut PlayerCombatStats, tmpl_atk_spd: f64) {
     combat.p_atk = boost_floor_clamped(combat.p_atk, ADMIN_BUFF_P_ATK, ADMIN_BUFF_STAT_CAP);
     combat.m_atk = boost_floor_clamped(combat.m_atk, ADMIN_BUFF_M_ATK, ADMIN_BUFF_STAT_CAP);
@@ -302,6 +305,7 @@ pub(super) fn handle_command_admin_buff(
 mod tests {
     use super::*;
     use l2_c4_protocol::PacketReader;
+    use l2_c4_rules_core::MAX_RUN_SPD;
     use l2_hot_combat_core::{EffectKind, SELF_PACKET_LIMIT};
 
     use super::super::admin::tests::{setup_runtime, spawn_player};
@@ -345,6 +349,68 @@ mod tests {
         let mut r = PacketReader::new(pkt);
         let _oid = r.read_d().expect("oid");
         r.read_s().expect("html")
+    }
+
+    fn decode_user_info_movement(pkt: &[u8]) -> (i32, i32, i32, i32, f64) {
+        assert_eq!(pkt.first().copied(), Some(0x04), "expected UserInfo 0x04");
+        let mut r = PacketReader::new(pkt);
+        for _ in 0..5 {
+            let _ = r.read_d().expect("loc/boat/char_id");
+        }
+        let _ = r.read_s().expect("name");
+        for _ in 0..16 {
+            let _ = r.read_d().expect("race..sp");
+        }
+        let _ = r.read_d().expect("cur_load");
+        let _ = r.read_d().expect("max_load");
+        let _ = r.read_d().expect("0x28");
+        for _ in 0..32 {
+            let _ = r.read_d().expect("paperdoll");
+        }
+        for _ in 0..12 {
+            let _ = r.read_d().expect("p_atk..karma");
+        }
+        let run = r.read_d().expect("run");
+        let walk = r.read_d().expect("walk");
+        let swim_run = r.read_d().expect("swim_run");
+        let swim_walk = r.read_d().expect("swim_walk");
+        for _ in 0..4 {
+            let _ = r.read_d().expect("fl/fly speeds");
+        }
+        let move_mult = r.read_f().expect("move_mult");
+        (run, walk, swim_run, swim_walk, move_mult)
+    }
+
+    fn decode_char_info_movement(pkt: &[u8]) -> (i32, i32, i32, i32, f64) {
+        assert_eq!(pkt.first().copied(), Some(0x03), "expected CharInfo 0x03");
+        let mut r = PacketReader::new(pkt);
+        for _ in 0..5 {
+            let _ = r.read_d().expect("loc/boat/actor_id");
+        }
+        let _ = r.read_s().expect("name");
+        for _ in 0..20 {
+            let _ = r.read_d().expect("race..karma");
+        }
+        let run = r.read_d().expect("run");
+        let walk = r.read_d().expect("walk");
+        let swim_run = r.read_d().expect("swim_run");
+        let swim_walk = r.read_d().expect("swim_walk");
+        for _ in 0..4 {
+            let _ = r.read_d().expect("fl/fly speeds");
+        }
+        let move_mult = r.read_f().expect("move_mult");
+        (run, walk, swim_run, swim_walk, move_mult)
+    }
+
+    fn decode_validate_location(pkt: &[u8]) -> (i32, i32, i32, i32, i32) {
+        assert_eq!(pkt.first().copied(), Some(0x61), "expected ValidateLocation 0x61");
+        let mut r = PacketReader::new(pkt);
+        let oid = r.read_d().expect("oid");
+        let x = r.read_d().expect("x");
+        let y = r.read_d().expect("y");
+        let z = r.read_d().expect("z");
+        let head = r.read_d().expect("head");
+        (oid, x, y, z, head)
     }
 
     #[derive(Debug, PartialEq)]
@@ -449,6 +515,7 @@ mod tests {
         runtime.on_html_link(&mut state, 1, "admin-toggle-buff", &mut out);
         assert!(state.sessions[&1].admin_buff_active);
         let p1_pkts = packets_for(&out, 1);
+        let p2_pkts = packets_for(&out, 2);
         let abn_on = decode_abnormal_entries(
             p1_pkts.iter().find(|p| p[0] == 0x7f).expect("AbnormalStatusUpdate ON"),
         );
@@ -456,7 +523,7 @@ mod tests {
         assert!(p1_pkts.iter().any(|p| p[0] == 0x04), "UserInfo 0x04 ON");
         assert!(p1_pkts.iter().any(|p| p[0] == 0x0e), "StatusUpdate 0x0e ON");
         assert!(
-            packets_for(&out, 2).iter().any(|p| p[0] == 0x03),
+            p2_pkts.iter().any(|p| p[0] == 0x03),
             "CharInfo 0x03 broadcast to AOI viewer ON"
         );
         let html_on = decode_npc_html(
@@ -474,12 +541,12 @@ mod tests {
         assert!(html_main_on.contains("Admin Buff: ON (Toggle ON/OFF)"));
         assert!(html_main_on.contains("color=\"00FF00\">ON</font>"));
 
-        // Verify boosted stats + full vitals restore + exact swim wire match.
+        // Verify boosted stats + full vitals restore + exact UserInfo/CharInfo swim wire match.
         let on_snap = capture_snapshot(&state, 1, p1);
         let hot_on = state.hot_world.get_entity(p1 as u32).unwrap();
-        assert_eq!(on_snap.run_speed, MAX_RUN_SPD);
-        assert_eq!(on_snap.walk_speed, MAX_RUN_SPD);
-        assert_eq!(on_snap.swim_speed, MAX_RUN_SPD);
+        assert_eq!(on_snap.run_speed, ADMIN_BUFF_RUN_SPEED);
+        assert_eq!(on_snap.walk_speed, ADMIN_BUFF_WALK_SPEED);
+        assert_eq!(on_snap.swim_speed, ADMIN_BUFF_SWIM_SPEED);
         assert_eq!(on_snap.atk_spd, MAX_PATK_SPD);
         assert_eq!(on_snap.cast_spd, MAX_CAST_SPD);
         assert_eq!(on_snap.p_atk, ADMIN_BUFF_P_ATK);
@@ -499,33 +566,22 @@ mod tests {
         assert_eq!(on_snap.mp_regen, ADMIN_BUFF_MP_REGEN_PER_S);
         assert_eq!(on_snap.cp_regen, ADMIN_BUFF_CP_REGEN_PER_S);
 
-        // Check UserInfo swim_speed * move_mult == 250 (within integer rounding).
+        // Check UserInfo (0x04) and CharInfo (0x03) emit exact run/swim speed == 500 via move_mult.
         let ui_pkt = p1_pkts.iter().find(|p| p[0] == 0x04).expect("UserInfo ON");
-        let mut r = PacketReader::new(ui_pkt);
-        for _ in 0..5 {
-            let _ = r.read_d().unwrap(); // loc_x, loc_y, loc_z, boat_id, char_id
-        }
-        let _ = r.read_s().unwrap(); // name
-        for _ in 0..16 {
-            let _ = r.read_d().unwrap(); // race..sp
-        }
-        let _ = r.read_d().unwrap(); // cur_load
-        let _ = r.read_d().unwrap(); // max_load
-        let _ = r.read_d().unwrap(); // 0x28
-        for _ in 0..32 {
-            let _ = r.read_d().unwrap(); // paperdoll
-        }
-        for _ in 0..14 {
-            let _ = r.read_d().unwrap(); // p_atk..walk_speed (atk_spd repeated in C4)
-        }
-        let swim_run = r.read_d().unwrap();
-        let _swim_walk = r.read_d().unwrap();
-        let _fl_run = r.read_d().unwrap();
-        let _fl_walk = r.read_d().unwrap();
-        let _fl2_run = r.read_d().unwrap();
-        let _fl2_walk = r.read_d().unwrap();
-        let move_mult = r.read_f().unwrap();
-        assert!((f64::from(swim_run) * move_mult - f64::from(MAX_RUN_SPD)).abs() <= 2.0);
+        let (ui_run, ui_walk, ui_swim_run, ui_swim_walk, ui_mult) =
+            decode_user_info_movement(ui_pkt);
+        let p1_view = state.sessions[&1].actor.as_ref().unwrap();
+        assert_eq!((ui_run, ui_walk), (p1_view.base_run_speed, p1_view.base_walk_speed));
+        assert_eq!(ui_swim_run, ui_run);
+        assert_eq!(ui_swim_walk, ui_run);
+        assert!((f64::from(ui_run) * ui_mult - f64::from(ADMIN_BUFF_RUN_SPEED)).abs() < 1e-6);
+        assert!((f64::from(ui_swim_run) * ui_mult - f64::from(ADMIN_BUFF_SWIM_SPEED)).abs() < 1e-6);
+
+        let ci_pkt = p2_pkts.iter().find(|p| p[0] == 0x03).expect("CharInfo ON");
+        let (ci_run, ci_walk, ci_swim_run, ci_swim_walk, ci_mult) =
+            decode_char_info_movement(ci_pkt);
+        assert_eq!((ci_run, ci_walk, ci_swim_run, ci_swim_walk), (ui_run, ui_walk, ui_swim_run, ui_swim_walk));
+        assert!((ci_mult - ui_mult).abs() < 1e-12);
 
         // Toggle OFF via bypass -> 0 icons, exact baseline restored, vitals clamped to restored max.
         out.clear();
@@ -863,5 +919,176 @@ mod tests {
         runtime.on_appeared(&mut state, 1, &mut out);
         assert!(!state.sessions[&1].admin_buff_active, "relog must start with Admin Buff OFF");
         assert_eq!(capture_snapshot(&state, 1, p1), baseline);
+    }
+
+    #[test]
+    fn speed_500_moves_and_validates_without_clamping_while_non_admin_stays_c4_capped() {
+        let (_dir, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let p1 = spawn_baseline(&runtime, &mut state, 1, "spd1", "SpeedAdmin");
+        let p2 = spawn_baseline(&runtime, &mut state, 2, "spd2", "SpeedNormal");
+        state.sessions.get_mut(&1).unwrap().known_actors.insert(p2);
+        state.sessions.get_mut(&2).unwrap().known_actors.insert(p1);
+        state.sessions.get_mut(&1).unwrap().gm_duty = true;
+
+        let now_ms = state.wall_clock.now_ms();
+        let make_speed_buff = |seq: u64| ActiveEffect {
+            key: "test_mega_speed".to_string(),
+            id: 9901,
+            level: 1,
+            name: "Mega Speed".to_string(),
+            kind: EffectKind::Buff,
+            category: "buff".to_string(),
+            stack_family: Some("test_mega_speed".to_string()),
+            stack_order: 1.0,
+            dispellable: true,
+            toggle: false,
+            stats: vec![("runSpdAdd".to_string(), 300.0)],
+            conditional_stats: Vec::new(),
+            bool_stats: Vec::new(),
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: 0,
+            source_playable: false,
+            expires_at_ms: Some(now_ms + 600_000),
+            sequence: seq,
+        };
+        state.sessions.get_mut(&1).unwrap().effects.push(make_speed_buff(1));
+        state.sessions.get_mut(&2).unwrap().effects.push(make_speed_buff(2));
+
+        // Non-admin stays strictly capped at canonical C4 MAX_RUN_SPD (250) in UserInfo and CharInfo.
+        let mut out = Vec::new();
+        super::super::effects::refresh_player_after_effect_change(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            2,
+            now_ms,
+            true,
+            &mut out,
+        );
+        let p2_view = state.sessions[&2].actor.as_ref().unwrap();
+        assert_eq!(p2_view.run_speed, MAX_RUN_SPD);
+        assert!(p2_view.walk_speed <= MAX_RUN_SPD);
+        let p2_ui = packets_for(&out, 2).into_iter().find(|p| p[0] == 0x04).expect("p2 UserInfo");
+        let p2_ci = packets_for(&out, 1).into_iter().find(|p| p[0] == 0x03).expect("p2 CharInfo");
+        let (p2_ui_run, p2_ui_walk, p2_ui_swim, p2_ui_swim_w, p2_ui_mult) =
+            decode_user_info_movement(&p2_ui);
+        let (p2_ci_run, p2_ci_walk, p2_ci_swim, p2_ci_swim_w, p2_ci_mult) =
+            decode_char_info_movement(&p2_ci);
+        let expected_capped_mult = f64::from(MAX_RUN_SPD) / f64::from(p2_ui_run);
+        assert!((p2_ui_mult - expected_capped_mult).abs() < 1e-9);
+        assert_eq!(p2_ui_swim, (50.0 / expected_capped_mult).round() as i32);
+        assert_eq!(p2_ui_swim_w, p2_ui_swim);
+        assert_eq!(
+            (p2_ci_run, p2_ci_walk, p2_ci_swim, p2_ci_swim_w),
+            (p2_ui_run, p2_ui_walk, p2_ui_swim, p2_ui_swim_w)
+        );
+        assert!((p2_ci_mult - p2_ui_mult).abs() < 1e-12);
+
+        // Admin Buff player starts capped at 250 while OFF.
+        out.clear();
+        super::super::effects::refresh_player_after_effect_change(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            1,
+            now_ms,
+            true,
+            &mut out,
+        );
+        assert_eq!(state.sessions[&1].actor.as_ref().unwrap().run_speed, MAX_RUN_SPD);
+
+        // Toggle ON -> run/walk/swim lifted to 500; CharInfo and UserInfo match.
+        out.clear();
+        runtime.on_speak(&mut state, 1, CHAT_ALL, ".adminbuff".to_string(), None, &mut out);
+        assert!(state.sessions[&1].admin_buff_active);
+        let p1_on = state.sessions[&1].actor.as_ref().unwrap();
+        assert_eq!(p1_on.run_speed, ADMIN_BUFF_RUN_SPEED);
+        assert_eq!(p1_on.walk_speed, ADMIN_BUFF_WALK_SPEED);
+        assert_eq!(p1_on.swim_speed, ADMIN_BUFF_SWIM_SPEED);
+
+        // Walking gait also scales move_mult and swim_wire to exact 500 effective speed.
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.walking = true;
+        }
+        out.clear();
+        super::super::effects::refresh_player_after_effect_change(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            1,
+            now_ms,
+            true,
+            &mut out,
+        );
+        let w_ui = packets_for(&out, 1).into_iter().find(|p| p[0] == 0x04).expect("walk UserInfo");
+        let w_ci = packets_for(&out, 2).into_iter().find(|p| p[0] == 0x03).expect("walk CharInfo");
+        let (_w_run, w_walk, w_swim, w_swim_w, w_mult) = decode_user_info_movement(&w_ui);
+        let (_cw_run, _cw_walk, cw_swim, cw_swim_w, cw_mult) = decode_char_info_movement(&w_ci);
+        assert_eq!(w_swim, w_walk);
+        assert_eq!(w_swim_w, w_walk);
+        assert!((f64::from(w_walk) * w_mult - f64::from(ADMIN_BUFF_WALK_SPEED)).abs() < 1e-6);
+        assert!((f64::from(w_swim) * w_mult - f64::from(ADMIN_BUFF_SWIM_SPEED)).abs() < 1e-6);
+        assert_eq!((cw_swim, cw_swim_w), (w_swim, w_swim_w));
+        assert!((cw_mult - w_mult).abs() < 1e-12);
+
+        // Back to running gait: verify MoveToLocation, step_movement, and ValidatePosition at 500 u/s.
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.pending_appear = None;
+            s.teleport_pending_until_ms = 0;
+            s.falling_until_ms = 0;
+            s.in_water = false;
+            s.walking = false;
+            if let Some(a) = s.actor.as_mut() {
+                a.walking = false;
+            }
+        }
+        let _ = state.hot_world.set_position(p1 as u32, 83400.0, 147943.0, -3404.0);
+        out.clear();
+        runtime.on_move_to_location(&mut state, 1, 84400, 147943, -3404, &mut out);
+        let moving = state.hot_world.get_entity(p1 as u32).unwrap();
+        assert_eq!(moving.move_speed, ADMIN_BUFF_RUN_SPEED as f32);
+        let _ = state.hot_world.step_movement(1.0, false);
+        let stepped = state.hot_world.get_entity(p1 as u32).unwrap();
+        assert!((stepped.x - 83900.0).abs() < 1e-2, "expected 500u step, got x={}", stepped.x);
+
+        // ValidatePosition accepts the 500u-moved position and +400u lag offset within 512u tolerance.
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 83900, 147943, -3404, 0, 0, &mut out);
+        let vp_pkt = packets_for(&out, 1).into_iter().find(|p| p[0] == 0x61).expect("ValidateLocation");
+        let (_oid, vx, vy, vz, _head) = decode_validate_location(&vp_pkt);
+        assert_eq!((vx, vy, vz), (83900, 147943, -3404));
+
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 84300, 147943, -3404, 0, 0, &mut out);
+        let vp_lag = packets_for(&out, 1).into_iter().find(|p| p[0] == 0x61).expect("ValidateLocation lag");
+        let (_oid, lx, ly, lz, _head) = decode_validate_location(&vp_lag);
+        assert_eq!((lx, ly, lz), (84300, 147943, -3404));
+
+        // Swim movement also runs at 500 u/s when in water.
+        state.sessions.get_mut(&1).unwrap().in_water = true;
+        out.clear();
+        runtime.on_move_to_location(&mut state, 1, 84900, 147943, -3404, &mut out);
+        assert_eq!(state.hot_world.get_entity(p1 as u32).unwrap().move_speed, ADMIN_BUFF_SWIM_SPEED as f32);
+        let _ = state.hot_world.step_movement(0.5, false);
+        let swum = state.hot_world.get_entity(p1 as u32).unwrap();
+        assert!((swum.x - 84550.0).abs() < 1e-2, "expected 250u swim half-second step, got x={}", swum.x);
+
+        // Toggle OFF restores canonical C4 250 cap even with the +300 runSpdAdd buff still active.
+        out.clear();
+        runtime.on_speak(&mut state, 1, CHAT_ALL, ".adminbuff".to_string(), None, &mut out);
+        assert!(!state.sessions[&1].admin_buff_active);
+        let p1_off = state.sessions[&1].actor.as_ref().unwrap();
+        assert_eq!(p1_off.run_speed, MAX_RUN_SPD);
+        assert!(p1_off.walk_speed <= MAX_RUN_SPD);
+        assert_eq!(p1_off.swim_speed, 50);
+        let off_ui = packets_for(&out, 1).into_iter().find(|p| p[0] == 0x04).expect("off UserInfo");
+        let (off_run, _off_walk, off_swim, _off_swim_w, off_mult) = decode_user_info_movement(&off_ui);
+        let off_expected_mult = f64::from(MAX_RUN_SPD) / f64::from(off_run);
+        assert!((off_mult - off_expected_mult).abs() < 1e-9);
+        assert_eq!(off_swim, (50.0 / off_expected_mult).round() as i32);
     }
 }
