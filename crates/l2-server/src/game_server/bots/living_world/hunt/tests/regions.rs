@@ -310,6 +310,96 @@ fn remote_replacement_has_a_real_trip_and_skips_the_second_unsafe_field() {
     }
 }
 
+// Both fields offer the same easy monster. The more profitable one only
+// spawns packs that this hunter cannot pull, the other also offers singles.
+fn solo_pack_routes() -> LivingWorld {
+    use crate::game_server::bots::hunting_spots::Pulls;
+    let mut l = refusing_party(false);
+    l.parties.clear();
+    l.bots.truncate(1);
+    l.bots[0].party_id = None;
+    l.index_parties();
+    let mut pack = l.spots[2].clone();
+    pack.key = format!("native_spot_{MOB}_0");
+    pack.npc_exp = 1000.;
+    pack.habitat.pulls = Some(Arc::new(Pulls {
+        weights: vec![(1., 0.), (12., 1.)],
+        mean: 12.,
+    }));
+    let mut mixed = pack.clone();
+    mixed.key = format!("native_spot_{MOB}_1");
+    mixed.habitat.field += 1;
+    mixed.x += 1000;
+    mixed.npc_exp = 100.;
+    mixed.habitat.pulls = Some(Arc::new(Pulls {
+        weights: vec![(1., 0.5), (12., 0.5)],
+        mean: 6.5,
+    }));
+    l.spots = vec![pack, mixed];
+    l.hunt_index = HuntingSpots::build(&l.spots, 78);
+    l
+}
+
+#[test]
+fn solo_safety_skips_an_impossible_pack_and_accepts_a_mixed_field() {
+    let mut l = solo_pack_routes();
+    let b = &l.bots[0];
+    let unfiltered = l.hunt_index.safer(&l.spots, world(), b, 6000, |_| true).unwrap();
+    assert_eq!(unfiltered.key, l.spots[0].key);
+    l.resolve_hunts(world(), &SimulationConfig::default(), 6000, false);
+    assert_eq!(l.bots[0].spot_id, l.spots[1].key);
+    assert_eq!(l.bots[0].activity, "traveling");
+    assert_eq!(l.work.declined_groups, 0);
+}
+
+#[test]
+fn forced_solo_departure_regenerates_mana_until_a_pack_is_possible() {
+    use crate::game_server::bots::hunting_spots::Ground;
+    let mut l = team_at_level(&[12], 55);
+    let mut field = solo_pack_routes().spots.pop().unwrap();
+    field.habitat.ground = Ground::default();
+    l.spots = vec![field];
+    l.hunt_index = HuntingSpots::build(&l.spots, 78);
+    let b = &mut l.bots[0];
+    b.ground = Ground::for_area("catacomb_test", 70, 80);
+    b.mp = 0.;
+    assert!(b.must_leave_ground());
+    let regen = b.profile.as_ref().unwrap().mp_regen
+        * l2_stat_core::regen_state_multiplier(false, false);
+    let cfg = SimulationConfig::default();
+    l.resolve_hunts(world(), &cfg, 6000, false);
+    assert_eq!(l.work.ground_waits, 1);
+    assert!((l.bots[0].mp - 5. * regen).abs() < 1e-6);
+    l.resolve_hunts(world(), &cfg, 6000, false);
+    assert!((l.bots[0].mp - 5. * regen).abs() < 1e-6);
+    for step in 1..=120 {
+        l.resolve_hunts(world(), &cfg, 6000 + step * RESOLVE_MS, false);
+        if l.bots[0].errand.is_some() {
+            break;
+        }
+    }
+    let b = &l.bots[0];
+    assert_eq!(b.activity, "traveling");
+    assert_eq!(b.spot_id, l.spots[0].key);
+    assert_eq!((b.kills, b.kill_progress), (0, 0.));
+    assert_eq!(l.work.attacks, 0);
+}
+
+#[test]
+fn forced_solo_departure_cannot_reselect_a_refused_pack_as_fallback() {
+    let mut l = solo_pack_routes();
+    l.spots.truncate(1);
+    l.hunt_index = HuntingSpots::build(&l.spots, 78);
+    l.earning_index = Default::default();
+    l.leave_ground(world(), 0, 6000);
+    assert_eq!(l.work.ground_waits, 1);
+    assert!(l.bots[0].errand.is_none());
+    l.spots[0].habitat.pulls = None;
+    l.leave_ground(world(), 0, 11000);
+    assert_eq!(l.bots[0].spot_id, l.spots[0].key);
+    assert!(l.bots[0].errand.is_some());
+}
+
 #[test]
 fn an_absent_peer_or_player_command_defers_the_search_and_does_not_reassign_the_party() {
     let mut l = refusing_party(false);

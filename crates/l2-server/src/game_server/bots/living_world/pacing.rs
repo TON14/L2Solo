@@ -594,7 +594,9 @@ impl LivingWorld {
             } else if b.hunt.is_none()
                 && b.mob_max_hp > 1.
                 && !grounds::earning::commanded(b)
-                && let Some(s) = self.hunt_index.safer(&self.spots, world, b, now_ms)
+                && let Some(s) = self.hunt_index.safer(
+                    &self.spots, world, b, now_ms, self.solo_pull_filter(world, b, now_ms),
+                )
             {
                 self.bots[slot].reject_income_field(now_ms);
                 economy::travel_to_field(&mut self.bots[slot], s, now_ms);

@@ -337,6 +337,7 @@ impl HuntingSpots {
         world: &LoadedWorldData,
         bot: &BotState,
         now: i64,
+        can_pull: impl Fn(&BotSpot) -> bool,
     ) -> Option<&'a BotSpot> {
         let p = bot.profile.as_deref()?;
         let current = world.npc_templates.get(&bot.mob_id)?;
@@ -397,7 +398,9 @@ impl HuntingSpots {
                 );
                 let walking = (spot.spacing - p.attack_range).max(0.) / p.run_speed.max(1.);
                 let value = exp / (seconds + walking + 0.45 + danger * 30.);
-                if value > score {
+                // The estimate above prices one mob. Only travel if the
+                // encounter resolver can actually start a pull here.
+                if value > score && can_pull(spot) {
                     best = Some(spot);
                     score = value;
                 }

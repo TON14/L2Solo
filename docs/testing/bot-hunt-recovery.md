@@ -17,6 +17,14 @@ appears in the history. The next optional income search waits for a combat
 outcome, twelve minutes of hunting on arrival, or thirty minutes since the
 rejection, whichever comes first.
 
+For a solo hunter cycling between fields, compare the spot IDs and kills
+across arrivals. When choosing a safer field or a fallback, the hunter
+checks whether combat would accept at least one possible group size there.
+A field with both singles and large packs can still qualify. If a hunter
+must leave but lacks mana for any route, it regenerates at the standing
+rate while waiting. Combat checks again on arrival because resources may
+have changed during travel.
+
 The map exposes current reasons in `blockers`. Bot details expose
 `recoveryHistory` when present. The same records persist in
 `bot_life_state.statsJson.nativeRecovery`, newest first. Compare the saved
