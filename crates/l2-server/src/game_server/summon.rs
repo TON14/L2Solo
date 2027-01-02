@@ -12,7 +12,7 @@ use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_attack, encode_console_text, encode_delete_ob,
     encode_magic_skill_launched, encode_move_to_pawn, encode_pet_delete, encode_pet_status_show,
     encode_pickup_item, encode_ride, encode_skill_started, encode_speak, encode_status_update,
-    encode_stop_move, encode_walk_and_run, ConsoleParam,
+    encode_stop_move, encode_validate_location, encode_walk_and_run, ConsoleParam,
 };
 use l2_cold_world_core::hit_rules::calc_heal_amount;
 use l2_hot_combat_core::{
@@ -2191,6 +2191,11 @@ pub(super) fn apply_transfer_pain(
 }
 
 /// Clears mount state without needing a store handle (used on death / forced dismount).
+///
+/// For Wyvern mounts, resolves safe landing via `siege::resolve_wyvern_dismount_landing`:
+/// always clears the mount, relocates to verified nearby ground via `ValidateLocation(0x61)`
+/// on `Relocate`, and falls back to the nearest town respawn point via
+/// `TeleportToLocation(0x28)` on `Deny` so death never leaves a corpse stranded on a roof.
 pub(super) fn force_dismount_if_mounted(
     state: &mut WorldState,
     conn_id: u64,
@@ -2204,7 +2209,11 @@ pub(super) fn force_dismount_if_mounted(
     }) else {
         return false;
     };
-    let _ = mount_npc_id;
+    let wyvern_plan = if mount_npc_id == l2_siege_core::rules::WYVERN_NPC_ID {
+        super::siege::resolve_wyvern_dismount_landing(state, conn_id)
+    } else {
+        None
+    };
     if let Some(s) = state.sessions.get_mut(&conn_id) {
         s.mount_npc_id = 0;
         s.mounted_pet_control_item_id = None;
@@ -2214,6 +2223,50 @@ pub(super) fn force_dismount_if_mounted(
     }
     let ride_pkt = encode_ride(char_id as i32, false, 0);
     broadcast_to_player_and_viewers(state, conn_id, &ride_pkt, outbound);
+    if let Some(plan) = wyvern_plan {
+        match plan.outcome {
+            super::geodata::DismountOutcome::Allow { .. } => {}
+            super::geodata::DismountOutcome::Relocate { x, y, z, .. } => {
+                let rx = f64_to_i32(f64::from(x.round()));
+                let ry = f64_to_i32(f64::from(y.round()));
+                let rz = f64_to_i32(f64::from(z.round()));
+                super::siege::apply_wyvern_relocation(
+                    state,
+                    None,
+                    conn_id,
+                    plan.char_id,
+                    plan.head,
+                    (rx, ry, rz),
+                );
+                let val_pkt = encode_validate_location(plan.char_id as i32, rx, ry, rz, plan.head);
+                broadcast_to_player_and_viewers(state, conn_id, &val_pkt, outbound);
+            }
+            super::geodata::DismountOutcome::Deny => {
+                if let Some((px, py, pz)) = plan.pos {
+                    let dest = l2_world_data::restart::respawn_coords(px, py, Some(pz));
+                    super::siege::apply_wyvern_relocation(
+                        state,
+                        None,
+                        conn_id,
+                        plan.char_id,
+                        plan.head,
+                        (dest.loc_x, dest.loc_y, dest.loc_z),
+                    );
+                    super::teleport::begin_outbound_teleport(
+                        state,
+                        conn_id,
+                        plan.char_id,
+                        dest.loc_x,
+                        dest.loc_y,
+                        dest.loc_z,
+                        plan.head,
+                        false,
+                        outbound,
+                    );
+                }
+            }
+        }
+    }
     true
 }
 

@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 l2-geodata-verified = { path = "../l2-geodata-verified" }
 l2-spatial-core = { path = "../l2-spatial-core" }
+l2g2-core = { path = "../l2g2-core" }
 
 [lints]
 workspace = true

@@ -1954,7 +1954,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use l2_c4_protocol::door_packets::{encode_door_info, encode_door_status_update};
-use l2_c4_protocol::game_responses::{encode_action_failed, encode_delete_ob, encode_ride};
+use l2_c4_protocol::game_responses::{encode_action_failed, encode_delete_ob, encode_ride, encode_speak};
 use l2_clan_core::lifecycle::{
     CLAN_PRIV_CS_DISMISS, CLAN_PRIV_CS_OPEN_DOOR, CLAN_PRIV_CS_OTHER_RIGHTS,
 };
@@ -5650,41 +5650,135 @@ enum CastleServiceRole {
     WyvernManager,
 }
 
-/// Clears active Wyvern mount state and broadcasts dismount `Ride(0x86)` on player death.
+/// Outcome of a living player's Wyvern dismount attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WyvernDismountResult {
+    /// Player was not in-world or not mounted on a Wyvern.
+    NotMounted,
+    /// Player dismounted cleanly (in place or relocated to safe nearby ground).
+    Dismounted,
+    /// No safe landing spot exists within search range; player remains mounted.
+    Denied,
+}
+
+/// Resolved landing plan shared by living and death Wyvern dismount paths.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct WyvernDismountPlan {
+    pub char_id: i64,
+    pub head: i32,
+    pub pos: Option<(i32, i32, i32)>,
+    pub outcome: super::geodata::DismountOutcome,
+}
+
+/// Resolves the safe landing decision for an in-world player mounted on a Wyvern.
+/// Returns `None` when the player is not in-world, has no actor, or is not riding a Wyvern.
+pub(super) fn resolve_wyvern_dismount_landing(
+    state: &mut WorldState,
+    conn_id: u64,
+) -> Option<WyvernDismountPlan> {
+    let (char_id, head) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.phase != ConnPhase::InWorld || s.mount_npc_id != WYVERN_NPC_ID {
+            return None;
+        }
+        let actor = s.actor.as_ref()?;
+        Some((actor.char_id, actor.head))
+    })?;
+    let pos = state.hot_world.get_entity(char_id as u32).map(|snap| {
+        (
+            super::f64_to_i32(f64::from(snap.x)),
+            super::f64_to_i32(f64::from(snap.y)),
+            super::f64_to_i32(f64::from(snap.z)),
+        )
+    });
+    let outcome = match pos {
+        Some((x, y, z)) => state.geodata.safe_dismount_landing(x, y, z),
+        None => super::geodata::DismountOutcome::Allow {
+            z: 0.0,
+            tag: super::geodata::SurfaceTag::Walkable,
+        },
+    };
+    Some(WyvernDismountPlan {
+        char_id,
+        head,
+        pos,
+        outcome,
+    })
+}
+
+/// Updates world/AoI/committed position after a verified Wyvern dismount relocation.
+pub(super) fn apply_wyvern_relocation(
+    state: &mut WorldState,
+    store: Option<&Arc<Mutex<WorldStore>>>,
+    conn_id: u64,
+    char_id: i64,
+    head: i32,
+    (rx, ry, rz): (i32, i32, i32),
+) {
+    let entity_id = char_id as u32;
+    let _ = state.hot_world.stop_movement(entity_id);
+    let _ = state
+        .hot_world
+        .set_position(entity_id, rx as f32, ry as f32, rz as f32);
+    state
+        .aoi_grid
+        .upsert(entity_id, f64::from(rx), f64::from(ry));
+    state.last_committed_pos.insert(char_id, (rx, ry, rz));
+    if let Some(session) = state.sessions.get_mut(&conn_id)
+        && let Some(actor) = session.actor.as_mut()
+    {
+        actor.seated = false;
+    }
+    if let Some(store_arc) = store
+        && let Ok(mut st) = store_arc.lock()
+    {
+        let _ = st.record_location(char_id, rx, ry, rz, head, true);
+    }
+}
+
+/// Clears active Wyvern mount state on player death via the death-safe dismount path
+/// (relocates to verified ground or falls back to nearest town respawn on `Deny`).
 pub(super) fn on_player_died(
     state: &mut WorldState,
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let _ = try_dismount_wyvern(state, conn_id, outbound);
+    let _ = super::summon::force_dismount_if_mounted(state, conn_id, outbound);
 }
 
-/// Dismounts an active Wyvern via `ActionUse(0x26)` and broadcasts `Ride(0x86)`.
-pub(super) fn try_dismount_wyvern(
-    state: &mut WorldState,
-    conn_id: u64,
-    outbound: &mut Vec<OutboundCmd>,
-) -> bool {
-    try_dismount_wyvern_with_refresh(None, state, conn_id, 0, outbound)
-}
-
-/// Dismounts an active Wyvern, broadcasts `Ride(0x86)`, and refreshes mounted
-/// speed/stats (`UserInfo`/`CharInfo`) when `refresh` is provided.
+/// Dismounts an active Wyvern after checking `safe_dismount_landing`, broadcasts
+/// `Ride(0x86)`, relocates via `TeleportToLocation(0x28)` on `Relocate`, or keeps
+/// the player mounted with a system message on `Deny`.
 pub(super) fn try_dismount_wyvern_with_refresh(
     refresh: Option<(&LoadedWorldData, &Arc<Mutex<WorldStore>>)>,
     state: &mut WorldState,
     conn_id: u64,
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
-) -> bool {
-    let Some(char_id) = state.sessions.get(&conn_id).and_then(|s| {
-        if s.phase != ConnPhase::InWorld || s.mount_npc_id != WYVERN_NPC_ID {
-            return None;
-        }
-        s.actor.as_ref().map(|a| a.char_id)
-    }) else {
-        return false;
+) -> WyvernDismountResult {
+    let Some(plan) = resolve_wyvern_dismount_landing(state, conn_id) else {
+        return WyvernDismountResult::NotMounted;
     };
+    let relocate_to = match plan.outcome {
+        super::geodata::DismountOutcome::Allow { .. } => None,
+        super::geodata::DismountOutcome::Relocate { x, y, z, .. } => Some((
+            super::f64_to_i32(f64::from(x.round())),
+            super::f64_to_i32(f64::from(y.round())),
+            super::f64_to_i32(f64::from(z.round())),
+        )),
+        super::geodata::DismountOutcome::Deny => {
+            let msg = encode_speak(
+                0,
+                10,
+                "",
+                "You cannot dismount your Wyvern here. Fly to open ground first.",
+            );
+            queue_send(&mut state.sessions, conn_id, &msg, outbound);
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return WyvernDismountResult::Denied;
+        }
+    };
+
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.mount_npc_id = 0;
         session.mounted_pet_control_item_id = None;
@@ -5692,14 +5786,37 @@ pub(super) fn try_dismount_wyvern_with_refresh(
             actor.mount_npc_id = 0;
         }
     }
-    let pkt = encode_ride(char_id as i32, false, 0);
+    if let Some((rx, ry, rz)) = relocate_to {
+        apply_wyvern_relocation(
+            state,
+            refresh.map(|(_, store)| store),
+            conn_id,
+            plan.char_id,
+            plan.head,
+            (rx, ry, rz),
+        );
+    }
+    let pkt = encode_ride(plan.char_id as i32, false, 0);
     super::broadcast_to_player_and_viewers(state, conn_id, &pkt, outbound);
     if let Some((world_data, store)) = refresh {
         super::effects::refresh_player_after_effect_change(
             world_data, store, state, conn_id, now_ms, true, outbound,
         );
     }
-    true
+    if let Some((rx, ry, rz)) = relocate_to {
+        super::teleport::begin_outbound_teleport(
+            state,
+            conn_id,
+            plan.char_id,
+            rx,
+            ry,
+            rz,
+            plan.head,
+            false,
+            outbound,
+        );
+    }
+    WyvernDismountResult::Dismounted
 }
 
 fn render_wyvern_manager_html(castle_id: u32, mounted: bool, msg: &str) -> String {
@@ -7120,18 +7237,37 @@ pub(super) fn chamberlain_bypass(
             return;
         }
         "wyvern_dismount" => {
-            if !try_dismount_wyvern_with_refresh(
+            match try_dismount_wyvern_with_refresh(
                 Some((&runtime.world_data, &runtime.store)),
                 state,
                 conn_id,
                 state.wall_clock.now_ms(),
                 outbound,
             ) {
-                castle_service_fail(state, conn_id, npc_obj, "You are not riding a Wyvern.", outbound);
-                return;
+                WyvernDismountResult::Dismounted => {
+                    let html =
+                        render_wyvern_manager_html(castle_id, false, "You dismounted the Wyvern.");
+                    send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
+                }
+                WyvernDismountResult::Denied => {
+                    castle_service_fail(
+                        state,
+                        conn_id,
+                        npc_obj,
+                        "You cannot dismount your Wyvern here. Fly to open ground first.",
+                        outbound,
+                    );
+                }
+                WyvernDismountResult::NotMounted => {
+                    castle_service_fail(
+                        state,
+                        conn_id,
+                        npc_obj,
+                        "You are not riding a Wyvern.",
+                        outbound,
+                    );
+                }
             }
-            let html = render_wyvern_manager_html(castle_id, false, "You dismounted the Wyvern.");
-            send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
             return;
         }
         _ => {
@@ -8902,7 +9038,16 @@ mod tests {
         assert_eq!(state.sessions[&1].mount_npc_id, WYVERN_NPC_ID);
         assert_eq!(state.sessions[&1].mounted_pet_control_item_id, Some(bugle_id));
         assert!(extract_opcodes(&out, 1).contains(&0x86));
-        assert!(try_dismount_wyvern_with_refresh(Some((&runtime.world_data, &runtime.store)), &mut state, 1, 0, &mut out));
+        assert_eq!(
+            try_dismount_wyvern_with_refresh(
+                Some((&runtime.world_data, &runtime.store)),
+                &mut state,
+                1,
+                0,
+                &mut out,
+            ),
+            WyvernDismountResult::Dismounted
+        );
         assert_eq!(state.sessions[&1].mount_npc_id, 0);
         assert_eq!(state.sessions[&1].mounted_pet_control_item_id, None);
     }
@@ -11667,5 +11812,355 @@ mod tests {
             .sum();
         assert_eq!(adena_after_disable, 9_000);
         assert_eq!(state.sim.castle_regen_cache.get(&1).map(|c| c.hp_pct), Some(0));
+    }
+
+    fn test_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// Minimal pure-safe `L2G2 v1.0` container encoder for in-process `l2-server` tests.
+    fn build_synthetic_server_l2g2(
+        rx: u8,
+        ry: u8,
+        tris: &[[[f32; 3]; 3]],
+        quads: &[(u16, u16, u16, u16, i16, u8)],
+        connected_prefix: usize,
+    ) -> Arc<super::super::geodata::L2g2Region> {
+        let mut min_b = [f32::INFINITY; 3];
+        let mut max_b = [f32::NEG_INFINITY; 3];
+        let mut bvh = Vec::new();
+        bvh.extend_from_slice(&((tris.len() * 3) as u32).to_le_bytes());
+        bvh.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+        bvh.extend_from_slice(&1u32.to_le_bytes());
+        bvh.extend_from_slice(&(0x02u32 | 0x04u32).to_le_bytes()); // F32 verts + F32 nodes
+        for tri in tris {
+            for p in tri {
+                for a in 0..3 {
+                    min_b[a] = min_b[a].min(p[a]);
+                    max_b[a] = max_b[a].max(p[a]);
+                }
+            }
+        }
+        if tris.is_empty() {
+            min_b = [0.0, 0.0, 0.0];
+            max_b = [1.0, 1.0, 1.0];
+        }
+        for c in min_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in max_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0.0f32.to_le_bytes());
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        for tri in tris {
+            for p in tri {
+                for c in p {
+                    bvh.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        for i in 0..tris.len() {
+            let base = (i * 3) as u32;
+            bvh.extend_from_slice(&base.to_le_bytes());
+            bvh.extend_from_slice(&(base + 1).to_le_bytes());
+            bvh.extend_from_slice(&(base + 2).to_le_bytes());
+        }
+        for c in min_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in max_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        bvh.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+
+        let mut nm = Vec::new();
+        let vc = quads.len() * 4;
+        let pc = quads.len();
+        let ec = quads.len() * 4;
+        nm.extend_from_slice(b"RNM1");
+        nm.extend_from_slice(&[1, rx, ry, 16, 4, 0]);
+        nm.extend_from_slice(&20u16.to_le_bytes());
+        nm.extend_from_slice(&46u16.to_le_bytes());
+        nm.extend_from_slice(&1u16.to_le_bytes()); // spatial_grid_side = 1
+        nm.extend_from_slice(&(vc as u32).to_le_bytes());
+        nm.extend_from_slice(&(pc as u32).to_le_bytes());
+        nm.extend_from_slice(&(ec as u32).to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes()); // portals
+        nm.extend_from_slice(&(pc as u32).to_le_bytes()); // spatial_polys
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        for &(x0, y0, x1, y1, z, _) in quads {
+            for (vx, vy) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                nm.extend_from_slice(&vx.to_le_bytes());
+                nm.extend_from_slice(&vy.to_le_bytes());
+                nm.extend_from_slice(&z.to_le_bytes());
+            }
+        }
+        for i in 0..=pc {
+            nm.extend_from_slice(&((i * 4) as u32).to_le_bytes());
+        }
+        for i in 0..ec {
+            nm.extend_from_slice(&(i as u32).to_le_bytes());
+        }
+        for i in 0..pc {
+            let mut nbrs = [u32::MAX; 4];
+            if i < connected_prefix {
+                if i > 0 {
+                    nbrs[3] = (i - 1) as u32;
+                }
+                if i + 1 < connected_prefix {
+                    nbrs[1] = (i + 1) as u32;
+                }
+            }
+            for n in nbrs {
+                nm.extend_from_slice(&n.to_le_bytes());
+            }
+        }
+        for &(_, _, _, _, _, tag) in quads {
+            nm.extend_from_slice(&[tag, 0, 0, 0]);
+        }
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&(pc as u32).to_le_bytes());
+        for i in 0..pc {
+            nm.extend_from_slice(&(i as u32).to_le_bytes());
+        }
+
+        let sections = [(0x0002u16, 1u16, bvh), (0x0003u16, 1u16, nm)];
+        let dir_end = 64 + sections.len() * 24;
+        let mut cursor = dir_end;
+        let mut entries = Vec::new();
+        for (kind, flags, payload) in &sections {
+            let off = (cursor + 7) & !7;
+            entries.push((*kind, *flags, test_crc32(payload), off as u64, payload.len() as u32));
+            cursor = off + payload.len();
+        }
+        let mut out = vec![0u8; cursor];
+        for (e, (_, _, payload)) in entries.iter().zip(sections.iter()) {
+            let s = e.3 as usize;
+            out[s..s + payload.len()].copy_from_slice(payload);
+        }
+        let payload_crc = test_crc32(&out[dir_end..]);
+        for (i, e) in entries.iter().enumerate() {
+            let p = 64 + i * 24;
+            out[p..p + 2].copy_from_slice(&e.0.to_le_bytes());
+            out[p + 2..p + 4].copy_from_slice(&e.1.to_le_bytes());
+            out[p + 4..p + 8].copy_from_slice(&e.2.to_le_bytes());
+            out[p + 8..p + 16].copy_from_slice(&e.3.to_le_bytes());
+            out[p + 16..p + 20].copy_from_slice(&e.4.to_le_bytes());
+            out[p + 20..p + 24].copy_from_slice(&e.4.to_le_bytes());
+        }
+        let wx = (i32::from(rx) - 20) * 32_768;
+        let wy = (i32::from(ry) - 18) * 32_768;
+        out[0..4].copy_from_slice(b"L2G2");
+        out[4..6].copy_from_slice(&1u16.to_le_bytes());
+        out[6..8].copy_from_slice(&0u16.to_le_bytes());
+        out[10] = rx;
+        out[11] = ry;
+        out[12] = 0;
+        out[13] = 0;
+        out[14] = 16;
+        out[15] = 4;
+        out[16..18].copy_from_slice(&4500u16.to_le_bytes());
+        out[18..20].copy_from_slice(&46u16.to_le_bytes());
+        out[20..22].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        out[28..32].copy_from_slice(&payload_crc.to_le_bytes());
+        let total_len = out.len() as u64;
+        out[32..40].copy_from_slice(&total_len.to_le_bytes());
+        out[40..44].copy_from_slice(&wx.to_le_bytes());
+        out[44..48].copy_from_slice(&wy.to_le_bytes());
+        out[48..52].copy_from_slice(&(min_b[2].floor() as i32).to_le_bytes());
+        out[52..56].copy_from_slice(&((max_b[2] - min_b[2]).ceil().max(1.0) as u32).to_le_bytes());
+        let hcrc = test_crc32(&out[0..64]);
+        out[24..28].copy_from_slice(&hcrc.to_le_bytes());
+        Arc::new(super::super::geodata::L2g2Region::from_bytes(&out).expect("decode synthetic l2g2"))
+    }
+
+    fn make_quad_tris(x0: f32, y0: f32, x1: f32, y1: f32, z: f32) -> [[[f32; 3]; 3]; 2] {
+        [
+            [[x0, y0, z], [x1, y0, z], [x1, y1, z]],
+            [[x0, y0, z], [x1, y1, z], [x0, y1, z]],
+        ]
+    }
+
+    #[test]
+    fn wyvern_dismount_allow_relocate_deny_and_death_town_fallback() {
+        let (tmp, runtime) = setup_clan_runtime("wyvern_dismount_l2g2_paths");
+        let mut state = runtime.state.lock().unwrap();
+        let char_id =
+            spawn_clan_player(&runtime, &mut state, 1, "headless-account-1", "HeadlessChar1", 60);
+
+        // Build synthetic region `20_18` (`ox=0, oy=0`):
+        // - 64 connected walkable floor tiles (`raw_z=0` -> `server_z=26`),
+        // - 1 isolated Ramp eave (`raw_z=200`) at `(96..160, 96..160)`,
+        // - 1 Roof (`raw_z=250`) at `(16..240, 16..240)`.
+        let mut tris = Vec::new();
+        tris.extend(make_quad_tris(0.0, 0.0, 1024.0, 1024.0, 0.0));
+        tris.extend(make_quad_tris(16.0, 16.0, 240.0, 240.0, 250.0));
+        tris.extend(make_quad_tris(96.0, 96.0, 160.0, 160.0, 200.0));
+        let mut quads = Vec::new();
+        for gx in 0..8u16 {
+            for gy in 0..8u16 {
+                quads.push((gx * 8, gy * 8, (gx + 1) * 8, (gy + 1) * 8, 0i16, 0u8));
+            }
+        }
+        quads.push((6, 6, 10, 10, 200i16, 1u8)); // isolated Ramp eave
+        quads.push((1, 1, 15, 15, 250i16, 4u8)); // Roof
+        let region_mixed = build_synthetic_server_l2g2(20, 18, &tris, &quads, 64);
+
+        // Roof-only region in `20_19` (`ox=0, oy=32768`) with zero safe landing spots -> Deny.
+        let roof_only_tris = make_quad_tris(0.0, 32768.0, 512.0, 33280.0, 300.0);
+        let roof_only_quads = [(0u16, 0u16, 32u16, 32u16, 300i16, 4u8)];
+        let region_roof_only = build_synthetic_server_l2g2(20, 19, &roof_only_tris, &roof_only_quads, 0);
+
+        state.geodata = super::super::geodata::NativeGeodata::new_with_format(
+            tmp.0.join("empty_geo"),
+            super::super::geodata::GeodataFormat::L2g2,
+        );
+        state.geodata.register_test_l2g2_region(20, 18, region_mixed);
+        state.geodata.register_test_l2g2_region(20, 19, region_roof_only);
+
+        // Skill 2025 ceiling check via NativeGeodata in L2G2 mode.
+        assert_eq!(state.geodata.has_ceiling_within(128, 128, 26, 300), Some(true));
+        assert_eq!(state.geodata.has_ceiling_within(512, 512, 26, 300), Some(false));
+
+        let mount_player = |st: &mut WorldState, x: f32, y: f32, z: f32| {
+            let _ = st.hot_world.set_position(char_id as u32, x, y, z);
+            st.aoi_grid.upsert(char_id as u32, f64::from(x), f64::from(y));
+            let s = st.sessions.get_mut(&1).unwrap();
+            s.mount_npc_id = WYVERN_NPC_ID;
+            s.mounted_pet_control_item_id = Some(999_001);
+            s.pending_appear = None;
+            if let Some(a) = s.actor.as_mut() {
+                a.mount_npc_id = WYVERN_NPC_ID;
+            }
+        };
+
+        // 1. Living Allow: open ground -> Dismounted in place, no TeleportToLocation.
+        mount_player(&mut state, 512.0, 512.0, 120.0);
+        let mut out = Vec::new();
+        assert_eq!(
+            try_dismount_wyvern_with_refresh(
+                Some((&runtime.world_data, &runtime.store)),
+                &mut state,
+                1,
+                0,
+                &mut out,
+            ),
+            WyvernDismountResult::Dismounted
+        );
+        assert_eq!(state.sessions[&1].mount_npc_id, 0);
+        assert_eq!(state.sessions[&1].mounted_pet_control_item_id, None);
+        let ops = extract_opcodes(&out, 1);
+        assert!(ops.contains(&0x86));
+        assert!(!ops.contains(&0x28));
+
+        // 2. Living Relocate: roof -> skips isolated Ramp, lands on connected ground (`server_z=26`).
+        mount_player(&mut state, 128.0, 128.0, 350.0);
+        out.clear();
+        assert_eq!(
+            try_dismount_wyvern_with_refresh(
+                Some((&runtime.world_data, &runtime.store)),
+                &mut state,
+                1,
+                0,
+                &mut out,
+            ),
+            WyvernDismountResult::Dismounted
+        );
+        assert_eq!(state.sessions[&1].mount_npc_id, 0);
+        let ops = extract_opcodes(&out, 1);
+        assert!(ops.contains(&0x86));
+        assert!(ops.contains(&0x28), "Relocate must emit TeleportToLocation(0x28)");
+        let snap = state.hot_world.get_entity(char_id as u32).unwrap();
+        assert!((snap.z - 26.0).abs() < 1.0, "must land on connected floor server_z=26, got {}", snap.z);
+
+        // 3. Living Deny: roof-only region -> stays mounted, emits CreatureSay(0x4a) + ActionFailed(0x25), NO Ride(0x86).
+        mount_player(&mut state, 256.0, 33_024.0, 400.0);
+        out.clear();
+        assert_eq!(
+            try_dismount_wyvern_with_refresh(
+                Some((&runtime.world_data, &runtime.store)),
+                &mut state,
+                1,
+                0,
+                &mut out,
+            ),
+            WyvernDismountResult::Denied
+        );
+        assert_eq!(state.sessions[&1].mount_npc_id, WYVERN_NPC_ID);
+        assert_eq!(state.sessions[&1].mounted_pet_control_item_id, Some(999_001));
+        let ops = extract_opcodes(&out, 1);
+        assert!(!ops.contains(&0x86), "Deny must not emit Ride(0x86)");
+        assert!(ops.contains(&0x4a), "Deny must send system feedback message");
+        assert!(ops.contains(&0x25), "Deny must emit ActionFailed(0x25)");
+
+        // 4. Death Allow: clears mount cleanly without teleport.
+        mount_player(&mut state, 512.0, 512.0, 120.0);
+        out.clear();
+        assert!(super::super::summon::force_dismount_if_mounted(&mut state, 1, &mut out));
+        assert_eq!(state.sessions[&1].mount_npc_id, 0);
+        let ops = extract_opcodes(&out, 1);
+        assert!(ops.contains(&0x86));
+        assert!(!ops.contains(&0x28));
+        assert!(!ops.contains(&0x61));
+
+        // 5. Death Relocate: clears mount and sends ValidateLocation(0x61) to connected floor.
+        mount_player(&mut state, 128.0, 128.0, 350.0);
+        out.clear();
+        assert!(super::super::summon::force_dismount_if_mounted(&mut state, 1, &mut out));
+        assert_eq!(state.sessions[&1].mount_npc_id, 0);
+        let ops = extract_opcodes(&out, 1);
+        assert!(ops.contains(&0x86));
+        assert!(ops.contains(&0x61), "death Relocate must emit ValidateLocation(0x61)");
+        let snap = state.hot_world.get_entity(char_id as u32).unwrap();
+        assert!((snap.z - 26.0).abs() < 1.0, "death Relocate must land on server_z=26, got {}", snap.z);
+
+        // 6. Death Deny (via siege::on_player_died): clears mount and town-restarts via TeleportToLocation(0x28).
+        mount_player(&mut state, 256.0, 33_024.0, 400.0);
+        let expected_town = l2_world_data::restart::respawn_coords(256, 33_024, Some(400));
+        out.clear();
+        on_player_died(&mut state, 1, &mut out);
+        assert_eq!(state.sessions[&1].mount_npc_id, 0);
+        let ops = extract_opcodes(&out, 1);
+        assert!(ops.contains(&0x86));
+        assert!(ops.contains(&0x28), "death Deny must town-restart via TeleportToLocation(0x28)");
+        let snap = state.hot_world.get_entity(char_id as u32).unwrap();
+        assert_eq!(snap.x.round() as i32, expected_town.loc_x);
+        assert_eq!(snap.y.round() as i32, expected_town.loc_y);
+        assert_eq!(snap.z.round() as i32, expected_town.loc_z);
+    }
+
+    #[test]
+    fn wyvern_dismount_ab_shadow_records_mismatch_samples() {
+        let (tmp, runtime) = setup_clan_runtime("wyvern_dismount_ab_shadow");
+        let mut state = runtime.state.lock().unwrap();
+        let mut geo = super::super::geodata::NativeGeodata::new_with_format(
+            tmp.0.join("empty_geo"),
+            super::super::geodata::GeodataFormat::AbShadow,
+        );
+        let tris = make_quad_tris(0.0, 0.0, 512.0, 512.0, 0.0);
+        let quads = [(0u16, 0u16, 32u16, 32u16, 0i16, 0u8)];
+        geo.register_test_l2g2_region(20, 18, build_synthetic_server_l2g2(20, 18, &tris, &quads, 0));
+        state.geodata = geo;
+        assert_eq!(state.geodata.format(), super::super::geodata::GeodataFormat::AbShadow);
+        // No `.l2j` region is loaded in `empty_geo`, while `.l2g2` returns `Some(26)` -> records mismatch.
+        assert_eq!(state.geodata.floor_z(128, 128, 26), None);
+        assert!(state.geodata.shadow_stats().floor_z_mismatches >= 1);
+        assert!(state.geodata.shadow_stats().samples.len() <= l2_geodata_core::SHADOW_SAMPLE_CAP);
     }
 }

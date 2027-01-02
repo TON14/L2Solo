@@ -1,0 +1,8 @@
+[package]
+name = "l2g2-core"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-dependency pure-safe-Rust runtime parser and query engine for L2G2 v1.0 geodata"
+
+[lints.rust]
+unsafe_code = "forbid"

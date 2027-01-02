@@ -18,6 +18,15 @@ use l2_geodata_verified::{
     see_over_clear, vertical_heuristic_units, MAX_LAYER_STEP,
 };
 
+pub mod backend;
+pub use backend::{
+    AbShadowStats, GeodataBackend, GeodataFormat, L2G2_DISMOUNT_SEARCH_RADIUS,
+    L2G2_FLOOR_PROBE_UP, L2G2_LOS_EYE_OFFSET, L2G2_MIN_WALK_CLEARANCE, L2g2Backend,
+    L2g2WithBarriers, LegacyL2jBackend, SHADOW_SAMPLE_CAP, ShadowMismatchSample, ShadowOp,
+    collect_crossed_regions,
+};
+pub use l2g2_core::{DismountOutcome, L2g2Region, SERVER_Z_OFFSET, SurfaceTag};
+
 pub const REGION_OFFSET_X: i32 = 20;
 pub const REGION_OFFSET_Y: i32 = 18;
 pub const MAX_CELL_LAYERS: usize = 256;
@@ -1426,6 +1435,98 @@ impl GeodataWorld {
         } else {
             false
         }
+    }
+
+    /// Evaluates active dynamic door barriers (`siege_blocks`, `clan_hall_blocks`,
+    /// `garden_blocks`) on a server-frame segment before any static terrain query.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dynamic_barriers_block_segment(
+        &self,
+        from_x: f64,
+        from_y: f64,
+        from_z: f64,
+        to_x: f64,
+        to_y: f64,
+        to_z: f64,
+        barriers: DynamicBarriers<'_>,
+        allow_door_target: bool,
+    ) -> bool {
+        self.siege_blocks(
+            barriers.siege_masks,
+            from_x,
+            from_y,
+            from_z,
+            to_x,
+            to_y,
+            to_z,
+            allow_door_target,
+        ) || self.clan_hall_blocks(
+            barriers.clan_hall_closed_mask,
+            from_x,
+            from_y,
+            from_z,
+            to_x,
+            to_y,
+            to_z,
+        ) || self.garden_blocks(barriers.garden_closed, from_x, from_y, from_z, to_x, to_y, to_z)
+    }
+
+    /// Evaluates registered virtual obstacles (e.g. Talking Island Obelisk) along
+    /// a 2D segment before any static terrain query.
+    pub fn virtual_obstacles_block_segment(
+        &self,
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+    ) -> bool {
+        if self.obstacles_by_region.is_empty() {
+            return false;
+        }
+        let srx = region_x_of(world_coord_to_i32(from_x));
+        let sry = region_y_of(world_coord_to_i32(from_y));
+        let erx = region_x_of(world_coord_to_i32(to_x));
+        let ery = region_y_of(world_coord_to_i32(to_y));
+        if self.check_virtual_obstacles(from_x, from_y, pack_region_key(srx, sry))
+            || self.check_virtual_obstacles(to_x, to_y, pack_region_key(erx, ery))
+        {
+            return true;
+        }
+        let mut any_region_has_obstacles = false;
+        for rx in srx.min(erx)..=srx.max(erx) {
+            for ry in sry.min(ery)..=sry.max(ery) {
+                if self.obstacles_by_region.contains_key(&pack_region_key(rx, ry)) {
+                    any_region_has_obstacles = true;
+                    break;
+                }
+            }
+            if any_region_has_obstacles {
+                break;
+            }
+        }
+        if !any_region_has_obstacles {
+            return false;
+        }
+        let dx = to_x - from_x;
+        let dy = to_y - from_y;
+        let len = dx.hypot(dy);
+        if !len.is_finite() || len <= 1e-6 {
+            return false;
+        }
+        let steps = (len / 16.0).ceil().clamp(1.0, 4096.0) as usize;
+        for i in 1..steps {
+            let t = i as f64 / steps as f64;
+            let px = from_x + dx * t;
+            let py = from_y + dy * t;
+            let key = pack_region_key(
+                region_x_of(world_coord_to_i32(px)),
+                region_y_of(world_coord_to_i32(py)),
+            );
+            if self.check_virtual_obstacles(px, py, key) {
+                return true;
+            }
+        }
+        false
     }
 
     #[inline]

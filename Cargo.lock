@@ -753,6 +753,7 @@ version = "0.1.0"
 dependencies = [
  "l2-geodata-verified",
  "l2-spatial-core",
+ "l2g2-core",
 ]
 
 [[package]]
@@ -939,6 +940,10 @@ version = "0.1.0"
 
 [[package]]
 name = "l2-world-data"
+version = "0.1.0"
+
+[[package]]
+name = "l2g2-core"
 version = "0.1.0"
 
 [[package]]

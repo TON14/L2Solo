@@ -222,14 +222,16 @@ impl GameRuntime {
                 // Pet unsummon to control item: native summons have no control item.
                 send_action_failed_in_world(state, conn_id, outbound);
             }
-            0x26 => {
-                if !super::siege::try_dismount_wyvern_with_refresh(
-                    Some((&self.world_data, &self.store)),
-                    state,
-                    conn_id,
-                    now_ms,
-                    outbound,
-                ) {
+            0x26 => match super::siege::try_dismount_wyvern_with_refresh(
+                Some((&self.world_data, &self.store)),
+                state,
+                conn_id,
+                now_ms,
+                outbound,
+            ) {
+                super::siege::WyvernDismountResult::Dismounted
+                | super::siege::WyvernDismountResult::Denied => {}
+                super::siege::WyvernDismountResult::NotMounted => {
                     super::summon::toggle_mount_strider(
                         &self.world_data,
                         &self.store,
@@ -239,7 +241,7 @@ impl GameRuntime {
                         outbound,
                     );
                 }
-            }
+            },
             0x25 => {
                 // Dwarven manufacture opens RecipeShopManageList in dwarven mode.
                 self.on_recipe_shop_manage_list(state, conn_id, Some(true), outbound);
@@ -911,21 +913,25 @@ impl GameRuntime {
                 if !mounted {
                     return;
                 }
-                if !super::siege::try_dismount_wyvern_with_refresh(
+                match super::siege::try_dismount_wyvern_with_refresh(
                     Some((&self.world_data, &self.store)),
                     state,
                     conn_id,
                     now_ms,
                     outbound,
                 ) {
-                    super::summon::toggle_mount_strider(
-                        &self.world_data,
-                        &self.store,
-                        state,
-                        conn_id,
-                        now_ms,
-                        outbound,
-                    );
+                    super::siege::WyvernDismountResult::Dismounted
+                    | super::siege::WyvernDismountResult::Denied => {}
+                    super::siege::WyvernDismountResult::NotMounted => {
+                        super::summon::toggle_mount_strider(
+                            &self.world_data,
+                            &self.store,
+                            state,
+                            conn_id,
+                            now_ms,
+                            outbound,
+                        );
+                    }
                 }
             }
             // /time
