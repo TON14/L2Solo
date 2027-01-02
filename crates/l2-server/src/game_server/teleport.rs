@@ -1232,13 +1232,14 @@ pub(super) fn teleport_to_with_deps(
 
     let (mut loc_x, mut loc_y, mut loc_z) = (loc_x, loc_y, loc_z);
     if !is_flying {
-        let in_water = state.geodata.is_in_static_water_lazy(loc_x, loc_y, loc_z)
-            || l2_world_data::zones::point_in_water_zones(
-                &world_data.water_zones,
-                loc_x,
-                loc_y,
-                loc_z,
-            );
+        let in_water = super::movement::is_point_in_water(
+            &mut state.geodata,
+            &world_data.water_zones,
+            loc_x,
+            loc_y,
+            loc_z,
+            false,
+        );
         if !in_water {
             let in_virtual = state.geodata.is_in_virtual_obstacle(loc_x, loc_y);
             let loaded = state.geodata.has_region_for(loc_x, loc_y);
@@ -7050,5 +7051,331 @@ pub(super) mod tests {
             !state.sessions[&1].pending_appear.as_ref().unwrap().needs_summon_effect_refresh,
             "dead in-world summon must not arm needs_summon_effect_refresh"
         );
+    }
+
+    fn make_rwv1_test_region(
+        rx: u8,
+        ry: u8,
+        min_x: f32,
+        min_y: f32,
+        floor_raw_z: f32,
+        water_min_raw_z: f32,
+        water_max_raw_z: f32,
+    ) -> Arc<geodata::L2g2Region> {
+        let max_x = min_x + 32_768.0;
+        let max_y = min_y + 32_768.0;
+        let tris = [
+            [[min_x, min_y, floor_raw_z], [max_x, min_y, floor_raw_z], [max_x, max_y, floor_raw_z]],
+            [[min_x, min_y, floor_raw_z], [max_x, max_y, floor_raw_z], [min_x, max_y, floor_raw_z]],
+        ];
+        let mut rwv1 = Vec::new();
+        rwv1.extend_from_slice(b"RWV1");
+        rwv1.extend_from_slice(&[1u8, rx, ry, 0]);
+        rwv1.extend_from_slice(&1u32.to_le_bytes());
+        rwv1.extend_from_slice(&0u32.to_le_bytes());
+        for v in [min_x, min_y, water_min_raw_z, max_x, max_y, water_max_raw_z] {
+            rwv1.extend_from_slice(&v.to_le_bytes());
+        }
+        rwv1.extend_from_slice(&[0u8, 0, 0, 0]);
+        rwv1.extend_from_slice(&water_max_raw_z.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&4u32.to_le_bytes());
+        for [px, py] in [[min_x, min_y], [max_x, min_y], [max_x, max_y], [min_x, max_y]] {
+            rwv1.extend_from_slice(&px.to_le_bytes());
+            rwv1.extend_from_slice(&py.to_le_bytes());
+        }
+        let crc32 = |bytes: &[u8]| -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                }
+            }
+            !crc
+        };
+        let mut bvh = Vec::new();
+        bvh.extend_from_slice(&6u32.to_le_bytes());
+        bvh.extend_from_slice(&2u32.to_le_bytes());
+        bvh.extend_from_slice(&1u32.to_le_bytes());
+        bvh.extend_from_slice(&(0x02u32 | 0x04u32).to_le_bytes());
+        for v in [min_x, min_y, floor_raw_z, max_x, max_y, floor_raw_z] {
+            bvh.extend_from_slice(&v.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0.0f32.to_le_bytes());
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        for tri in tris {
+            for p in tri {
+                for c in p {
+                    bvh.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        for i in 0..6u32 {
+            bvh.extend_from_slice(&i.to_le_bytes());
+        }
+        for v in [min_x, min_y, floor_raw_z, max_x, max_y, floor_raw_z] {
+            bvh.extend_from_slice(&v.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        bvh.extend_from_slice(&2u32.to_le_bytes());
+        let mut nm = Vec::new();
+        nm.extend_from_slice(b"RNM1");
+        nm.extend_from_slice(&[1, rx, ry, 16, 2, 0]);
+        nm.extend_from_slice(&20u16.to_le_bytes());
+        nm.extend_from_slice(&46u16.to_le_bytes());
+        nm.extend_from_slice(&1u16.to_le_bytes());
+        nm.extend_from_slice(&4u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&4u32.to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        let zq = floor_raw_z.round() as i16;
+        for (px, py) in [(min_x, min_y), (max_x, min_y), (max_x, max_y), (min_x, max_y)] {
+            let xc = ((px - min_x) / 16.0).round() as u16;
+            let yc = ((py - min_y) / 16.0).round() as u16;
+            nm.extend_from_slice(&xc.to_le_bytes());
+            nm.extend_from_slice(&yc.to_le_bytes());
+            nm.extend_from_slice(&zq.to_le_bytes());
+        }
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&4u32.to_le_bytes());
+        for i in 0..4u32 {
+            nm.extend_from_slice(&i.to_le_bytes());
+        }
+        for _ in 0..4u32 {
+            nm.extend_from_slice(&u32::MAX.to_le_bytes());
+        }
+        nm.extend_from_slice(&[0u8, 0, 0, 0]);
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        let sections = [
+            (0x0002u16, 1u16, bvh),
+            (0x0003u16, 1u16, nm),
+            (0x0004u16, 0u16, rwv1),
+        ];
+        let dir_end = 64 + sections.len() * 24;
+        let mut cursor = dir_end;
+        let mut entries = Vec::new();
+        for (kind, flags, payload) in &sections {
+            let off = (cursor + 7) & !7;
+            entries.push((*kind, *flags, crc32(payload), off as u64, payload.len() as u32));
+            cursor = off + payload.len();
+        }
+        let mut reg_bytes = vec![0u8; cursor];
+        for (e, (_, _, payload)) in entries.iter().zip(sections.iter()) {
+            let s = e.3 as usize;
+            reg_bytes[s..s + payload.len()].copy_from_slice(payload);
+        }
+        let payload_crc = crc32(&reg_bytes[dir_end..]);
+        for (i, e) in entries.iter().enumerate() {
+            let p = 64 + i * 24;
+            reg_bytes[p..p + 2].copy_from_slice(&e.0.to_le_bytes());
+            reg_bytes[p + 2..p + 4].copy_from_slice(&e.1.to_le_bytes());
+            reg_bytes[p + 4..p + 8].copy_from_slice(&e.2.to_le_bytes());
+            reg_bytes[p + 8..p + 16].copy_from_slice(&e.3.to_le_bytes());
+            reg_bytes[p + 16..p + 20].copy_from_slice(&e.4.to_le_bytes());
+            reg_bytes[p + 20..p + 24].copy_from_slice(&e.4.to_le_bytes());
+        }
+        reg_bytes[0..4].copy_from_slice(b"L2G2");
+        reg_bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+        reg_bytes[10] = rx;
+        reg_bytes[11] = ry;
+        reg_bytes[14] = 16;
+        reg_bytes[15] = 2;
+        reg_bytes[16..18].copy_from_slice(&4500u16.to_le_bytes());
+        reg_bytes[18..20].copy_from_slice(&46u16.to_le_bytes());
+        reg_bytes[20..22].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        reg_bytes[28..32].copy_from_slice(&payload_crc.to_le_bytes());
+        let total_len = reg_bytes.len() as u64;
+        reg_bytes[32..40].copy_from_slice(&total_len.to_le_bytes());
+        reg_bytes[40..44].copy_from_slice(&(min_x as i32).to_le_bytes());
+        reg_bytes[44..48].copy_from_slice(&(min_y as i32).to_le_bytes());
+        reg_bytes[48..52].copy_from_slice(&(floor_raw_z as i32).to_le_bytes());
+        reg_bytes[52..56].copy_from_slice(&1u32.to_le_bytes());
+        let hcrc = crc32(&reg_bytes[0..64]);
+        reg_bytes[24..28].copy_from_slice(&hcrc.to_le_bytes());
+        Arc::new(geodata::L2g2Region::from_bytes(&reg_bytes).expect("decode test rwv1 l2g2"))
+    }
+
+    #[test]
+    fn teleport_prefers_rwv1_over_raw_water_zones_and_falls_back_on_l2j() {
+        let mut wd = LoadedWorldData::minimal_builtin();
+        wd.water_zones = vec![
+            l2_world_data::zones::WaterZone {
+                id: 1,
+                shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+                min_x: -98_304,
+                max_x: -65_536,
+                min_y: 229_376,
+                max_y: 262_144,
+                min_z: -4_780,
+                max_z: -3_700,
+            },
+            l2_world_data::zones::WaterZone {
+                id: 2,
+                shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+                min_x: -65_536,
+                max_x: -32_768,
+                min_y: 229_376,
+                max_y: 262_144,
+                min_z: -4_780,
+                max_z: -3_780,
+            },
+        ];
+        let world_data = Arc::new(wd);
+        let temp = LocalTempDir::new("tp_rwv1_water");
+        let (mut store, _) = WorldStore::open(&temp.path.join("world.sqlite")).unwrap();
+        store.set_world_data(Arc::clone(&world_data));
+        let store = Arc::new(Mutex::new(store));
+        let wall_clock = WallClock::new();
+        let start_ms = wall_clock.now_ms();
+        let mut geodata = geodata::NativeGeodata::new_with_format(
+            std::path::PathBuf::new(),
+            geodata::GeodataFormat::L2g2,
+        );
+        geodata.register_test_l2g2_region(
+            17,
+            25,
+            make_rwv1_test_region(17, 25, -98_304.0, 229_376.0, -3_756.0, -4_780.0, -3_780.0),
+        );
+        geodata.register_test_l2g2_region(
+            20,
+            18,
+            make_rwv1_test_region(20, 18, 0.0, 0.0, -4_682.0, -4_780.0, -3_780.0),
+        );
+        let l2j_zb = (-4_656i16).to_le_bytes();
+        geodata
+            .register_test_region(18, 25, vec![0i32; 65_536], vec![0u8, l2j_zb[0], l2j_zb[1]])
+            .unwrap();
+        let initial_world = WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::new(),
+            char_to_conn: HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: NpcWorld::new(start_ms),
+            ground_items: GroundItemWorld::new(),
+            geodata,
+            arena_duel: None,
+            clock: MultiRateClock::new(start_ms),
+            wall_clock,
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: start_ms,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let runtime = GameRuntime {
+            opts: GameServerOptions::default(),
+            world_data,
+            store,
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(initial_world),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+        let mut state = runtime.state.lock().unwrap();
+        let p1 = add_player_in_world(
+            &runtime,
+            &mut state,
+            1,
+            "tp_rwv1_acc",
+            "TpRwv1Hero",
+            10_000,
+            10_000,
+            -3_700,
+            0,
+        );
+
+        let tp_and_appear = |state: &mut WorldState, x: i32, y: i32, z: i32| -> (f32, Vec<Vec<u8>>) {
+            let mut tp_out = Vec::new();
+            assert!(teleport_to_with_deps(
+                &runtime.world_data,
+                &runtime.store,
+                state,
+                1,
+                x,
+                y,
+                z,
+                0,
+                false,
+                runtime.opts.aoi_radius,
+                runtime.opts.show_monster_level,
+                &mut tp_out,
+            ));
+            let mut app_out = Vec::new();
+            runtime.on_appeared(state, 1, &mut app_out);
+            let final_z = state.hot_world.get_entity(p1 as u32).unwrap().z;
+            (final_z, packets_for(&app_out, 1))
+        };
+
+        // 1. RWV1 dry overrides unshifted raw WaterZone (max_z=-3700): z=-3710 snaps to -3730.
+        assert_eq!(state.geodata.floor_z(-84_600, 240_937, -3_710), Some(-3_730));
+        let (dry_z, dry_pkts) = tp_and_appear(&mut state, -84_600, 240_937, -3_710);
+        assert!(
+            (dry_z - (-3_730.0)).abs() <= 1.0,
+            "RWV1 dry floor must override raw c4_water_zones and snap -3710 to -3730, got {dry_z}"
+        );
+        assert_eq!(state.last_committed_pos.get(&p1).copied(), Some((-84_600, 240_937, -3_730)));
+        assert!(!state.sessions[&1].in_water);
+        assert!(!dry_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        // 2. Raw client Z (-3755) on dry Magic Shop floor (-3730) snaps to -3730 with no breath gauge.
+        let (raw_z, raw_pkts) = tp_and_appear(&mut state, -84_600, 240_937, -3_755);
+        assert!(
+            (raw_z - (-3_730.0)).abs() <= 1.0,
+            "raw client Z -3755 on dry Magic Shop floor must snap to -3730, got {raw_z}"
+        );
+        assert_eq!(state.last_committed_pos.get(&p1).copied(), Some((-84_600, 240_937, -3_730)));
+        assert!(!state.sessions[&1].in_water);
+        assert!(!raw_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        // 3. Real RWV1 deep water stays wet at -3800 (not snapped to seabed -4656) and emits breath gauge.
+        let (wet_z, wet_pkts) = tp_and_appear(&mut state, 500, 500, -3_800);
+        assert!(
+            (wet_z - (-3_800.0)).abs() <= 1.0,
+            "RWV1 swimmer must stay at -3800, got {wet_z}"
+        );
+        assert!(state.sessions[&1].in_water);
+        assert!(wet_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        // Return to dry Magic Shop ground to reset in_water before testing .l2j entry transition.
+        let (reset_z, reset_pkts) = tp_and_appear(&mut state, -84_600, 240_937, -3_755);
+        assert!((reset_z - (-3_730.0)).abs() <= 1.0);
+        assert!(!state.sessions[&1].in_water);
+        assert!(
+            reset_pkts.iter().any(|p| p.first() == Some(&0x6d)),
+            "exiting RWV1 water onto dry ground must dismiss breath gauge"
+        );
+
+        // 4. Non-RWV1 `.l2j` region still falls back to c4_water_zones and enters wet at -3800.
+        let (l2j_z, l2j_pkts) = tp_and_appear(&mut state, -50_000, 240_000, -3_800);
+        assert!(
+            (l2j_z - (-3_800.0)).abs() <= 1.0,
+            ".l2j fallback swimmer must stay at -3800, got {l2j_z}"
+        );
+        assert!(state.sessions[&1].in_water);
+        assert!(l2j_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        let _ = temp;
     }
 }
