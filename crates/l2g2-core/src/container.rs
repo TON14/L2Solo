@@ -21,7 +21,7 @@ use crate::types::{
     SECTION_KIND_STATIC_LOS_BVH, SECTION_KIND_WATER_VOLUMES, SectionDirEntry, SurfaceTag, ZFrame,
     align_up, raw_to_server_z, read_i32, read_u16, read_u32, read_u64, server_to_raw_z,
 };
-use crate::water::WaterVolumesData;
+use crate::water::{WaterKind, WaterVolumesData};
 
 /// Maximum vertical gap (UE2 units) between a BVH surface hit and a `NavMesh` polygon
 /// for matching the hit to a walkable/ramp/bridge polygon (`< min_clearance = 46u`).
@@ -617,6 +617,31 @@ impl L2g2Region {
         Some((raw_to_server_z(bottom_raw), raw_to_server_z(surface_raw)))
     }
 
+    /// Returns `true` when optional `RWV1` water volumes are loaded and advertise
+    /// `WATER_FLAG_HAS_KIND`.
+    #[inline]
+    pub fn water_volumes_has_kind(&self) -> bool {
+        self.water_volumes
+            .as_ref()
+            .is_some_and(WaterVolumesData::has_kind)
+    }
+
+    /// Returns the [`WaterKind`] of the winning water volume strictly containing raw UE2 point
+    /// `(x, y, z_raw)`, or `Some(WaterKind::Unknown)` on legacy `flags=0` packs.
+    #[inline]
+    pub fn water_kind_at(&self, x: f32, y: f32, z_raw: f32) -> Option<WaterKind> {
+        self.water_volumes
+            .as_ref()?
+            .water_volume_kind_at(x, y, z_raw)
+    }
+
+    /// Returns the [`WaterKind`] of the winning water volume strictly containing server standing
+    /// point `(x, y, z_server)`.
+    #[inline]
+    pub fn water_kind_at_server(&self, x: f32, y: f32, z_server: f32) -> Option<WaterKind> {
+        self.water_kind_at(x, y, server_to_raw_z(z_server))
+    }
+
     /// Returns `true` when `NAVMESH` is present and advertises `RNM1_FLAG_HAS_SOURCE_KIND`.
     #[inline]
     pub fn has_source_kind(&self) -> bool {
@@ -629,6 +654,27 @@ impl L2g2Region {
     #[inline]
     pub fn poly_source_kind(&self, poly_id: u32) -> Option<PolySourceKind> {
         self.navmesh.as_ref()?.poly_source_kind(poly_id)
+    }
+
+    /// Returns `true` when `NAVMESH` is present and advertises `RNM1_FLAG_HAS_SKY_OCCLUDED`.
+    ///
+    /// Sky occlusion is an honest upward-ray/column check (NOT semantic `Indoor`, which requires
+    /// `ZoneInfo`).
+    #[inline]
+    pub fn has_sky_occluded(&self) -> bool {
+        self.navmesh
+            .as_ref()
+            .is_some_and(NavMeshData::has_sky_occluded)
+    }
+
+    /// Returns whether `poly_id` is sky-occluded when `NAVMESH` is present, advertises
+    /// `RNM1_FLAG_HAS_SKY_OCCLUDED`, and `poly_id` is in bounds.
+    ///
+    /// Sky occlusion is an honest upward-ray/column check (NOT semantic `Indoor`, which requires
+    /// `ZoneInfo`).
+    #[inline]
+    pub fn poly_sky_occluded(&self, poly_id: u32) -> Option<bool> {
+        self.navmesh.as_ref()?.poly_sky_occluded(poly_id)
     }
 
     #[inline]

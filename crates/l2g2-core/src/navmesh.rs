@@ -19,13 +19,21 @@ pub const NAVMESH_HEADER_LEN: usize = 52;
 
 /// `RNM1` header `flags` bit 0 (byte offset `9`): `PolyMeta.flags` bits `1..=3` encode [`PolySourceKind`].
 pub const RNM1_FLAG_HAS_SOURCE_KIND: u8 = 1 << 0;
+/// `RNM1` header `flags` bit 1 (byte offset `9`): `PolyMeta.flags` bit `4` encodes honest
+/// upward-ray/column sky occlusion (NOT semantic `Indoor`, which requires `ZoneInfo`).
+pub const RNM1_FLAG_HAS_SKY_OCCLUDED: u8 = 1 << 1;
 /// Known `RNM1` header `flags` bits.
-pub const RNM1_KNOWN_FLAGS: u8 = RNM1_FLAG_HAS_SOURCE_KIND;
+pub const RNM1_KNOWN_FLAGS: u8 = RNM1_FLAG_HAS_SOURCE_KIND | RNM1_FLAG_HAS_SKY_OCCLUDED;
 
 /// Bit shift of the 3-bit [`PolySourceKind`] field inside `PolyMeta.flags`.
 pub const POLY_FLAG_SOURCE_KIND_SHIFT: u8 = 1;
 /// Bit mask of the 3-bit [`PolySourceKind`] field inside `PolyMeta.flags` (`bits 1..=3`).
 pub const POLY_FLAG_SOURCE_KIND_MASK: u8 = 0b0000_1110;
+/// `PolyMeta.flags` bit `4`: honest upward-ray/column sky occlusion flag when
+/// [`RNM1_FLAG_HAS_SKY_OCCLUDED`] is set in the `RNM1` header.
+///
+/// This records geometric sky occlusion only (NOT semantic `Indoor`, which requires `ZoneInfo`).
+pub const POLY_FLAG_SKY_OCCLUDED: u8 = 1 << 4;
 
 /// Build-time source bitmask: `ATerrainInfo` heightmap geometry.
 pub const SRC_MASK_TERRAIN: u8 = 1 << 0;
@@ -158,6 +166,27 @@ impl PolyMeta {
     pub fn set_source_kind(&mut self, kind: PolySourceKind) {
         self.flags = (self.flags & !POLY_FLAG_SOURCE_KIND_MASK)
             | ((kind.as_u8() << POLY_FLAG_SOURCE_KIND_SHIFT) & POLY_FLAG_SOURCE_KIND_MASK);
+    }
+
+    /// Reads the upward-ray/column sky occlusion bit (`flags` bit `4`).
+    ///
+    /// This reflects geometric sky occlusion only (NOT semantic `Indoor`, which requires `ZoneInfo`).
+    #[inline]
+    pub const fn is_sky_occluded(&self) -> bool {
+        (self.flags & POLY_FLAG_SKY_OCCLUDED) != 0
+    }
+
+    /// Sets or clears the upward-ray/column sky occlusion bit (`flags` bit `4`), leaving all
+    /// other bits untouched.
+    ///
+    /// This reflects geometric sky occlusion only (NOT semantic `Indoor`, which requires `ZoneInfo`).
+    #[inline]
+    pub fn set_sky_occluded(&mut self, occluded: bool) {
+        if occluded {
+            self.flags |= POLY_FLAG_SKY_OCCLUDED;
+        } else {
+            self.flags &= !POLY_FLAG_SKY_OCCLUDED;
+        }
     }
 }
 
@@ -384,6 +413,46 @@ impl NavMeshData {
             counts[m.source_kind().as_u8() as usize] += 1;
         }
         counts
+    }
+
+    /// Returns `true` when `RNM1_FLAG_HAS_SKY_OCCLUDED` (header `flags` bit 1) is set.
+    ///
+    /// Sky occlusion is an honest upward-ray/column check (NOT semantic `Indoor`, which requires
+    /// `ZoneInfo`).
+    #[inline]
+    pub const fn has_sky_occluded(&self) -> bool {
+        (self.flags & RNM1_FLAG_HAS_SKY_OCCLUDED) != 0
+    }
+
+    /// Returns whether `poly_id` is sky-occluded when [`RNM1_FLAG_HAS_SKY_OCCLUDED`] is set and
+    /// `poly_id` is in bounds, or `None` for legacy sections without the flag or out-of-range ids.
+    ///
+    /// Sky occlusion is an honest upward-ray/column check (NOT semantic `Indoor`, which requires
+    /// `ZoneInfo`).
+    #[inline]
+    pub fn poly_sky_occluded(&self, poly_id: u32) -> Option<bool> {
+        if !self.has_sky_occluded() {
+            return None;
+        }
+        self.poly_meta
+            .get(poly_id as usize)
+            .map(PolyMeta::is_sky_occluded)
+    }
+
+    /// Counts polygons with [`POLY_FLAG_SKY_OCCLUDED`] set when [`RNM1_FLAG_HAS_SKY_OCCLUDED`] is
+    /// advertised; returns `0` for legacy sections without the flag.
+    ///
+    /// Sky occlusion is an honest upward-ray/column check (NOT semantic `Indoor`, which requires
+    /// `ZoneInfo`).
+    #[inline]
+    pub fn sky_occluded_count(&self) -> usize {
+        if !self.has_sky_occluded() {
+            return 0;
+        }
+        self.poly_meta
+            .iter()
+            .filter(|m| m.is_sky_occluded())
+            .count()
     }
 
     #[inline]

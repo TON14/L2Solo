@@ -3,18 +3,22 @@
 use std::error::Error;
 
 use l2g2_core::{
-    BVH_FLAG_NODE_F32, BVH_FLAG_VERT_F32, BVH_FLAG_VERT_TILE_LOCAL_U16, BvhData, BvhNodeF32,
-    BvhNodeU16, BvhNodes, BvhVertexMode, BvhVertices, DismountOutcome, EncodeHeaderParams,
-    L2G2_DIR_ENTRY_LEN, L2G2_HEADER_LEN, L2G2_SCHEMA_MAJOR, L2G2_SCHEMA_MINOR,
-    L2G2_SECTION_ALIGN, L2g2Error, L2g2Region, MAX_REGION_BYTES, NAVMESH_HEADER_LEN,
-    NO_POLY_NEIGHBOR, NavMeshData, NavPortal, NavVertex, POLY_FLAG_SOURCE_KIND_MASK,
-    POLY_FLAG_SOURCE_KIND_SHIFT, PORTAL_FLAG_VERTICAL, PolyMeta, PolySourceKind,
-    REGION_WORLD_SIZE, RNM1_FLAG_HAS_SOURCE_KIND, SEC_FLAG_REQUIRED, SECTION_KIND_METADATA_JSON,
+    BVH_FLAG_HAS_TRI_META, BVH_FLAG_NODE_F32, BVH_FLAG_VERT_F32, BVH_FLAG_VERT_TILE_LOCAL_U16,
+    BvhData, BvhNodeF32, BvhNodeU16, BvhNodes, BvhVertexMode, BvhVertices, DismountOutcome,
+    EncodeHeaderParams, L2G2_DIR_ENTRY_LEN, L2G2_HEADER_LEN, L2G2_SCHEMA_MAJOR,
+    L2G2_SCHEMA_MINOR, L2G2_SECTION_ALIGN, L2g2Error, L2g2Region, MAX_REGION_BYTES,
+    NAVMESH_HEADER_LEN, NO_POLY_NEIGHBOR, NavMeshData, NavPortal, NavVertex,
+    POLY_FLAG_SKY_OCCLUDED, POLY_FLAG_SOURCE_KIND_MASK, POLY_FLAG_SOURCE_KIND_SHIFT,
+    PORTAL_FLAG_VERTICAL, PolyMeta, PolySourceKind, REGION_WORLD_SIZE, RNM1_FLAG_HAS_SKY_OCCLUDED,
+    RNM1_FLAG_HAS_SOURCE_KIND, RNM1_KNOWN_FLAGS, SEC_FLAG_REQUIRED, SECTION_KIND_METADATA_JSON,
     SECTION_KIND_NAVMESH, SECTION_KIND_SPAN_GRID, SECTION_KIND_STATIC_LOS_BVH,
     SECTION_KIND_WATER_VOLUMES, SERVER_Z_OFFSET, SRC_MASK_BLOCKING_VOLUME, SRC_MASK_BSP_WORLD,
-    SRC_MASK_MOVER, SRC_MASK_STATIC_MESH, SRC_MASK_TERRAIN, SurfaceTag, WaterVolumeRecord,
-    WaterVolumeShape, WaterVolumesData, ZFrame, crc32, encode_container, raw_to_server_z,
-    server_to_raw_z,
+    SRC_MASK_MOVER, SRC_MASK_STATIC_MESH, SRC_MASK_TERRAIN, SWIM_DEPTH_THRESHOLD, SurfaceTag,
+    TRI_META_ALPHA_CUTOUT, TRI_META_KNOWN_MASK, TRI_META_NON_SOLID_FOLIAGE_OR_CLOTH,
+    TRI_META_OPAQUE_SOLID, TRI_META_TRANSLUCENT_FX, TRI_META_TREE_TRUNK, TRI_META_TWO_SIDED,
+    WATER_FLAG_HAS_KIND, WATER_FORMAT_VERSION, WATER_HEADER_LEN, WATER_KNOWN_FLAGS,
+    WATER_SURFACE_BAND_Z, WaterKind, WaterVolumeRecord, WaterVolumeShape, WaterVolumesData, ZFrame,
+    crc32, crc32_update, encode_container, raw_to_server_z, server_to_raw_z,
 };
 
 fn header_params(rx: u8, ry: u8, z_frame: ZFrame) -> EncodeHeaderParams {
@@ -1109,7 +1113,7 @@ fn poly_source_kind_bit_layout_flags_and_legacy_compat() {
     bad_hdr.flags = 1 << 7;
     assert!(bad_hdr.try_encode_payload(&mut Vec::new()).is_err());
     let mut bad_hdr_bytes = nm_payload.clone();
-    bad_hdr_bytes[9] = 1 << 1;
+    bad_hdr_bytes[9] = 1 << 2;
     assert!(NavMeshData::decode_payload(&bad_hdr_bytes).is_err());
 
     let mut bad_res = nm.clone();
@@ -1146,6 +1150,7 @@ fn l2g2_region_water_volumes_query_and_server_offset() {
         volumes: vec![WaterVolumeRecord {
             min: [0.0, 0.0, -500.0],
             max: [200.0, 200.0, -100.0],
+            kind: WaterKind::Unknown,
             shape: WaterVolumeShape::ConvexPrism {
                 z_ref: -100.0,
                 slope_x: 0.0,
@@ -2273,4 +2278,589 @@ fn bvh_has_ceiling_within_exact_boundary_and_underflow_guards() {
             "clearance={bad} must return false"
         );
     }
+}
+
+#[test]
+fn water_f64_poly_and_swim_depth_threshold() {
+    assert_eq!(SWIM_DEPTH_THRESHOLD, 48.0);
+    assert_eq!(WATER_SURFACE_BAND_Z, 16.0);
+
+    // Snapped region-border prism at x in [-98304.0, -65536.0], y in [229376.0, 262144.0]
+    // (both CCW and CW windings).
+    let snapped_ccw = WaterVolumeRecord {
+        min: [-98304.0, 229376.0, -4780.0],
+        max: [-65536.0, 262144.0, -3780.0],
+        kind: WaterKind::Unknown,
+        shape: WaterVolumeShape::ConvexPrism {
+            z_ref: -3780.0,
+            slope_x: 0.0,
+            slope_y: 0.0,
+            verts_xy: vec![
+                [-98304.0, 229376.0],
+                [-65536.0, 229376.0],
+                [-65536.0, 262144.0],
+                [-98304.0, 262144.0],
+            ],
+        },
+    };
+    assert_eq!(
+        snapped_ccw.sample_at(-98304.0, 245000.0, -4000.0),
+        Some((-4780.0, -3780.0))
+    );
+    assert_eq!(
+        snapped_ccw.sample_at(-98303.9921875, 245000.0, -4000.0),
+        Some((-4780.0, -3780.0))
+    );
+    // Exterior negative control: 1 f32 ULP (0.0078125u = 78x QUERY_EPS) outside -98304.0
+    // (note: -98304.001f32 rounds to exact -98304.0f32 in IEEE 754 f32).
+    assert_eq!(snapped_ccw.sample_at(-98304.0078125, 245000.0, -4000.0), None);
+    // Strict 0-band keeps +1u dry.
+    assert_eq!(snapped_ccw.sample_at(-98303.9921875, 245000.0, -3779.0), None);
+
+    // Unsnapped 17_25 WaterVolume0 (west edge -98303.9921875): exact edge hits cleanly,
+    // while (-98304.0, 245000.0) (0.0078125u = 78x QUERY_EPS outside) remains strictly excluded
+    // because QUERY_EPS stays tight (no blind 1.0u loosening).
+    let unsnapped_cw = WaterVolumeRecord {
+        min: [-98303.9921875, 229375.984375, -4779.9932],
+        max: [-65535.9921875, 262143.984375, -3779.9932],
+        kind: WaterKind::Unknown,
+        shape: WaterVolumeShape::ConvexPrism {
+            z_ref: -3779.9932,
+            slope_x: 0.0,
+            slope_y: 0.0,
+            verts_xy: vec![
+                [-98303.9921875, 229375.984375],
+                [-98303.9921875, 262143.984375],
+                [-65535.9921875, 262143.984375],
+                [-65535.9921875, 229375.984375],
+            ],
+        },
+    };
+    assert_eq!(
+        unsnapped_cw.sample_at(-98303.9921875, 245000.0, -4000.0),
+        Some((-4779.9932, -3779.9932))
+    );
+    assert_eq!(unsnapped_cw.sample_at(-98304.0, 245000.0, -4000.0), None);
+
+    // Large rotated diamond at ~(-98304, 245000) where f32 cross-product ULPs reach 64-128 u^2:
+    // point sitting strictly on the diagonal midpoint must classify as inside under f64.
+    let v0 = [-98304.0f32, 245000.0];
+    let v1 = [-65536.0f32, 262144.0];
+    let v2 = [-81920.0f32, 278528.0];
+    let v3 = [-114688.0f32, 261384.0];
+    let diamond = WaterVolumeRecord {
+        min: [-114688.0, 245000.0, -4780.0],
+        max: [-65536.0, 278528.0, -3780.0],
+        kind: WaterKind::Unknown,
+        shape: WaterVolumeShape::ConvexPrism {
+            z_ref: -3780.0,
+            slope_x: 0.0,
+            slope_y: 0.0,
+            verts_xy: vec![v0, v1, v2, v3],
+        },
+    };
+    let mid_x = 0.5 * (v0[0] + v1[0]);
+    let mid_y = 0.5 * (v0[1] + v1[1]);
+    assert_eq!(
+        diamond.sample_at(mid_x, mid_y, -4000.0),
+        Some((-4780.0, -3780.0))
+    );
+    // Slightly outside the diagonal midpoint along outward normal must stay dry.
+    assert_eq!(diamond.sample_at(mid_x + 0.05, mid_y - 0.1, -4000.0), None);
+
+    // Large-coordinate SlopedTriSolid query uses f64 barycentrics accurately (and deduplicates
+    // shared-diagonal hits cleanly).
+    let bx = -98304.0f32;
+    let by = 229376.0f32;
+    let w = 32768.0f32;
+    let solid = WaterVolumeRecord {
+        min: [bx, by, -4780.0],
+        max: [bx + w, by + w, -3780.0],
+        kind: WaterKind::Unknown,
+        shape: WaterVolumeShape::SlopedTriSolid {
+            vertices: vec![
+                [bx, by, -4780.0],
+                [bx + w, by, -4780.0],
+                [bx + w, by + w, -4780.0],
+                [bx, by + w, -4780.0],
+                [bx, by, -3780.0],
+                [bx + w, by, -3780.0],
+                [bx + w, by + w, -3780.0],
+                [bx, by + w, -3780.0],
+            ],
+            indices: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [2, 3, 7],
+                [2, 7, 6],
+                [0, 4, 7],
+                [0, 7, 3],
+                [1, 2, 6],
+                [1, 6, 5],
+            ],
+        },
+    };
+    assert_eq!(
+        solid.sample_at(bx + 0.5 * w, by + 0.5 * w, -4000.0),
+        Some((-4780.0, -3780.0))
+    );
+    assert_eq!(solid.sample_at(bx + 0.5 * w, by + 0.5 * w, -3779.0), None);
+}
+
+#[test]
+fn bvh_two_sided_moller_trumbore_symmetry() {
+    let v0 = [0.0f32, 0.0, 0.0];
+    let v1 = [100.0f32, 0.0, 0.0];
+    let v2 = [0.0f32, 100.0, 0.0];
+
+    let t_front =
+        l2g2_core::bvh::ray_triangle([20.0, 20.0, 50.0], [0.0, 0.0, -1.0], v0, v1, v2, 0.0, 100.0)
+            .expect("front-face hit");
+    let t_back =
+        l2g2_core::bvh::ray_triangle([20.0, 20.0, -50.0], [0.0, 0.0, 1.0], v0, v1, v2, 0.0, 100.0)
+            .expect("back-face hit");
+    let t_flipped_winding =
+        l2g2_core::bvh::ray_triangle([20.0, 20.0, 50.0], [0.0, 0.0, -1.0], v0, v2, v1, 0.0, 100.0)
+            .expect("flipped-winding hit");
+    assert!((t_front - 50.0).abs() < 1e-5);
+    assert!((t_front - t_back).abs() < 1e-5);
+    assert!((t_front - t_flipped_winding).abs() < 1e-5);
+
+    // Confirm symmetry end-to-end through BvhData::raycast (both GlobalU16 and F32 paths).
+    let bvh_f32 = build_synthetic_bvh(BvhVertexMode::F32, true);
+    let bvh_u16 = build_synthetic_bvh(BvhVertexMode::GlobalU16, false);
+    for (label, bvh) in [("f32", &bvh_f32), ("global_u16", &bvh_u16)] {
+        let hit_down = bvh
+            .raycast([450.0, 450.0, 50.0], [0.0, 0.0, -1.0], 0.0, 100.0)
+            .unwrap_or_else(|| panic!("{label} downward hit"));
+        let hit_up = bvh
+            .raycast([450.0, 450.0, -50.0], [0.0, 0.0, 1.0], 0.0, 100.0)
+            .unwrap_or_else(|| panic!("{label} upward backface hit"));
+        assert!((hit_down.t - hit_up.t).abs() < 1e-4, "{label} asymmetric t");
+        assert_eq!(hit_down.tri_index, hit_up.tri_index, "{label} asymmetric tri_index");
+        assert!((hit_down.normal[2] - hit_up.normal[2]).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn bvh_tri_meta_constants_roundtrip_and_length_validation() {
+    let bits = [
+        TRI_META_ALPHA_CUTOUT,
+        TRI_META_TRANSLUCENT_FX,
+        TRI_META_TWO_SIDED,
+        TRI_META_TREE_TRUNK,
+        TRI_META_NON_SOLID_FOLIAGE_OR_CLOTH,
+        TRI_META_OPAQUE_SOLID,
+    ];
+    let mut combined = 0u8;
+    for b in bits {
+        assert_eq!(b.count_ones(), 1, "tri_meta flag {b:#04x} must be single-bit");
+        assert_eq!(combined & b, 0, "tri_meta flag {b:#04x} overlaps another flag");
+        combined |= b;
+    }
+    assert_eq!(combined, TRI_META_KNOWN_MASK);
+    assert_eq!(TRI_META_ALPHA_CUTOUT, 1 << 0);
+    assert_eq!(TRI_META_TRANSLUCENT_FX, 1 << 1);
+    assert_eq!(TRI_META_TWO_SIDED, 1 << 2);
+    assert_eq!(TRI_META_TREE_TRUNK, 1 << 3);
+    assert_eq!(TRI_META_NON_SOLID_FOLIAGE_OR_CLOTH, 1 << 4);
+    assert_eq!(TRI_META_OPAQUE_SOLID, 1 << 5);
+    assert_eq!(TRI_META_KNOWN_MASK, 0x3F);
+
+    let mut bvh = build_synthetic_bvh(BvhVertexMode::GlobalU16, false);
+    let ram_without_meta = bvh.ram_bytes();
+    let ser_without_meta = bvh.serialized_bytes();
+    let tri_count = bvh.tri_count();
+    let meta = vec![
+        TRI_META_OPAQUE_SOLID,
+        TRI_META_OPAQUE_SOLID | TRI_META_TWO_SIDED,
+        TRI_META_ALPHA_CUTOUT,
+        TRI_META_TRANSLUCENT_FX,
+        TRI_META_TREE_TRUNK,
+        TRI_META_NON_SOLID_FOLIAGE_OR_CLOTH,
+    ];
+    assert_eq!(meta.len(), tri_count);
+    bvh.tri_meta = Some(meta.clone());
+    assert_eq!(bvh.ram_bytes(), ram_without_meta + tri_count);
+    assert_eq!(bvh.serialized_bytes(), ser_without_meta + tri_count);
+
+    let mut payload = Vec::new();
+    bvh.try_encode_payload(&mut payload).expect("encode with tri_meta");
+    assert_eq!(payload.len(), bvh.serialized_bytes());
+    let stored_flags = u32::from_le_bytes(payload[12..16].try_into().unwrap());
+    assert_ne!(stored_flags & BVH_FLAG_HAS_TRI_META, 0);
+
+    let dec = BvhData::decode_payload(&payload).expect("decode with tri_meta");
+    assert_eq!(dec.tri_meta, Some(meta));
+    assert_eq!(dec.serialized_bytes(), payload.len());
+    assert_eq!(dec.ram_bytes(), bvh.ram_bytes());
+
+    // Wrong-length tri_meta (too short and too long) must be rejected by both try_encode_payload
+    // and decode_payload.
+    for bad_len in [tri_count - 1, tri_count + 1] {
+        let mut bad = bvh.clone();
+        bad.tri_meta = Some(vec![TRI_META_OPAQUE_SOLID; bad_len]);
+        let mut bad_buf = Vec::new();
+        assert!(
+            bad.try_encode_payload(&mut bad_buf).is_err(),
+            "try_encode_payload must reject tri_meta len {bad_len} != {tri_count}"
+        );
+        bad.encode_payload(&mut bad_buf);
+        assert!(
+            BvhData::decode_payload(&bad_buf).is_err(),
+            "decode_payload must reject tri_meta len {bad_len} != {tri_count}"
+        );
+    }
+}
+
+#[test]
+fn crc32_slicing_by_8_parity_all_lengths_and_alignments() {
+    fn byte_by_byte(mut crc: u32, bytes: &[u8]) -> u32 {
+        crc = !crc;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+
+    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    assert_eq!(crc32(b""), 0x0000_0000);
+
+    // Deterministic pseudo-random buffer large enough for len 0..=257 at alignments 0..8.
+    let mut data = vec![0u8; 257 + 8];
+    let mut state = 0x1234_5678_9ABC_DEF0u64;
+    for b in &mut data {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *b = (state >> 56) as u8;
+    }
+
+    for align in 0..8usize {
+        for len in 0..=257usize {
+            let slice = &data[align..align + len];
+            let expected = byte_by_byte(0, slice);
+            assert_eq!(
+                crc32(slice),
+                expected,
+                "crc32 mismatch at align={align}, len={len}"
+            );
+            if len >= 2 {
+                let mid = len / 2;
+                let seed = 0xA5A5_5A5Au32;
+                let expected_inc = byte_by_byte(byte_by_byte(seed, &slice[..mid]), &slice[mid..]);
+                let actual_inc = crc32_update(crc32_update(seed, &slice[..mid]), &slice[mid..]);
+                assert_eq!(
+                    actual_inc, expected_inc,
+                    "crc32_update mismatch at align={align}, len={len}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn poly_sky_occluded_flag_roundtrip_and_legacy_compat() {
+    assert_eq!(RNM1_FLAG_HAS_SKY_OCCLUDED, 1 << 1);
+    assert_eq!(
+        RNM1_KNOWN_FLAGS,
+        RNM1_FLAG_HAS_SOURCE_KIND | RNM1_FLAG_HAS_SKY_OCCLUDED
+    );
+    assert_eq!(POLY_FLAG_SKY_OCCLUDED, 1 << 4);
+    assert_eq!(POLY_FLAG_SKY_OCCLUDED & POLY_FLAG_SOURCE_KIND_MASK, 0);
+
+    // Bit manipulation leaves unrelated bits intact (both directions).
+    let mut meta = PolyMeta {
+        surface_tag: SurfaceTag::Walkable.as_u8(),
+        flags: 0b1010_0001,
+        band_id: 0,
+    };
+    meta.set_source_kind(PolySourceKind::BspWorld);
+    assert!(!meta.is_sky_occluded());
+    meta.set_sky_occluded(true);
+    assert!(meta.is_sky_occluded());
+    assert_eq!(meta.source_kind(), PolySourceKind::BspWorld);
+    assert_eq!(meta.flags, 0b1011_0001 | (PolySourceKind::BspWorld.as_u8() << 1));
+    meta.set_source_kind(PolySourceKind::StaticMesh);
+    assert!(meta.is_sky_occluded());
+    meta.set_sky_occluded(false);
+    assert!(!meta.is_sky_occluded());
+    assert_eq!(meta.source_kind(), PolySourceKind::StaticMesh);
+    assert_eq!(meta.flags, 0b1010_0001 | (PolySourceKind::StaticMesh.as_u8() << 1));
+
+    // Round-trip with both RNM1_FLAG_HAS_SOURCE_KIND and RNM1_FLAG_HAS_SKY_OCCLUDED.
+    let bvh = build_synthetic_bvh(BvhVertexMode::GlobalU16, false);
+    let mut nm = build_synthetic_navmesh();
+    nm.flags = RNM1_FLAG_HAS_SOURCE_KIND | RNM1_FLAG_HAS_SKY_OCCLUDED;
+    nm.poly_meta[0].set_source_kind(PolySourceKind::BspWorld);
+    nm.poly_meta[0].set_sky_occluded(true);
+    nm.poly_meta[1].set_source_kind(PolySourceKind::Terrain);
+    nm.poly_meta[1].set_sky_occluded(false);
+
+    let mut payload = Vec::new();
+    nm.try_encode_payload(&mut payload)
+        .expect("encode RNM1 with sky_occluded");
+    let dec = NavMeshData::decode_payload(&payload).expect("decode RNM1 with sky_occluded");
+    assert!(dec.has_source_kind());
+    assert!(dec.has_sky_occluded());
+    assert_eq!(dec.poly_source_kind(0), Some(PolySourceKind::BspWorld));
+    assert_eq!(dec.poly_source_kind(1), Some(PolySourceKind::Terrain));
+    assert_eq!(dec.poly_sky_occluded(0), Some(true));
+    assert_eq!(dec.poly_sky_occluded(1), Some(false));
+    assert_eq!(dec.poly_sky_occluded(2), None);
+    assert_eq!(dec.sky_occluded_count(), 1);
+
+    let region =
+        L2g2Region::from_bytes(&encode_runtime_pack(&bvh, Some(&nm), ZFrame::RawUe2)).unwrap();
+    assert!(region.has_sky_occluded());
+    assert_eq!(region.poly_sky_occluded(0), Some(true));
+    assert_eq!(region.poly_sky_occluded(1), Some(false));
+    assert_eq!(region.poly_sky_occluded(2), None);
+
+    // Sky-occluded flag alone (without RNM1_FLAG_HAS_SOURCE_KIND) works independently.
+    let mut sky_only = build_synthetic_navmesh();
+    sky_only.flags = RNM1_FLAG_HAS_SKY_OCCLUDED;
+    sky_only.poly_meta[0].set_sky_occluded(true);
+    sky_only.poly_meta[1].set_sky_occluded(true);
+    let mut sky_only_buf = Vec::new();
+    sky_only
+        .try_encode_payload(&mut sky_only_buf)
+        .expect("encode sky_only");
+    let sky_only_dec = NavMeshData::decode_payload(&sky_only_buf).expect("decode sky_only");
+    assert!(!sky_only_dec.has_source_kind());
+    assert!(sky_only_dec.has_sky_occluded());
+    assert_eq!(sky_only_dec.poly_source_kind(0), Some(PolySourceKind::Unknown));
+    assert_eq!(sky_only_dec.sky_occluded_count(), 2);
+
+    // Legacy RNM1 (flags = 0x01, RNM1_FLAG_HAS_SKY_OCCLUDED = 0) ignores bit 4.
+    let mut legacy = build_synthetic_navmesh();
+    legacy.flags = RNM1_FLAG_HAS_SOURCE_KIND;
+    legacy.poly_meta[0].set_source_kind(PolySourceKind::Terrain);
+    legacy.poly_meta[0].flags |= POLY_FLAG_SKY_OCCLUDED;
+    let leg_region =
+        L2g2Region::from_bytes(&encode_runtime_pack(&bvh, Some(&legacy), ZFrame::RawUe2))
+            .expect("legacy flags=0x01 decodes cleanly");
+    assert!(!leg_region.has_sky_occluded());
+    assert_eq!(leg_region.poly_sky_occluded(0), None);
+    assert_eq!(leg_region.poly_sky_occluded(1), None);
+    assert_eq!(leg_region.navmesh().unwrap().sky_occluded_count(), 0);
+    assert_eq!(leg_region.poly_source_kind(0), Some(PolySourceKind::Terrain));
+}
+
+#[test]
+fn water_kind_v2_extension_roundtrip_validation_and_legacy_compat() {
+    assert_eq!(WATER_FORMAT_VERSION, 1);
+    assert_eq!(WATER_FLAG_HAS_KIND, 1 << 0);
+    assert_eq!(WATER_KNOWN_FLAGS, WATER_FLAG_HAS_KIND);
+    assert_eq!(WaterKind::default(), WaterKind::Unknown);
+
+    for (raw, expected, name) in [
+        (0u8, WaterKind::Unknown, "unknown"),
+        (1, WaterKind::Sea, "sea"),
+        (2, WaterKind::River, "river"),
+        (3, WaterKind::Lake, "lake"),
+        (4, WaterKind::Pool, "pool"),
+    ] {
+        assert_eq!(WaterKind::from_u8(raw).unwrap(), expected);
+        assert_eq!(expected.as_u8(), raw);
+        assert_eq!(expected.as_str(), name);
+        assert_eq!(expected.name(), name);
+    }
+    assert!(WaterKind::from_u8(5).is_err());
+    assert!(WaterKind::from_u8(255).is_err());
+
+    let make_prism = |min_z: f32, max_z: f32, kind: WaterKind| WaterVolumeRecord {
+        min: [0.0, 0.0, min_z],
+        max: [100.0, 100.0, max_z],
+        kind,
+        shape: WaterVolumeShape::ConvexPrism {
+            z_ref: max_z,
+            slope_x: 0.0,
+            slope_y: 0.0,
+            verts_xy: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
+        },
+    };
+    let make_solid = |x0: f32, kind: WaterKind| {
+        let x1 = x0 + 100.0;
+        WaterVolumeRecord {
+            min: [x0, 0.0, -200.0],
+            max: [x1, 100.0, -100.0],
+            kind,
+            shape: WaterVolumeShape::SlopedTriSolid {
+                vertices: vec![
+                    [x0, 0.0, -200.0],
+                    [x1, 0.0, -200.0],
+                    [x1, 100.0, -200.0],
+                    [x0, 100.0, -200.0],
+                    [x0, 0.0, -100.0],
+                    [x1, 0.0, -100.0],
+                    [x1, 100.0, -100.0],
+                    [x0, 100.0, -100.0],
+                ],
+                indices: vec![
+                    [0, 2, 1],
+                    [0, 3, 2],
+                    [4, 5, 6],
+                    [4, 6, 7],
+                    [0, 1, 5],
+                    [0, 5, 4],
+                    [2, 3, 7],
+                    [2, 7, 6],
+                    [0, 4, 7],
+                    [0, 7, 3],
+                    [1, 2, 6],
+                    [1, 6, 5],
+                ],
+            },
+        }
+    };
+
+    // Legacy flags=0 encode/decode compatibility and strict reserved-byte rejection.
+    let legacy = WaterVolumesData {
+        rx: 17,
+        ry: 25,
+        flags: 0,
+        volumes: vec![make_prism(-500.0, -100.0, WaterKind::Unknown)],
+    };
+    let mut legacy_buf = Vec::new();
+    legacy
+        .try_encode_payload(&mut legacy_buf)
+        .expect("encode legacy RWV1 flags=0");
+    assert_eq!(legacy_buf[7], 0);
+    assert_eq!(legacy_buf[WATER_HEADER_LEN + 25], 0);
+    let legacy_dec = WaterVolumesData::decode_payload(&legacy_buf).expect("decode legacy flags=0");
+    assert!(!legacy_dec.has_kind());
+    assert_eq!(legacy_dec.kind_counts(), [1, 0, 0, 0, 0]);
+    assert_eq!(
+        legacy_dec.water_volume_kind_at(50.0, 50.0, -250.0),
+        Some(WaterKind::Unknown)
+    );
+    assert_eq!(legacy_dec.water_volume_kind_at(50.0, 50.0, -50.0), None);
+
+    let mut legacy_bad_res0 = legacy_buf.clone();
+    legacy_bad_res0[WATER_HEADER_LEN + 25] = 1;
+    assert!(WaterVolumesData::decode_payload(&legacy_bad_res0).is_err());
+
+    let mut legacy_bad_res1 = legacy_buf.clone();
+    legacy_bad_res1[WATER_HEADER_LEN + 26] = 1;
+    assert!(WaterVolumesData::decode_payload(&legacy_bad_res1).is_err());
+
+    let mut legacy_bad_flag = legacy_buf;
+    legacy_bad_flag[7] = 1 << 1;
+    assert!(WaterVolumesData::decode_payload(&legacy_bad_flag).is_err());
+
+    // try_encode_payload rejects non-Unknown kind when flags=0; raw encode_payload writes 0.
+    let mismatch = WaterVolumesData {
+        rx: 17,
+        ry: 25,
+        flags: 0,
+        volumes: vec![make_prism(-500.0, -100.0, WaterKind::Sea)],
+    };
+    assert!(mismatch.try_encode_payload(&mut Vec::new()).is_err());
+    let mut mismatch_raw = Vec::new();
+    mismatch.encode_payload(&mut mismatch_raw);
+    assert_eq!(mismatch_raw[WATER_HEADER_LEN + 25], 0);
+    let mismatch_dec =
+        WaterVolumesData::decode_payload(&mismatch_raw).expect("decode raw flags=0 payload");
+    assert!(!mismatch_dec.has_kind());
+    assert_eq!(
+        mismatch_dec.water_volume_kind_at(50.0, 50.0, -250.0),
+        Some(WaterKind::Unknown)
+    );
+
+    // v2 flags=WATER_FLAG_HAS_KIND round-trips all 5 variants across both shape types.
+    let v2 = WaterVolumesData {
+        rx: 17,
+        ry: 25,
+        flags: WATER_FLAG_HAS_KIND,
+        volumes: vec![
+            make_prism(-500.0, -300.0, WaterKind::Sea),
+            make_prism(-350.0, -100.0, WaterKind::River),
+            make_prism(-600.0, -450.0, WaterKind::Lake),
+            make_solid(200.0, WaterKind::Pool),
+            make_solid(400.0, WaterKind::Unknown),
+        ],
+    };
+    let mut v2_buf = Vec::new();
+    v2.try_encode_payload(&mut v2_buf)
+        .expect("encode RWV1 with WATER_FLAG_HAS_KIND");
+    assert_eq!(v2_buf[7], WATER_FLAG_HAS_KIND);
+    let v2_dec = WaterVolumesData::decode_payload(&v2_buf).expect("decode RWV1 v2");
+    assert_eq!(v2_dec, v2);
+    assert!(v2_dec.has_kind());
+    assert_eq!(v2_dec.kind_counts(), [1, 1, 1, 1, 1]);
+
+    // Tie-break matches water_volume_at: River (max_z=-100) beats Sea (max_z=-300) at z=-320;
+    // below River min_z (-350), Sea wins at z=-400; below Sea min_z (-500), Lake wins at z=-550.
+    assert_eq!(
+        v2_dec.water_volume_at(50.0, 50.0, -320.0),
+        Some((-350.0, -100.0))
+    );
+    assert_eq!(
+        v2_dec.water_volume_kind_at(50.0, 50.0, -320.0),
+        Some(WaterKind::River)
+    );
+    assert_eq!(
+        v2_dec.water_volume_kind_at(50.0, 50.0, -400.0),
+        Some(WaterKind::Sea)
+    );
+    assert_eq!(
+        v2_dec.water_volume_kind_at(50.0, 50.0, -550.0),
+        Some(WaterKind::Lake)
+    );
+    assert_eq!(
+        v2_dec.water_volume_kind_at(250.0, 50.0, -150.0),
+        Some(WaterKind::Pool)
+    );
+    assert_eq!(
+        v2_dec.water_volume_kind_at(450.0, 50.0, -150.0),
+        Some(WaterKind::Unknown)
+    );
+    assert_eq!(v2_dec.water_volume_kind_at(50.0, 50.0, 0.0), None);
+
+    // Reject out-of-range WaterKind (5, 255) and non-zero rec_res1 under WATER_FLAG_HAS_KIND.
+    for bad_kind in [5u8, 255] {
+        let mut bad = v2_buf.clone();
+        bad[WATER_HEADER_LEN + 25] = bad_kind;
+        assert!(WaterVolumesData::decode_payload(&bad).is_err());
+    }
+    let mut bad_res1 = v2_buf.clone();
+    bad_res1[WATER_HEADER_LEN + 26] = 1;
+    assert!(WaterVolumesData::decode_payload(&bad_res1).is_err());
+
+    // L2g2Region forwarding methods (raw & server Z frame).
+    let bvh = build_synthetic_bvh(BvhVertexMode::GlobalU16, false);
+    let mut bvh_payload = Vec::new();
+    bvh.encode_payload(&mut bvh_payload);
+    let pack = encode_container(
+        header_params(17, 25, ZFrame::RawUe2),
+        &[
+            (SECTION_KIND_STATIC_LOS_BVH, SEC_FLAG_REQUIRED, bvh_payload),
+            (SECTION_KIND_WATER_VOLUMES, 0, v2_buf),
+        ],
+    );
+    let region = L2g2Region::from_bytes(&pack).expect("decode region with RWV1 v2");
+    assert!(region.water_volumes_has_kind());
+    assert_eq!(region.water_kind_at(50.0, 50.0, -400.0), Some(WaterKind::Sea));
+    assert_eq!(
+        region.water_kind_at_server(50.0, 50.0, -400.0 + SERVER_Z_OFFSET),
+        Some(WaterKind::Sea)
+    );
+    assert_eq!(
+        region.water_kind_at_server(250.0, 50.0, -150.0 + SERVER_Z_OFFSET),
+        Some(WaterKind::Pool)
+    );
+    assert_eq!(
+        region.water_kind_at_server(50.0, 50.0, -50.0 + SERVER_Z_OFFSET),
+        None
+    );
 }

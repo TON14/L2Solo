@@ -17,8 +17,34 @@ pub const BVH_FLAG_HAS_TRI_META: u32 = 1 << 3;
 pub const BVH_KNOWN_FLAGS: u32 =
     BVH_FLAG_VERT_TILE_LOCAL_U16 | BVH_FLAG_VERT_F32 | BVH_FLAG_NODE_F32 | BVH_FLAG_HAS_TRI_META;
 
+/// Canonical per-triangle `u8` metadata bitflags stored in `BvhData.tri_meta`
+/// when `BVH_FLAG_HAS_TRI_META` (`0x0008`) is set.
+pub const TRI_META_ALPHA_CUTOUT: u8 = 1 << 0;
+pub const TRI_META_TRANSLUCENT_FX: u8 = 1 << 1;
+pub const TRI_META_TWO_SIDED: u8 = 1 << 2;
+pub const TRI_META_TREE_TRUNK: u8 = 1 << 3;
+pub const TRI_META_NON_SOLID_FOLIAGE_OR_CLOTH: u8 = 1 << 4;
+pub const TRI_META_OPAQUE_SOLID: u8 = 1 << 5;
+pub const TRI_META_KNOWN_MASK: u8 = TRI_META_ALPHA_CUTOUT
+    | TRI_META_TRANSLUCENT_FX
+    | TRI_META_TWO_SIDED
+    | TRI_META_TREE_TRUNK
+    | TRI_META_NON_SOLID_FOLIAGE_OR_CLOTH
+    | TRI_META_OPAQUE_SOLID;
+
 /// Strict per-axis L-infinity quantization error ceiling for v1.0 (UE2 units).
 pub const MAX_QUANT_ERR_LIMIT_UE2: f32 = 0.5;
+
+/// Result of a swept-sphere collision cast in `STATIC_LOS_BVH`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SphereHit {
+    pub t: f32,
+    pub center: [f32; 3],
+    pub contact: [f32; 3],
+    pub normal: [f32; 3],
+    pub tri_index: u32,
+    pub initial_overlap: bool,
+}
 
 /// Vertex storage mode for [`BvhData`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -709,6 +735,510 @@ impl BvhData {
         !self.raycast_any(a, dir, 1.0e-2, (len - 1.0e-2).max(1.0e-2))
     }
 
+    /// Zero-allocation swept-sphere collision cast from `start` to `end` with `radius`
+    /// (`[u32; 64]` traversal stack, hardened `f64` Linahan `arXiv:1211.0059` narrowphase).
+    ///
+    /// Triangles are treated as two-sided; the returned `normal` is unit-length and points
+    /// toward `start` (falling back to the oriented triangle normal or `[0.0, 0.0, 1.0]` only
+    /// when contact separation is genuinely zero).
+    ///
+    /// Conservative `BvhNodeU16` padding:
+    /// The reference builder (`src/bvh.rs::build_conservative_u16_nodes_for_indices`) rounds
+    /// `node.min` down and `node.max` up to conservatively enclose triangle vertices. To remain
+    /// sound even for encoders that truncate/round `u16` node bounds by up to one full `scale[a]`
+    /// step AND for spheres starting outside `[origin_min, aabb_max]` within `radius` of a
+    /// boundary triangle, each axis is padded in `f32` `q`-space by
+    /// `ceil((radius + 1e-3 + scale[a]) * max(inv_scale[a], 1.0 / scale[a])) + 1`
+    /// (plus `1e-5 * max(|qo[a]|, |qend[a]|)` float-rounding margin) without clamping the
+    /// padded bounds to `[0, 65535]`.
+    #[inline]
+    pub fn sphere_cast(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        radius: f32,
+    ) -> Option<SphereHit> {
+        if !radius.is_finite() || radius < 0.0 {
+            return None;
+        }
+        if !start[0].is_finite()
+            || !start[1].is_finite()
+            || !start[2].is_finite()
+            || !end[0].is_finite()
+            || !end[1].is_finite()
+            || !end[2].is_finite()
+        {
+            return None;
+        }
+        if self.nodes.is_empty() || self.indices.is_empty() {
+            return None;
+        }
+        if radius == 0.0 {
+            let d = sub3(end, start);
+            let len = dot3(d, d).sqrt();
+            if !len.is_finite() || len <= 1e-5 {
+                return None;
+            }
+            let hit = self.raycast_segment(start, end)?;
+            let t = (hit.t / len).clamp(0.0, 1.0);
+            let mut normal = hit.normal;
+            if dot3(normal, d) > 0.0 {
+                normal = [-normal[0], -normal[1], -normal[2]];
+            }
+            return Some(SphereHit {
+                t,
+                center: hit.point,
+                contact: hit.point,
+                normal,
+                tri_index: hit.tri_index,
+                initial_overlap: hit.t == 0.0,
+            });
+        }
+        if let (BvhNodes::U16(nodes), BvhVertices::GlobalU16(vertices)) =
+            (&self.nodes, &self.vertices)
+        {
+            return self.sphere_cast_global_u16_fast(nodes, vertices, start, end, radius);
+        }
+        self.sphere_cast_general(start, end, radius)
+    }
+
+    #[inline]
+    fn sphere_cast_global_u16_fast(
+        &self,
+        nodes: &[BvhNodeU16],
+        vertices: &[[u16; 3]],
+        start: [f32; 3],
+        end: [f32; 3],
+        radius: f32,
+    ) -> Option<SphereHit> {
+        let s64 = to_f64_3(start);
+        let e64 = to_f64_3(end);
+        let d64 = sub3_f64(e64, s64);
+        let d_len_sq = dot3_f64(d64, d64);
+        let is_zero_move = d_len_sq <= 1e-24;
+        let r64 = f64::from(radius);
+
+        let qo = [
+            (start[0] - self.origin_min[0]) * self.inv_scale[0],
+            (start[1] - self.origin_min[1]) * self.inv_scale[1],
+            (start[2] - self.origin_min[2]) * self.inv_scale[2],
+        ];
+        let d_f32 = sub3(end, start);
+        let qd = [
+            d_f32[0] * self.inv_scale[0],
+            d_f32[1] * self.inv_scale[1],
+            d_f32[2] * self.inv_scale[2],
+        ];
+        let qend = add3(qo, qd);
+        let inv_qd = safe_inv_dir(qd);
+
+        let mut pad_q =
+            compute_u16_pad_q(self.scale, self.inv_scale, r64, SPHERE_CAST_AABB_SKIN_F64);
+        for a in 0..3 {
+            pad_q[a] += 1e-5 * qo[a].abs().max(qend[a].abs());
+        }
+
+        let mut t_prune = if is_zero_move { 0.0f32 } else { 1.0f32 };
+        let (mut seg_qmin, mut seg_qmax) = if is_zero_move {
+            (
+                [qo[0] - pad_q[0], qo[1] - pad_q[1], qo[2] - pad_q[2]],
+                [qo[0] + pad_q[0], qo[1] + pad_q[1], qo[2] + pad_q[2]],
+            )
+        } else {
+            (
+                [
+                    qo[0].min(qend[0]) - pad_q[0],
+                    qo[1].min(qend[1]) - pad_q[1],
+                    qo[2].min(qend[2]) - pad_q[2],
+                ],
+                [
+                    qo[0].max(qend[0]) + pad_q[0],
+                    qo[1].max(qend[1]) + pad_q[1],
+                    qo[2].max(qend[2]) + pad_q[2],
+                ],
+            )
+        };
+
+        let mut best_tri = u32::MAX;
+        let mut best_hit = SweepHitF64 {
+            t: 1.0,
+            dist_sq: f64::INFINITY,
+            initial_overlap: false,
+        };
+        let mut stack = [0u32; TRAVERSAL_STACK_LEN];
+        let mut sp = 1usize;
+        stack[0] = 0;
+
+        while sp > 0 {
+            sp -= 1;
+            let ni = stack[sp] as usize;
+            let node = nodes[ni];
+            let mn = [
+                f32::from(node.min[0]),
+                f32::from(node.min[1]),
+                f32::from(node.min[2]),
+            ];
+            let mx = [
+                f32::from(node.max[0]),
+                f32::from(node.max[1]),
+                f32::from(node.max[2]),
+            ];
+            if sphere_node_hit(qo, inv_qd, mn, mx, pad_q, t_prune).is_none() {
+                continue;
+            }
+            if node.count > 0 {
+                let start_idx = node.first_or_right as usize;
+                let end_idx = start_idx + node.count as usize;
+                for (offset, tri) in self.indices[start_idx..end_idx].iter().enumerate() {
+                    let q0 = vertices[tri[0] as usize];
+                    let q1 = vertices[tri[1] as usize];
+                    let q2 = vertices[tri[2] as usize];
+                    let tqmin_x = f32::from(q0[0].min(q1[0]).min(q2[0]));
+                    let tqmax_x = f32::from(q0[0].max(q1[0]).max(q2[0]));
+                    if tqmax_x < seg_qmin[0] || tqmin_x > seg_qmax[0] {
+                        continue;
+                    }
+                    let tqmin_y = f32::from(q0[1].min(q1[1]).min(q2[1]));
+                    let tqmax_y = f32::from(q0[1].max(q1[1]).max(q2[1]));
+                    if tqmax_y < seg_qmin[1] || tqmin_y > seg_qmax[1] {
+                        continue;
+                    }
+                    let tqmin_z = f32::from(q0[2].min(q1[2]).min(q2[2]));
+                    let tqmax_z = f32::from(q0[2].max(q1[2]).max(q2[2]));
+                    if tqmax_z < seg_qmin[2] || tqmin_z > seg_qmax[2] {
+                        continue;
+                    }
+                    let v0 = self.dequant_global(q0);
+                    let v1 = self.dequant_global(q1);
+                    let v2 = self.dequant_global(q2);
+                    let only_initial = is_zero_move || best_hit.initial_overlap;
+                    let t_limit = if best_tri == u32::MAX {
+                        1.0 + 1e-12
+                    } else {
+                        best_hit.t
+                    };
+                    if let Some(cand) = sweep_sphere_triangle_f64(
+                        s64,
+                        d64,
+                        d_len_sq,
+                        r64,
+                        to_f64_3(v0),
+                        to_f64_3(v1),
+                        to_f64_3(v2),
+                        t_limit,
+                        only_initial,
+                    ) {
+                        let tri_idx = (start_idx + offset) as u32;
+                        if is_better_sphere_hit(best_tri, best_hit, tri_idx, cand) {
+                            best_tri = tri_idx;
+                            best_hit = cand;
+                            if best_hit.initial_overlap {
+                                t_prune = 0.0;
+                                seg_qmin = [qo[0] - pad_q[0], qo[1] - pad_q[1], qo[2] - pad_q[2]];
+                                seg_qmax = [qo[0] + pad_q[0], qo[1] + pad_q[1], qo[2] + pad_q[2]];
+                            } else {
+                                let t_hi = (best_hit.t + 1e-6).min(1.0) as f32;
+                                t_prune = t_hi;
+                                let qcur = [
+                                    qo[0] + qd[0] * t_hi,
+                                    qo[1] + qd[1] * t_hi,
+                                    qo[2] + qd[2] * t_hi,
+                                ];
+                                seg_qmin = [
+                                    qo[0].min(qcur[0]) - pad_q[0],
+                                    qo[1].min(qcur[1]) - pad_q[1],
+                                    qo[2].min(qcur[2]) - pad_q[2],
+                                ];
+                                seg_qmax = [
+                                    qo[0].max(qcur[0]) + pad_q[0],
+                                    qo[1].max(qcur[1]) + pad_q[1],
+                                    qo[2].max(qcur[2]) + pad_q[2],
+                                ];
+                            }
+                        }
+                    }
+                }
+            } else {
+                let left = ni as u32 + 1;
+                let right = node.first_or_right;
+                let ln = nodes[left as usize];
+                let rn = nodes[right as usize];
+                let dl = sphere_node_hit(
+                    qo,
+                    inv_qd,
+                    [
+                        f32::from(ln.min[0]),
+                        f32::from(ln.min[1]),
+                        f32::from(ln.min[2]),
+                    ],
+                    [
+                        f32::from(ln.max[0]),
+                        f32::from(ln.max[1]),
+                        f32::from(ln.max[2]),
+                    ],
+                    pad_q,
+                    t_prune,
+                );
+                let dr = sphere_node_hit(
+                    qo,
+                    inv_qd,
+                    [
+                        f32::from(rn.min[0]),
+                        f32::from(rn.min[1]),
+                        f32::from(rn.min[2]),
+                    ],
+                    [
+                        f32::from(rn.max[0]),
+                        f32::from(rn.max[1]),
+                        f32::from(rn.max[2]),
+                    ],
+                    pad_q,
+                    t_prune,
+                );
+                push_children(&mut stack, &mut sp, left, right, dl, dr);
+            }
+        }
+
+        if best_tri == u32::MAX {
+            None
+        } else {
+            let tri = self.indices[best_tri as usize];
+            let v0 = self.dequant_global(vertices[tri[0] as usize]);
+            let v1 = self.dequant_global(vertices[tri[1] as usize]);
+            let v2 = self.dequant_global(vertices[tri[2] as usize]);
+            Some(finalize_sphere_hit(start, end, v0, v1, v2, best_tri, best_hit))
+        }
+    }
+
+    fn sphere_cast_general(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        radius: f32,
+    ) -> Option<SphereHit> {
+        let s64 = to_f64_3(start);
+        let e64 = to_f64_3(end);
+        let d64 = sub3_f64(e64, s64);
+        let d_len_sq = dot3_f64(d64, d64);
+        let is_zero_move = d_len_sq <= 1e-24;
+        let r64 = f64::from(radius);
+
+        let d_f32 = sub3(end, start);
+        let inv_d = safe_inv_dir(d_f32);
+        let qo = [
+            (start[0] - self.origin_min[0]) * self.inv_scale[0],
+            (start[1] - self.origin_min[1]) * self.inv_scale[1],
+            (start[2] - self.origin_min[2]) * self.inv_scale[2],
+        ];
+        let qd = [
+            d_f32[0] * self.inv_scale[0],
+            d_f32[1] * self.inv_scale[1],
+            d_f32[2] * self.inv_scale[2],
+        ];
+        let qend = add3(qo, qd);
+        let inv_qd = safe_inv_dir(qd);
+
+        let mut pad_q =
+            compute_u16_pad_q(self.scale, self.inv_scale, r64, SPHERE_CAST_AABB_SKIN_F64);
+        for a in 0..3 {
+            pad_q[a] += 1e-5 * qo[a].abs().max(qend[a].abs());
+        }
+        let max_coord = start[0]
+            .abs()
+            .max(start[1].abs())
+            .max(start[2].abs())
+            .max(end[0].abs())
+            .max(end[1].abs())
+            .max(end[2].abs());
+        let pad_w_scalar =
+            (r64 + SPHERE_CAST_AABB_SKIN_F64 + 1e-5 * (f64::from(max_coord) + r64)) as f32;
+        let pad_w = [pad_w_scalar; 3];
+
+        let mut t_prune = if is_zero_move { 0.0f32 } else { 1.0f32 };
+        let mut seg_wmin = if is_zero_move {
+            sub3(start, pad_w)
+        } else {
+            sub3(min3(start, end), pad_w)
+        };
+        let mut seg_wmax = if is_zero_move {
+            add3(start, pad_w)
+        } else {
+            add3(max3(start, end), pad_w)
+        };
+
+        let mut best_tri = u32::MAX;
+        let mut best_hit = SweepHitF64 {
+            t: 1.0,
+            dist_sq: f64::INFINITY,
+            initial_overlap: false,
+        };
+        let mut stack = [0u32; TRAVERSAL_STACK_LEN];
+        let mut sp = 1usize;
+        stack[0] = 0;
+
+        while sp > 0 {
+            sp -= 1;
+            let ni = stack[sp] as usize;
+            let (first_or_right, count, hit_box) = match &self.nodes {
+                BvhNodes::U16(nodes) => {
+                    let n = nodes[ni];
+                    let mn = [
+                        f32::from(n.min[0]),
+                        f32::from(n.min[1]),
+                        f32::from(n.min[2]),
+                    ];
+                    let mx = [
+                        f32::from(n.max[0]),
+                        f32::from(n.max[1]),
+                        f32::from(n.max[2]),
+                    ];
+                    (
+                        n.first_or_right,
+                        n.count,
+                        sphere_node_hit(qo, inv_qd, mn, mx, pad_q, t_prune),
+                    )
+                }
+                BvhNodes::F32(nodes) => {
+                    let n = nodes[ni];
+                    (
+                        n.first_or_right,
+                        n.count,
+                        sphere_node_hit(start, inv_d, n.min, n.max, pad_w, t_prune),
+                    )
+                }
+            };
+            if hit_box.is_none() {
+                continue;
+            }
+            if count > 0 {
+                let start_idx = first_or_right as usize;
+                let end_idx = start_idx + count as usize;
+                for (offset, tri) in self.indices[start_idx..end_idx].iter().enumerate() {
+                    let v0 = dequant_from_store(&self.vertices, tri[0], self.origin_min, self.scale);
+                    let v1 = dequant_from_store(&self.vertices, tri[1], self.origin_min, self.scale);
+                    let v2 = dequant_from_store(&self.vertices, tri[2], self.origin_min, self.scale);
+                    let tri_min = min3(min3(v0, v1), v2);
+                    let tri_max = max3(max3(v0, v1), v2);
+                    if tri_max[0] < seg_wmin[0]
+                        || tri_min[0] > seg_wmax[0]
+                        || tri_max[1] < seg_wmin[1]
+                        || tri_min[1] > seg_wmax[1]
+                        || tri_max[2] < seg_wmin[2]
+                        || tri_min[2] > seg_wmax[2]
+                    {
+                        continue;
+                    }
+                    let only_initial = is_zero_move || best_hit.initial_overlap;
+                    let t_limit = if best_tri == u32::MAX {
+                        1.0 + 1e-12
+                    } else {
+                        best_hit.t
+                    };
+                    if let Some(cand) = sweep_sphere_triangle_f64(
+                        s64,
+                        d64,
+                        d_len_sq,
+                        r64,
+                        to_f64_3(v0),
+                        to_f64_3(v1),
+                        to_f64_3(v2),
+                        t_limit,
+                        only_initial,
+                    ) {
+                        let tri_idx = (start_idx + offset) as u32;
+                        if is_better_sphere_hit(best_tri, best_hit, tri_idx, cand) {
+                            best_tri = tri_idx;
+                            best_hit = cand;
+                            if best_hit.initial_overlap {
+                                t_prune = 0.0;
+                                seg_wmin = sub3(start, pad_w);
+                                seg_wmax = add3(start, pad_w);
+                            } else {
+                                let t_hi = (best_hit.t + 1e-6).min(1.0) as f32;
+                                t_prune = t_hi;
+                                let wcur = add3(start, mul3(d_f32, t_hi));
+                                seg_wmin = sub3(min3(start, wcur), pad_w);
+                                seg_wmax = add3(max3(start, wcur), pad_w);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let left = ni as u32 + 1;
+                let right = first_or_right;
+                let (dl, dr) = match &self.nodes {
+                    BvhNodes::U16(nodes) => {
+                        let ln = nodes[left as usize];
+                        let rn = nodes[right as usize];
+                        (
+                            sphere_node_hit(
+                                qo,
+                                inv_qd,
+                                [
+                                    f32::from(ln.min[0]),
+                                    f32::from(ln.min[1]),
+                                    f32::from(ln.min[2]),
+                                ],
+                                [
+                                    f32::from(ln.max[0]),
+                                    f32::from(ln.max[1]),
+                                    f32::from(ln.max[2]),
+                                ],
+                                pad_q,
+                                t_prune,
+                            ),
+                            sphere_node_hit(
+                                qo,
+                                inv_qd,
+                                [
+                                    f32::from(rn.min[0]),
+                                    f32::from(rn.min[1]),
+                                    f32::from(rn.min[2]),
+                                ],
+                                [
+                                    f32::from(rn.max[0]),
+                                    f32::from(rn.max[1]),
+                                    f32::from(rn.max[2]),
+                                ],
+                                pad_q,
+                                t_prune,
+                            ),
+                        )
+                    }
+                    BvhNodes::F32(nodes) => (
+                        sphere_node_hit(
+                            start,
+                            inv_d,
+                            nodes[left as usize].min,
+                            nodes[left as usize].max,
+                            pad_w,
+                            t_prune,
+                        ),
+                        sphere_node_hit(
+                            start,
+                            inv_d,
+                            nodes[right as usize].min,
+                            nodes[right as usize].max,
+                            pad_w,
+                            t_prune,
+                        ),
+                    ),
+                };
+                push_children(&mut stack, &mut sp, left, right, dl, dr);
+            }
+        }
+
+        if best_tri == u32::MAX {
+            None
+        } else {
+            let tri = self.indices[best_tri as usize];
+            let v0 = dequant_from_store(&self.vertices, tri[0], self.origin_min, self.scale);
+            let v1 = dequant_from_store(&self.vertices, tri[1], self.origin_min, self.scale);
+            let v2 = dequant_from_store(&self.vertices, tri[2], self.origin_min, self.scale);
+            Some(finalize_sphere_hit(start, end, v0, v1, v2, best_tri, best_hit))
+        }
+    }
+
     /// Encodes the v1.0 `STATIC_LOS_BVH` section payload (48-byte subheader + verts + indices +
     /// optional `tri_meta` + 20 B `BvhNodeU16` or opt-in 32 B `BvhNodeF32` nodes).
     pub fn encode_payload(&self, out: &mut Vec<u8>) {
@@ -811,6 +1341,22 @@ impl BvhData {
                 }
             }
         }
+    }
+
+    /// Validates `tri_meta` length invariant (`tri_meta.len() == indices.len()` when present)
+    /// before encoding the v1.0 `STATIC_LOS_BVH` section payload.
+    pub fn try_encode_payload(&self, out: &mut Vec<u8>) -> Result<()> {
+        if let Some(meta) = &self.tri_meta
+            && meta.len() != self.indices.len()
+        {
+            return Err(L2g2Error::format(format!(
+                "STATIC_LOS_BVH tri_meta length {} != tri_count {}",
+                meta.len(),
+                self.indices.len()
+            )));
+        }
+        self.encode_payload(out);
+        Ok(())
     }
 
     /// Decodes a v1.0 `STATIC_LOS_BVH` payload with strict bounds, flag, acyclicity, and depth `< 64` validation.
@@ -1369,4 +1915,466 @@ pub fn unit_normal(v0: [f32; 3], v1: [f32; 3], v2: [f32; 3]) -> [f32; 3] {
     } else {
         mul3(n, l2.sqrt().recip())
     }
+}
+
+const SPHERE_CAST_AABB_SKIN_F64: f64 = 1e-3;
+
+#[derive(Clone, Copy)]
+struct SweepHitF64 {
+    t: f64,
+    dist_sq: f64,
+    initial_overlap: bool,
+}
+
+#[inline]
+fn is_better_sphere_hit(
+    best_tri: u32,
+    best_hit: SweepHitF64,
+    cand_tri: u32,
+    cand_hit: SweepHitF64,
+) -> bool {
+    if best_tri == u32::MAX {
+        return true;
+    }
+    if best_hit.initial_overlap {
+        cand_hit.initial_overlap
+            && (cand_hit.dist_sq < best_hit.dist_sq
+                || (cand_hit.dist_sq == best_hit.dist_sq && cand_tri < best_tri))
+    } else if cand_hit.initial_overlap {
+        true
+    } else {
+        cand_hit.t < best_hit.t || (cand_hit.t == best_hit.t && cand_tri < best_tri)
+    }
+}
+
+#[inline]
+fn compute_u16_pad_q(scale: [f32; 3], inv_scale: [f32; 3], radius: f64, skin: f64) -> [f32; 3] {
+    let mut pad_q = [0.0f32; 3];
+    for a in 0..3 {
+        let s = f64::from(scale[a]).max(0.0);
+        let inv_s = if s.is_finite() && s > 0.0 {
+            f64::from(inv_scale[a]).max(1.0 / s)
+        } else {
+            f64::from(inv_scale[a]).max(0.0)
+        };
+        let raw = ((radius + skin + s) * inv_s).ceil() + 1.0;
+        pad_q[a] = if raw.is_finite() && raw >= 0.0 {
+            (raw * (1.0 + 1e-6) + 1e-3).ceil() as f32
+        } else {
+            f32::INFINITY
+        };
+    }
+    pad_q
+}
+
+#[inline]
+fn sphere_node_hit(
+    o: [f32; 3],
+    inv_d: [f32; 3],
+    mn: [f32; 3],
+    mx: [f32; 3],
+    pad: [f32; 3],
+    t_max: f32,
+) -> Option<f32> {
+    let pmn = [mn[0] - pad[0], mn[1] - pad[1], mn[2] - pad[2]];
+    let pmx = [mx[0] + pad[0], mx[1] + pad[1], mx[2] + pad[2]];
+    if t_max == 0.0 {
+        (o[0] >= pmn[0]
+            && o[0] <= pmx[0]
+            && o[1] >= pmn[1]
+            && o[1] <= pmx[1]
+            && o[2] >= pmn[2]
+            && o[2] <= pmx[2])
+            .then_some(0.0)
+    } else {
+        ray_aabb_t(o, inv_d, pmn, pmx, 0.0, t_max)
+    }
+}
+
+/// Hardened Jeff Linahan (`arXiv:1211.0059`) two-sided swept-sphere vs triangle test in `f64`,
+/// shifted to `start = (0, 0, 0)` for maximal precision at large world coordinates.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn sweep_sphere_triangle_f64(
+    start: [f64; 3],
+    d: [f64; 3],
+    d_len_sq: f64,
+    radius: f64,
+    v0: [f64; 3],
+    v1: [f64; 3],
+    v2: [f64; 3],
+    t_limit: f64,
+    only_initial_overlap: bool,
+) -> Option<SweepHitF64> {
+    let a = sub3_f64(v0, start);
+    let b = sub3_f64(v1, start);
+    let c = sub3_f64(v2, start);
+    let e1 = sub3_f64(b, a);
+    let e2 = sub3_f64(c, a);
+    let e3 = sub3_f64(c, b);
+    let max_edge_sq = dot3_f64(e1, e1).max(dot3_f64(e2, e2)).max(dot3_f64(e3, e3));
+    if max_edge_sq <= 1e-24 {
+        // All three vertices coincide within 1e-12 units: reject cleanly without NaN.
+        return None;
+    }
+
+    let raw_n = cross3_f64(e1, e2);
+    let n_len_sq = dot3_f64(raw_n, raw_n);
+    let is_degenerate_face = n_len_sq <= 1e-20 * max_edge_sq * max_edge_sq;
+    let r2 = radius * radius;
+
+    // 1. Initial overlap at t = 0.0 (strictly inside radius).
+    let closest0 = closest_point_on_triangle_f64([0.0, 0.0, 0.0], a, b, c, is_degenerate_face);
+    let dist0_sq = dot3_f64(closest0, closest0);
+    if dist0_sq < r2 {
+        return Some(SweepHitF64 {
+            t: 0.0,
+            dist_sq: dist0_sq,
+            initial_overlap: true,
+        });
+    }
+    if only_initial_overlap {
+        return None;
+    }
+
+    let mut best_t = t_limit;
+    let mut found = false;
+
+    // 2. Two-sided face plane check (offset +/- radius) + plane-slab early-reject.
+    if !is_degenerate_face {
+        let mut n = mul3_f64(raw_n, n_len_sq.sqrt().recip());
+        let mut dist0 = -dot3_f64(a, n);
+        if dist0 < 0.0 {
+            n = [-n[0], -n[1], -n[2]];
+            dist0 = -dist0;
+        }
+        let d_len = d_len_sq.sqrt();
+        let nd = dot3_f64(n, d);
+        let plane_eps = 1e-12 * radius.max(1.0);
+        // Moving parallel to or away from a non-degenerate triangle plane while already
+        // at or outside distance `radius`: sphere cannot penetrate the triangle and must
+        // not snag on internal triangulation seam edges (PM_SlideMove invariant).
+        if dist0 >= radius - plane_eps && nd >= -1e-15 * d_len {
+            return None;
+        }
+        // Approaching, yet still strictly beyond `radius` at t = 1.0: cannot hit face, edge, or vertex.
+        if dist0 > radius && dist0 + nd > radius + plane_eps {
+            return None;
+        }
+        if dist0 >= radius && nd < -1e-15 * d_len {
+            let t_face = (radius - dist0) / nd;
+            if (0.0..=best_t).contains(&t_face) {
+                let plane_p = sub3_f64(mul3_f64(d, t_face), mul3_f64(n, radius));
+                if point_in_triangle_f64(plane_p, a, e1, e2, n_len_sq) {
+                    best_t = t_face;
+                    found = true;
+                }
+            }
+        }
+    }
+
+    // 3. Three finite edge-cylinder hits clipped to axial parameter [0, edge_len].
+    let edges = [(a, b), (b, c), (c, a)];
+    for (p0, p1) in edges {
+        let e = sub3_f64(p1, p0);
+        let e_len_sq = dot3_f64(e, e);
+        if e_len_sq <= 1e-24 {
+            continue;
+        }
+        let e_len = e_len_sq.sqrt();
+        let eu = mul3_f64(e, e_len.recip());
+        let m = [-p0[0], -p0[1], -p0[2]];
+        let m_proj = dot3_f64(m, eu);
+        let d_proj = dot3_f64(d, eu);
+        let m_perp = sub3_f64(m, mul3_f64(eu, m_proj));
+        let d_perp = sub3_f64(d, mul3_f64(eu, d_proj));
+        let qa = dot3_f64(d_perp, d_perp);
+        if qa <= 1e-24 * d_len_sq {
+            continue;
+        }
+        let qc = dot3_f64(m_perp, m_perp) - r2;
+        if qc < 0.0 {
+            // Starts inside infinite cylinder: any first contact with [p0, p1] hits a vertex sphere.
+            continue;
+        }
+        let hb = dot3_f64(m_perp, d_perp);
+        if let Some(t_edge) = solve_quadratic_entry_f64(qa, hb, qc, best_t) {
+            let s = t_edge * d_proj + m_proj;
+            if (0.0..=e_len).contains(&s) {
+                best_t = t_edge;
+                found = true;
+            }
+        }
+    }
+
+    // 4. Three vertex-sphere hits.
+    for p in [a, b, c] {
+        let m = [-p[0], -p[1], -p[2]];
+        let qc = dot3_f64(m, m) - r2;
+        if qc < 0.0 {
+            continue;
+        }
+        let hb = dot3_f64(m, d);
+        if let Some(t_vert) = solve_quadratic_entry_f64(d_len_sq, hb, qc, best_t) {
+            best_t = t_vert;
+            found = true;
+        }
+    }
+
+    if found {
+        Some(SweepHitF64 {
+            t: best_t.clamp(0.0, 1.0),
+            dist_sq: r2,
+            initial_overlap: false,
+        })
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn finalize_sphere_hit(
+    start: [f32; 3],
+    end: [f32; 3],
+    v0: [f32; 3],
+    v1: [f32; 3],
+    v2: [f32; 3],
+    tri_index: u32,
+    hit: SweepHitF64,
+) -> SphereHit {
+    let s64 = to_f64_3(start);
+    let e64 = to_f64_3(end);
+    let d64 = sub3_f64(e64, s64);
+    let t64 = if hit.initial_overlap {
+        0.0
+    } else {
+        hit.t.clamp(0.0, 1.0)
+    };
+    let d_rel = mul3_f64(d64, t64);
+    let a = sub3_f64(to_f64_3(v0), s64);
+    let b = sub3_f64(to_f64_3(v1), s64);
+    let c = sub3_f64(to_f64_3(v2), s64);
+    let e1 = sub3_f64(b, a);
+    let e2 = sub3_f64(c, a);
+    let e3 = sub3_f64(c, b);
+    let raw_n = cross3_f64(e1, e2);
+    let n_len_sq = dot3_f64(raw_n, raw_n);
+    let max_edge_sq = dot3_f64(e1, e1).max(dot3_f64(e2, e2)).max(dot3_f64(e3, e3));
+    let is_degenerate_face = max_edge_sq <= 1e-24 || n_len_sq <= 1e-20 * max_edge_sq * max_edge_sq;
+
+    let contact_rel = closest_point_on_triangle_f64(d_rel, a, b, c, is_degenerate_face);
+    let sep = sub3_f64(d_rel, contact_rel);
+    let sep_len_sq = dot3_f64(sep, sep);
+    let normal64 = if sep_len_sq > 1e-24 {
+        mul3_f64(sep, sep_len_sq.sqrt().recip())
+    } else if !is_degenerate_face {
+        let mut n = mul3_f64(raw_n, n_len_sq.sqrt().recip());
+        if dot3_f64(n, d64) > 0.0 {
+            n = [-n[0], -n[1], -n[2]];
+        }
+        n
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let center64 = add3_f64(s64, d_rel);
+    let contact64 = add3_f64(s64, contact_rel);
+    SphereHit {
+        t: t64 as f32,
+        center: [center64[0] as f32, center64[1] as f32, center64[2] as f32],
+        contact: [contact64[0] as f32, contact64[1] as f32, contact64[2] as f32],
+        normal: [normal64[0] as f32, normal64[1] as f32, normal64[2] as f32],
+        tri_index,
+        initial_overlap: hit.initial_overlap,
+    }
+}
+
+/// Solves `qa * t^2 + 2.0 * hb * t + qc = 0` for the smallest root `t` in `[0.0, t_max]`
+/// when `qa > 0.0` and `qc >= 0.0` (sphere starts outside or tangent).
+#[inline]
+fn solve_quadratic_entry_f64(qa: f64, hb: f64, qc: f64, t_max: f64) -> Option<f64> {
+    if hb >= 0.0 {
+        return None;
+    }
+    let mut disc = hb * hb - qa * qc;
+    if disc < 0.0 {
+        // Scale-invariant tolerance converts exact-tangent f64 rounding into a hit
+        // without turning macroscopic near-misses into false hits.
+        let tol = 1e-13 * (hb * hb + qa * qc);
+        if disc >= -tol {
+            disc = 0.0;
+        } else {
+            return None;
+        }
+    }
+    let q = -hb + disc.sqrt();
+    if q <= 0.0 {
+        return None;
+    }
+    let t = qc / q;
+    (t.is_finite() && (0.0..=t_max).contains(&t)).then_some(t)
+}
+
+#[inline]
+fn point_in_triangle_f64(
+    p: [f64; 3],
+    a: [f64; 3],
+    e0: [f64; 3],
+    e1: [f64; 3],
+    denom: f64,
+) -> bool {
+    if denom <= 0.0 {
+        return false;
+    }
+    let ap = sub3_f64(p, a);
+    let d00 = dot3_f64(e0, e0);
+    let d01 = dot3_f64(e0, e1);
+    let d11 = dot3_f64(e1, e1);
+    let d20 = dot3_f64(ap, e0);
+    let d21 = dot3_f64(ap, e1);
+    let det = d00 * d11 - d01 * d01;
+    if det <= 0.0 {
+        return false;
+    }
+    let inv_det = 1.0 / det;
+    let v = (d11 * d20 - d01 * d21) * inv_det;
+    let w = (d00 * d21 - d01 * d20) * inv_det;
+    let u = 1.0 - v - w;
+    const BARY_EPS: f64 = 1e-10;
+    u >= -BARY_EPS && v >= -BARY_EPS && w >= -BARY_EPS
+}
+
+#[inline]
+fn closest_point_on_segment_f64(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    let ab = sub3_f64(b, a);
+    let len_sq = dot3_f64(ab, ab);
+    if len_sq <= 1e-24 {
+        return a;
+    }
+    let t = (dot3_f64(sub3_f64(p, a), ab) / len_sq).clamp(0.0, 1.0);
+    add3_f64(a, mul3_f64(ab, t))
+}
+
+#[inline]
+fn closest_point_on_triangle_f64(
+    p: [f64; 3],
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+    is_degenerate_face: bool,
+) -> [f64; 3] {
+    if is_degenerate_face {
+        return closest_point_on_tri_edges_f64(p, a, b, c);
+    }
+    let ab = sub3_f64(b, a);
+    let ac = sub3_f64(c, a);
+    let ap = sub3_f64(p, a);
+    let d1 = dot3_f64(ab, ap);
+    let d2 = dot3_f64(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+
+    let bp = sub3_f64(p, b);
+    let d3 = dot3_f64(ab, bp);
+    let d4 = dot3_f64(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let denom = d1 - d3;
+        if denom > 0.0 {
+            return add3_f64(a, mul3_f64(ab, d1 / denom));
+        }
+        return a;
+    }
+
+    let cp = sub3_f64(p, c);
+    let d5 = dot3_f64(ab, cp);
+    let d6 = dot3_f64(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let denom = d2 - d6;
+        if denom > 0.0 {
+            return add3_f64(a, mul3_f64(ac, d2 / denom));
+        }
+        return a;
+    }
+
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let denom = (d4 - d3) + (d5 - d6);
+        if denom > 0.0 {
+            return add3_f64(b, mul3_f64(sub3_f64(c, b), (d4 - d3) / denom));
+        }
+        return b;
+    }
+
+    let sum = va + vb + vc;
+    if sum <= 0.0 || !sum.is_finite() {
+        return closest_point_on_tri_edges_f64(p, a, b, c);
+    }
+    let inv = 1.0 / sum;
+    let v = vb * inv;
+    let w = vc * inv;
+    add3_f64(add3_f64(a, mul3_f64(ab, v)), mul3_f64(ac, w))
+}
+
+#[inline]
+fn closest_point_on_tri_edges_f64(
+    p: [f64; 3],
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+) -> [f64; 3] {
+    let q0 = closest_point_on_segment_f64(p, a, b);
+    let q1 = closest_point_on_segment_f64(p, b, c);
+    let q2 = closest_point_on_segment_f64(p, c, a);
+    let d0 = sub3_f64(p, q0);
+    let d1 = sub3_f64(p, q1);
+    let d2 = sub3_f64(p, q2);
+    let s0 = dot3_f64(d0, d0);
+    let s1 = dot3_f64(d1, d1);
+    let s2 = dot3_f64(d2, d2);
+    if s0 <= s1 && s0 <= s2 {
+        q0
+    } else if s1 <= s2 {
+        q1
+    } else {
+        q2
+    }
+}
+
+#[inline]
+fn to_f64_3(v: [f32; 3]) -> [f64; 3] {
+    [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])]
+}
+#[inline]
+fn sub3_f64(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+#[inline]
+fn add3_f64(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+#[inline]
+fn mul3_f64(a: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+#[inline]
+fn dot3_f64(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+#[inline]
+fn cross3_f64(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }

@@ -6,11 +6,67 @@ use crate::types::{read_f32, read_u32};
 
 /// Payload magic for `L2G2` Section `0x0004` (`WATER_VOLUMES`).
 pub const WATER_MAGIC: [u8; 4] = *b"RWV1";
+/// `RWV1` format version byte. Kept at `1` for backward compatibility with legacy `flags=0`
+/// packs; the v2 [`WaterKind`] extension is gated by [`WATER_FLAG_HAS_KIND`] in header byte `7`.
 pub const WATER_FORMAT_VERSION: u8 = 1;
 pub const WATER_HEADER_LEN: usize = 16;
 
-/// Known `RWV1` header flag bits (currently none; reserved for future extensions).
-pub const WATER_KNOWN_FLAGS: u8 = 0;
+/// `RWV1` header `flags` bit 0 (byte offset `7`): v2 extension indicating each record's
+/// `rec_res0` byte (`off + 25`) stores a [`WaterKind`] discriminant (`0..=4`).
+pub const WATER_FLAG_HAS_KIND: u8 = 1 << 0;
+/// Known `RWV1` header flag bits.
+pub const WATER_KNOWN_FLAGS: u8 = WATER_FLAG_HAS_KIND;
+
+/// Semantic water body kind stored in `RWV1` per-record byte `rec_res0` (`off + 25`)
+/// when [`WATER_FLAG_HAS_KIND`] is set in header byte `7`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum WaterKind {
+    #[default]
+    Unknown = 0,
+    Sea = 1,
+    River = 2,
+    Lake = 3,
+    Pool = 4,
+}
+
+impl WaterKind {
+    /// Decodes a `WaterKind` discriminant (`0..=4`), returning an error for values `> 4`.
+    #[inline]
+    pub fn from_u8(v: u8) -> Result<Self> {
+        match v {
+            0 => Ok(Self::Unknown),
+            1 => Ok(Self::Sea),
+            2 => Ok(Self::River),
+            3 => Ok(Self::Lake),
+            4 => Ok(Self::Pool),
+            other => Err(L2g2Error::format(format!(
+                "WATER_VOLUMES invalid WaterKind {other} (expected 0..=4)"
+            ))),
+        }
+    }
+
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Sea => "sea",
+            Self::River => "river",
+            Self::Lake => "lake",
+            Self::Pool => "pool",
+        }
+    }
+
+    #[inline]
+    pub const fn name(self) -> &'static str {
+        self.as_str()
+    }
+}
 
 /// Per-volume shape discriminator: flat or single-plane-top convex XY prism (`ConvexPrism`).
 pub const WATER_SHAPE_CONVEX_PRISM: u8 = 0;
@@ -28,6 +84,10 @@ pub const WATER_VERT_DEDUP_EPS_U: f32 = 1e-4;
 /// ([`WaterVolumeRecord::sample_at`], [`WaterVolumesData::water_volume_at`])
 /// keep zero band so drowning checks, flying wyverns, and elevated docks remain strict.
 pub const WATER_SURFACE_BAND_Z: f32 = 16.0;
+
+/// Water depth threshold (UE2 units) separating shallow wading (`<= 48.0`) from
+/// swimming (`> 48.0`).
+pub const SWIM_DEPTH_THRESHOLD: f32 = 48.0;
 
 const QUERY_EPS: f32 = 1e-4;
 const Z_HIT_DEDUP_EPS: f32 = 0.05;
@@ -59,6 +119,7 @@ pub enum WaterVolumeShape {
 pub struct WaterVolumeRecord {
     pub min: [f32; 3],
     pub max: [f32; 3],
+    pub kind: WaterKind,
     pub shape: WaterVolumeShape,
 }
 
@@ -232,6 +293,26 @@ impl WaterVolumesData {
         self.volumes.len()
     }
 
+    /// Returns `true` when [`WATER_FLAG_HAS_KIND`] (header `flags` bit 0) is set.
+    #[inline]
+    pub const fn has_kind(&self) -> bool {
+        (self.flags & WATER_FLAG_HAS_KIND) != 0
+    }
+
+    /// Returns volume counts indexed by `WaterKind as usize` (`0..=4`).
+    /// Legacy `flags=0` containers attribute all volumes to [`WaterKind::Unknown`].
+    pub fn kind_counts(&self) -> [usize; 5] {
+        let mut counts = [0usize; 5];
+        if !self.has_kind() {
+            counts[WaterKind::Unknown.as_u8() as usize] = self.volumes.len();
+            return counts;
+        }
+        for vol in &self.volumes {
+            counts[vol.kind.as_u8() as usize] += 1;
+        }
+        counts
+    }
+
     /// Exact serialized payload byte length.
     pub fn serialized_bytes(&self) -> usize {
         WATER_HEADER_LEN
@@ -286,23 +367,48 @@ impl WaterVolumesData {
         z_raw: f32,
         surface_band: f32,
     ) -> Option<(f32, f32)> {
+        self.winning_volume_at_with_band(x, y, z_raw, surface_band)
+            .map(|(_, bottom, surface)| (bottom, surface))
+    }
+
+    /// Returns the [`WaterKind`] of the winning water volume strictly containing raw UE2
+    /// point `(x, y, z_raw)` using the exact same tie-break order as [`Self::water_volume_at`].
+    /// Legacy `flags=0` containers return `Some(WaterKind::Unknown)` on a hit.
+    #[inline]
+    pub fn water_volume_kind_at(&self, x: f32, y: f32, z_raw: f32) -> Option<WaterKind> {
+        let (vol, _, _) = self.winning_volume_at_with_band(x, y, z_raw, 0.0)?;
+        Some(if self.has_kind() {
+            vol.kind
+        } else {
+            WaterKind::Unknown
+        })
+    }
+
+    fn winning_volume_at_with_band(
+        &self,
+        x: f32,
+        y: f32,
+        z_raw: f32,
+        surface_band: f32,
+    ) -> Option<(&WaterVolumeRecord, f32, f32)> {
         let band = sanitize_surface_band(surface_band);
-        let mut best: Option<(f32, f32, f32, f32)> = None;
+        let mut best: Option<(&WaterVolumeRecord, f32, f32)> = None;
         for vol in &self.volumes {
             let Some((bottom, surface)) = vol.sample_at_with_band(x, y, z_raw, band) else {
                 continue;
             };
             let replace = match best {
                 None => true,
-                Some((b_max_z, b_min_z, _, _)) => {
-                    vol.max[2] > b_max_z || (vol.max[2] == b_max_z && vol.min[2] < b_min_z)
+                Some((b_vol, _, _)) => {
+                    vol.max[2] > b_vol.max[2]
+                        || (vol.max[2] == b_vol.max[2] && vol.min[2] < b_vol.min[2])
                 }
             };
             if replace {
-                best = Some((vol.max[2], vol.min[2], bottom, surface));
+                best = Some((vol, bottom, surface));
             }
         }
-        best.map(|(_, _, bottom, surface)| (bottom, surface))
+        best
     }
 
     /// Sorts `self.volumes` into canonical tie-break order (`max_z desc, min_z asc, stable order`).
@@ -325,6 +431,7 @@ impl WaterVolumesData {
         out.extend_from_slice(&(self.volumes.len() as u32).to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());
 
+        let has_kind = self.has_kind();
         for vol in &self.volumes {
             for c in vol.min {
                 out.extend_from_slice(&c.to_le_bytes());
@@ -332,6 +439,7 @@ impl WaterVolumesData {
             for c in vol.max {
                 out.extend_from_slice(&c.to_le_bytes());
             }
+            let kind_byte = if has_kind { vol.kind.as_u8() } else { 0 };
             match &vol.shape {
                 WaterVolumeShape::ConvexPrism {
                     z_ref,
@@ -340,7 +448,7 @@ impl WaterVolumesData {
                     verts_xy,
                 } => {
                     out.push(WATER_SHAPE_CONVEX_PRISM);
-                    out.push(0);
+                    out.push(kind_byte);
                     out.extend_from_slice(&0u16.to_le_bytes());
                     out.extend_from_slice(&z_ref.to_le_bytes());
                     out.extend_from_slice(&slope_x.to_le_bytes());
@@ -353,7 +461,7 @@ impl WaterVolumesData {
                 }
                 WaterVolumeShape::SlopedTriSolid { vertices, indices } => {
                     out.push(WATER_SHAPE_SLOPED_TRI_SOLID);
-                    out.push(0);
+                    out.push(kind_byte);
                     out.extend_from_slice(&0u16.to_le_bytes());
                     out.extend_from_slice(&(vertices.len() as u32).to_le_bytes());
                     out.extend_from_slice(&(indices.len() as u32).to_le_bytes());
@@ -386,7 +494,14 @@ impl WaterVolumesData {
                 self.volumes.len()
             )));
         }
+        let has_kind = self.has_kind();
         for (i, v) in self.volumes.iter().enumerate() {
+            if !has_kind && v.kind != WaterKind::Unknown {
+                return Err(L2g2Error::format(format!(
+                    "WATER_VOLUMES[{i}] non-Unknown WaterKind {:?} requires WATER_FLAG_HAS_KIND",
+                    v.kind
+                )));
+            }
             v.validate(i)?;
         }
         self.encode_payload(out);
@@ -418,6 +533,7 @@ impl WaterVolumesData {
                 "WATER_VOLUMES unknown flags {flags:#04x}"
             )));
         }
+        let has_kind = (flags & WATER_FLAG_HAS_KIND) != 0;
         let volume_count = read_u32(bytes, 8)? as usize;
         if volume_count > MAX_WATER_VOLUMES {
             return Err(L2g2Error::format(format!(
@@ -453,11 +569,21 @@ impl WaterVolumesData {
             let rec_res0 = bytes[off + 25];
             let rec_res1 = u16::from_le_bytes([bytes[off + 26], bytes[off + 27]]);
             off += 28;
-            if rec_res0 != 0 || rec_res1 != 0 {
+            if rec_res1 != 0 {
                 return Err(L2g2Error::format(format!(
                     "WATER_VOLUMES[{i}] non-zero record reserved bytes"
                 )));
             }
+            let kind = if has_kind {
+                WaterKind::from_u8(rec_res0)?
+            } else {
+                if rec_res0 != 0 {
+                    return Err(L2g2Error::format(format!(
+                        "WATER_VOLUMES[{i}] non-zero record reserved bytes"
+                    )));
+                }
+                WaterKind::Unknown
+            };
 
             let shape = match shape_kind {
                 WATER_SHAPE_CONVEX_PRISM => {
@@ -556,7 +682,12 @@ impl WaterVolumesData {
                 }
             };
 
-            let rec = WaterVolumeRecord { min, max, shape };
+            let rec = WaterVolumeRecord {
+                min,
+                max,
+                kind,
+                shape,
+            };
             rec.validate(i)?;
             volumes.push(rec);
         }
@@ -578,21 +709,36 @@ impl WaterVolumesData {
 }
 
 /// Returns `true` if `(px, py)` lies inside or on the boundary of convex polygon `verts`
-/// (supports both CW and CCW winding).
+/// (supports both CW and CCW winding). Uses `f64` cross products with a scale-relative
+/// epsilon corresponding to `QUERY_EPS` perpendicular UE2 units so large world coordinates
+/// (e.g. `~262,144u`, where `f32` cross-product ULPs reach `64–128 u²`) never misclassify
+/// edge or interior points.
 fn point_in_convex_poly_xy(verts: &[[f32; 2]], px: f32, py: f32) -> bool {
     let n = verts.len();
     if n < 3 {
         return false;
     }
+    let px = f64::from(px);
+    let py = f64::from(py);
+    let qeps = f64::from(QUERY_EPS);
     let mut pos = false;
     let mut neg = false;
     for i in 0..n {
         let a = verts[i];
         let b = verts[(i + 1) % n];
-        let cr = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]);
-        if cr > 1e-3 {
+        let ax = f64::from(a[0]);
+        let ay = f64::from(a[1]);
+        let dx = f64::from(b[0]) - ax;
+        let dy = f64::from(b[1]) - ay;
+        let edge_len = dx.hypot(dy);
+        if edge_len <= 1e-12 {
+            continue;
+        }
+        let cr = dx * (py - ay) - dy * (px - ax);
+        let eps = (edge_len * qeps).max(1e-9);
+        if cr > eps {
             pos = true;
-        } else if cr < -1e-3 {
+        } else if cr < -eps {
             neg = true;
         }
         if pos && neg {
@@ -622,21 +768,30 @@ fn sample_sloped_tri_solid_with_band(
     z_raw: f32,
     surface_band: f32,
 ) -> Option<(f32, f32)> {
+    let qeps = f64::from(QUERY_EPS);
+    let xf = f64::from(x);
+    let yf = f64::from(y);
     let mut hits: Vec<f32> = Vec::with_capacity(4);
     for tri in indices {
         let a = vertices[tri[0] as usize];
         let b = vertices[tri[1] as usize];
         let c = vertices[tri[2] as usize];
-        let area2 = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+        let ax = f64::from(a[0]);
+        let ay = f64::from(a[1]);
+        let bx = f64::from(b[0]);
+        let by = f64::from(b[1]);
+        let cx = f64::from(c[0]);
+        let cy = f64::from(c[1]);
+        let area2 = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
         if area2.abs() < 1e-6 {
             continue;
         }
         let inv = area2.recip();
-        let w0 = ((b[0] - x) * (c[1] - y) - (c[0] - x) * (b[1] - y)) * inv;
-        let w1 = ((c[0] - x) * (a[1] - y) - (a[0] - x) * (c[1] - y)) * inv;
+        let w0 = ((bx - xf) * (cy - yf) - (cx - xf) * (by - yf)) * inv;
+        let w1 = ((cx - xf) * (ay - yf) - (ax - xf) * (cy - yf)) * inv;
         let w2 = 1.0 - w0 - w1;
-        if w0 >= -QUERY_EPS && w1 >= -QUERY_EPS && w2 >= -QUERY_EPS {
-            let z_hit = w0 * a[2] + w1 * b[2] + w2 * c[2];
+        if w0 >= -qeps && w1 >= -qeps && w2 >= -qeps {
+            let z_hit = (w0 * f64::from(a[2]) + w1 * f64::from(b[2]) + w2 * f64::from(c[2])) as f32;
             if z_hit.is_finite() {
                 hits.push(z_hit);
             }
@@ -703,6 +858,7 @@ mod tests {
                 WaterVolumeRecord {
                     min: [0.0, 0.0, -500.0],
                     max: [100.0, 100.0, -100.0],
+                    kind: WaterKind::Unknown,
                     shape: WaterVolumeShape::ConvexPrism {
                         z_ref: -100.0,
                         slope_x: 0.0,
@@ -714,6 +870,7 @@ mod tests {
                 WaterVolumeRecord {
                     min: [0.0, 0.0, -200.0],
                     max: [100.0, 100.0, 100.0],
+                    kind: WaterKind::Unknown,
                     shape: WaterVolumeShape::ConvexPrism {
                         z_ref: 0.0,
                         slope_x: 1.0,
@@ -780,6 +937,7 @@ mod tests {
             volumes: vec![WaterVolumeRecord {
                 min: [0.0, 0.0, 0.0],
                 max: [100.0, 100.0, 110.0],
+                kind: WaterKind::Unknown,
                 shape: WaterVolumeShape::SlopedTriSolid { vertices, indices },
             }],
         };
@@ -801,6 +959,7 @@ mod tests {
             volumes: vec![WaterVolumeRecord {
                 min: [0.0, 0.0, -4780.0],
                 max: [100.0, 100.0, -3780.0],
+                kind: WaterKind::Unknown,
                 shape: WaterVolumeShape::ConvexPrism {
                     z_ref: -3780.0,
                     slope_x: 0.0,
@@ -847,6 +1006,7 @@ mod tests {
             volumes: vec![WaterVolumeRecord {
                 min: [0.0, 0.0, -200.0],
                 max: [100.0, 100.0, 100.0],
+                kind: WaterKind::Unknown,
                 shape: WaterVolumeShape::ConvexPrism {
                     z_ref: 0.0,
                     slope_x: 1.0,
@@ -897,6 +1057,7 @@ mod tests {
             volumes: vec![WaterVolumeRecord {
                 min: [0.0, 0.0, 0.0],
                 max: [100.0, 100.0, 110.0],
+                kind: WaterKind::Unknown,
                 shape: WaterVolumeShape::SlopedTriSolid { vertices, indices },
             }],
         };

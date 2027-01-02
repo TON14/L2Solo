@@ -16,8 +16,8 @@ use l2_geodata_core::{
 use l2g2_core::{
     BvhData, BvhNodeF32, BvhNodes, BvhVertices, EncodeHeaderParams, MIN_RELOCATE_COMPONENT_POLYS,
     NO_POLY_NEIGHBOR, NavMeshData, NavVertex, PolyMeta, SEC_FLAG_REQUIRED, SECTION_KIND_NAVMESH,
-    SECTION_KIND_STATIC_LOS_BVH, SECTION_KIND_WATER_VOLUMES, WaterVolumeRecord, WaterVolumeShape,
-    WaterVolumesData, ZFrame, encode_container,
+    SECTION_KIND_STATIC_LOS_BVH, SECTION_KIND_WATER_VOLUMES, WaterKind, WaterVolumeRecord,
+    WaterVolumeShape, WaterVolumesData, ZFrame, encode_container,
 };
 
 fn build_region_bytes(
@@ -1326,6 +1326,7 @@ fn l2g2_stand_point_walkable_water_negative_controls_and_off_mesh_recovery() {
         volumes: vec![WaterVolumeRecord {
             min: [1024.0, 0.0, -300.0],
             max: [2048.0, 1024.0, -50.0],
+            kind: WaterKind::Unknown,
             shape: WaterVolumeShape::ConvexPrism {
                 z_ref: -50.0,
                 slope_x: 0.0,
