@@ -26,7 +26,7 @@ pub(in crate::observer) struct MapBot<'a> {
     pub(super) party: Option<Party<'a>>,
     static_service: bool,
     is_pk: bool,
-    blockers: &'static [&'static str],
+    pub(super) blockers: &'static [&'static str],
 }
 
 #[derive(Serialize, PartialEq)]
@@ -144,7 +144,7 @@ impl BotRow {
             party: self.map_party(rows),
             static_service: self.static_service,
             is_pk: self.karma > 0,
-            blockers: if self.dead { &["dead"] } else { &[] },
+            blockers: if self.dead { &["dead"] } else if active.is_none() { self.hunt_blockers } else { &[] },
         }
     }
 }

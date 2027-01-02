@@ -98,9 +98,33 @@ fn excluded(b: &mut BotState, now: i64) -> Vec<f64> {
         .collect()
 }
 
+// The shortlist can be longer than the four saved failures. Rotating the
+// fifth item back in must not start another compulsory wait without a kill.
+// Keep solo opportunities available. prune() invalidates the evidence when
+// the level, weapon grade or party changes.
+pub(in crate::game_server::bots::living_world) fn party_stalled(b: &BotState) -> bool {
+    let Some(rows) = b.extra_stats.get(FAILURE).and_then(Value::as_array) else {
+        return false;
+    };
+    if rows.len() < 3 {
+        return false;
+    }
+    let current = wake(b);
+    rows.iter()
+        .filter(|r| {
+            r["reason"] == "party_route_unavailable"
+                && r["wake"].as_array().is_some_and(|a| {
+                    a.len() == 3 && a.iter().zip(current).all(|(v, n)| *v == n)
+                })
+                && r["kills"].as_u64() == Some(b.kills)
+        })
+        .take(3)
+        .count() == 3
+}
+
 fn remember_failure(b: &mut BotState, item: u32, reason: &str, now: i64) {
     prune(b, now);
-    let mut row = json!({"itemId":item,"reason":reason,"wake":wake(b),"failedAt":now});
+    let mut row = json!({"itemId":item,"reason":reason,"wake":wake(b),"failedAt":now,"kills":b.kills});
     if reason == "party_route_unavailable"
         && let Some(refusal) = b
             .extra_stats
@@ -135,6 +159,9 @@ fn remember_failure(b: &mut BotState, item: u32, reason: &str, now: i64) {
         held += 1;
         held <= 4
     });
+    if reason == "party_route_unavailable" && party_stalled(b) {
+        b.record_recovery(now, "party_route_unavailable", "solo_hunt", item);
+    }
 }
 
 pub(in crate::game_server::bots::living_world) fn owns(b: &BotState, item: u32) -> i64 {

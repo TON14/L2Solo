@@ -253,6 +253,30 @@ impl BotState {
 }
 
 impl LivingWorld {
+    /// Compile the hunter and live summon once, and only when a candidate
+    /// has a pull table. A single spawn bypasses the pack gate in combat too.
+    pub(super) fn solo_pull_filter<'a>(
+        &'a self,
+        world: &'a LoadedWorldData,
+        bot: &'a BotState,
+        now: i64,
+    ) -> impl Fn(&BotSpot) -> bool + 'a {
+        let roster = std::cell::LazyCell::new(move || {
+            hunt::pulls::Roster::new(world, std::iter::once(bot), now)
+        });
+        move |spot| {
+            let Some(table) = spot.habitat.pulls.as_deref() else { return true };
+            let Some(gate) = roster.as_ref() else { return false };
+            if let Some(npc) = self.earning_index.opponent(spot.npc_id) {
+                return gate.allows(npc, Some(table));
+            }
+            // Not every hunting ground is indexed for income planning.
+            world.npc_templates.get(&spot.npc_id).is_some_and(|npc| {
+                gate.allows(&crate::game_server::bots::matchup::npc(world, npc), Some(table))
+            })
+        }
+    }
+
     /// Called only between fights. The next hunter visible to a player must
     /// walk through the same itinerary as a walker returning from the shop.
     pub(in crate::game_server::bots) fn leave_ground(
@@ -261,19 +285,36 @@ impl LivingWorld {
         let b = &self.bots[slot];
         let level = b.risk.target(b.level);
         let evacuation = !b.ground.allows(b);
-        let choice = self.hunt_index.safer(&self.spots, world, b)
-            .or_else(|| self.hunt_index.pick_available(
-                &self.spots, level, b.id as u64 ^ b.deaths,
-                |s| s.key != b.spot_id && s.habitat.ground.allows(b) && b.risk.permits(&self.hunt_index,&self.spots,b.level,s)));
+        let choice = {
+            let can_pull = self.solo_pull_filter(world, b, now);
+            self.hunt_index.safer(&self.spots, world, b, now, &can_pull)
+                .or_else(|| self.hunt_index.pick_available(
+                    &self.spots, level, b.id as u64 ^ b.deaths,
+                    |s| s.key != b.spot_id && s.habitat.ground.allows(b)
+                        && b.risk.permits(&self.hunt_index, &self.spots, b.level, s)
+                        && can_pull(s),
+                ))
+        };
         if let Some(s) = choice {
             economy::travel_to_field(&mut self.bots[slot], s, now);
             self.bots[slot].risk.evacuating = evacuation;
             self.work.ground_evacuations += u64::from(evacuation);
             self.work.risk_redirects += 1;
         } else {
-            // No combat time is banked while a safe destination is missing.
+            // A forced departure skips the combat resolver, including its
+            // regeneration. Let a depleted hunter recover while standing
+            // here, without banking any of the wait for a future fight.
             self.work.ground_waits += 1;
-            reset_bot_resolve_window(&mut self.bots[slot], now);
+            let b = &mut self.bots[slot];
+            if b.phase == "cold" && b.hp > 0. && now > b.last_resolved_ms
+                && let Some(p) = &b.profile
+            {
+                let elapsed = now.saturating_sub(b.last_resolved_ms) as f64 / 1000.;
+                let regen = elapsed * l2_stat_core::regen_state_multiplier(false, false);
+                b.hp = (b.hp + p.hp_regen * regen).min(b.max_hp);
+                b.mp = (b.mp + p.mp_regen * regen).min(b.max_mp);
+            }
+            reset_bot_resolve_window(b, now);
         }
     }
 }

@@ -2165,6 +2165,7 @@ function eligibleActors() {
     return actors().filter(ActorFilters.isEligible);
 }
 
+const huntBlockers = new Set(['empty_quiver', 'party_route_unavailable', 'unresolved_round', 'no_hunt_progress']);
 const searchTextByActor = new WeakMap();
 function actorSearchText(actor) {
     const classes = state.snapshot?.classes;
@@ -2186,6 +2187,8 @@ function actorSearchText(actor) {
         actor.area?.parentRegion,
         actor.home?.region,
         actor.spot?.name,
+        ...(actor.blockers || []),
+        actor.blockers?.some(reason => huntBlockers.has(reason)) ? 'stuck' : '',
         actor.classId
     ].filter(Boolean).join(' ').toLowerCase();
     searchTextByActor.set(actor, { classes, text });
@@ -3278,6 +3281,22 @@ function renderBuild(build) {
     </section>`;
 }
 
+function renderRecovery(actor) {
+    const history = Array.isArray(actor.recoveryHistory) ? actor.recoveryHistory : [];
+    const blockers = (actor.blockers || []).filter(reason => huntBlockers.has(reason));
+    if (actor.kind !== 'bot' || (!history.length && !blockers.length)) return '';
+    const rows = history.map(row => {
+        const item = row.itemId ? ' · #' + row.itemId : row.npcId ? ' · NPC #' + row.npcId : '';
+        const repeat = row.count > 1 ? ' ×' + row.count : '';
+        return `<p class="muted-copy" title="${escapeHtml(row.spot || '')}">${text(formatTime(row.lastAt))} · ${text(readableToken(row.reason))}${text(item)} → ${text(readableToken(row.action))}${text(repeat)}</p>`;
+    }).join('');
+    return `<section class="inspector-block">
+        <div class="inspector-block-title"><h3>${observerText('Recovery')}</h3></div>
+        ${blockers.map(reason => `<strong>${text(readableToken(reason))}</strong>`).join(' · ')}
+        ${rows}
+    </section>`;
+}
+
 function renderAction(actor) {
     const decision = actor.decisions?.combat || actor.decisions?.hunt || actor.decisions?.role || actor.roleDecision;
     const plan = actor.plan;
@@ -3522,6 +3541,7 @@ function renderInspector() {
             ${vitalBar('MP', actor.vitals, '#57c7e8')}
         </div>
         ${renderAction(actor)}
+        ${renderRecovery(actor)}
         <div class="detail-grid">
             <div><span>${observerText('Activity')}</span><strong>${text(activityLabel(actor.mode))}</strong></div>
             <div><span>${observerText('Race')}</span><strong>${text(Leaderboards.raceName(actor))}</strong></div>

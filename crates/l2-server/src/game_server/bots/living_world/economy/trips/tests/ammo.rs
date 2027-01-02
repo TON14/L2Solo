@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn empty_bow_waits_for_a_solo_pull_to_finish_before_departing() {
+    let (_dir, _store, mut l, q) = new_hunter();
+    let b = &mut l.bots[0];
+    let load = b.inventory_limits(data()).unwrap().1;
+    b.profile.as_mut().unwrap().max_load = load * 1.8;
+    b.adena = 1000 * q.price;
+    b.kill_progress = 0.5;
+    l.service_hunters(data(), 2000);
+    let b = &mut l.bots[0];
+    assert_eq!(b.kill_progress, 0.5);
+    assert!(b.errand.is_none());
+    assert!(!b.extra_stats.contains_key("nativeRecovery"));
+    b.kill_progress = 0.;
+    l.service_hunters(data(), 4001);
+    assert!(l.bots[0].errand.is_some());
+    assert_eq!(l.bots[0].extra_stats["nativeRecovery"][0]["action"], "visit_arrow_vendor");
+}
+
+#[test]
+fn empty_bow_above_the_planning_limit_buys_only_a_paid_emergency_stack() {
+    let (_dir, _store, mut l, q) = new_hunter();
+    let b = &mut l.bots[0];
+    let load = b.inventory_limits(data()).unwrap().1;
+    b.profile.as_mut().unwrap().max_load = load * 1.8;
+    b.adena = 1000 * q.price;
+    assert_eq!(quantity(data(), b, q.id, q.price, 500), 0);
+    let n = counter_quantity(data(), b, q.id, q.price, 500);
+    assert!((1..=100).contains(&n));
+    assert_eq!(counter_quantity(data(), b, 1060, 1, 500), 0);
+    b.adena = 3 * q.price;
+    assert_eq!(counter_quantity(data(), b, q.id, q.price, 500), n.min(3));
+    b.profile.as_mut().unwrap().max_load = load * 1.5;
+    assert_eq!(counter_quantity(data(), b, q.id, q.price, 500), 0);
+    b.profile.as_mut().unwrap().max_load = load * 1.8;
+    assert_eq!(purchase(data(), b, &mut l.work, q, 500), n.min(3));
+    assert_eq!(b.adena + l.work.npc_spent as i64, 3 * q.price);
+    assert_eq!(b.spare(q.id), n.min(3));
+    assert_eq!(counter_quantity(data(), b, q.id, q.price, 500), 0);
+}
+
+#[test]
 fn overloaded_archer_sells_duplicate_shields_and_buys_real_arrows_at_the_counter() {
     let (_dir, store, mut l, _) = new_hunter();
     let b = &mut l.bots[0];
@@ -32,6 +73,9 @@ fn overloaded_archer_sells_duplicate_shields_and_buys_real_arrows_at_the_counter
     l.service_hunters(data(), due);
     let b = &l.bots[0];
     assert!(b.spare(17) > 0);
+    let history = &b.extra_stats["nativeRecovery"];
+    assert_eq!(history[0]["action"], "bought_arrows");
+    assert_eq!(history[1]["action"], "visit_arrow_vendor");
     assert_eq!(b.spare(19), 2);
     assert!(b.profile.as_ref().unwrap().kit.items.iter()
         .any(|r| r.self_id == 19 && r.enchant == 1));

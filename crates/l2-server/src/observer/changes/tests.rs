@@ -111,6 +111,26 @@ fn roster(rev: u64, reverse: bool, level: i32) -> ObserverLive {
 }
 
 #[test]
+fn recovery_blockers_reach_the_map_and_history_stays_in_the_inspector() {
+    let s = new_empty_shared();
+    let first = frame(1, vec![bot(7, 30)]);
+    s.bootstrap_json(&first, 1000);
+    let mut stuck = bot(7, 30);
+    stuck.hunt_blockers = &["empty_quiver"];
+    stuck.recovery_history = Some(json!([{"action":"visit_arrow_vendor"}]));
+    let second = frame(2, vec![stuck]);
+    let changes = s.changes_json(&second, 2000, 1);
+    let row = &changes["upserts"][0];
+    assert_eq!(row["blockers"], json!(["empty_quiver"]));
+    assert!(row.get("recoveryHistory").is_none());
+    let detail = second.bot_rows[0].json(2000, &second.bot_rows);
+    assert_eq!(detail["blockers"], row["blockers"]);
+    assert_eq!(detail["recoveryHistory"][0]["action"], "visit_arrow_vendor");
+    let third = frame(3, vec![bot(7, 30)]);
+    assert_eq!(s.changes_json(&third, 3000, 2)["upserts"][0]["blockers"], json!([]));
+}
+
+#[test]
 fn a_map_poll_compares_projection_fields_even_after_a_slot_change() {
     let s = new_empty_shared();
     let first = roster(1, false, 10);

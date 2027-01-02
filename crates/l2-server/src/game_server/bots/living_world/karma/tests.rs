@@ -85,6 +85,61 @@ fn earned_and_lost_experience_are_separate_even_in_a_losing_slice() {
 }
 
 #[test]
+fn unavailable_karma_retry_does_not_keep_resetting_the_rest_window() {
+    let (_d, rt) = setup_clan_runtime("karma-rest");
+    let w = &rt.world_data;
+    let mut b = red(&rt);
+    let mut l = LivingWorld::default();
+    l.spots = build_spots(w);
+    l.hunt_index = HuntingSpots::build(&l.spots, 78);
+    // Keep the ordinary washing field legal but allow no admissible pulls.
+    let start = l.washing_field(w, &b, None).unwrap();
+    (b.loc_x, b.loc_y, b.loc_z) = (start.x, start.y, start.z);
+    sync_bot_spot_location(&mut b, start, false);
+    let local = l.washing_field(w, &b, None).unwrap();
+    sync_bot_spot_location(&mut b, local, false);
+    b.hp = 1.;
+    b.mp = 0.;
+    b.record_recovery(1000, "unresolved_round", "change_karma_field", 0);
+    b.next_resolve_ms = 2000;
+    l.add_bot(b);
+    l.route_karma(w, 0, 2000);
+    l.route_karma(w, 0, 32000);
+    let b = &l.bots[0];
+    assert_eq!(b.extra_stats["nativeRecovery"][0]["action"], "no_safe_field");
+    assert_eq!(b.next_resolve_ms, 2000);
+    assert_eq!(l.work.karma_rests, 0);
+}
+
+#[test]
+fn overdue_karma_hunter_uses_a_different_admissible_field_without_free_wash() {
+    let (_d, rt) = setup_clan_runtime("stalled-wash");
+    let w = &rt.world_data;
+    let mut l = LivingWorld::default();
+    let mut b = red(&rt);
+    l.spots = build_spots(w);
+    l.hunt_index = HuntingSpots::build(&l.spots, 78);
+    l.earning_index = grounds::earning::Index::build(w, &l.spots, RateProfile::default());
+    let start = l.washing_field(w, &b, None).unwrap();
+    let field = start.habitat.field;
+    (b.loc_x, b.loc_y, b.loc_z) = (start.x, start.y, start.z);
+    sync_bot_spot_location(&mut b, start, true);
+    let mut stats = json!({"nativeRound":{"spot":b.spot_id,"ms":8_000_000,"cost":1000.}});
+    b.learning = learning::Journal::restore(stats.as_object_mut().unwrap(), 9000000, 0);
+    assert!(b.overdue_round());
+    let before = (b.karma, b.exp, b.adena, b.loc_x, b.loc_y);
+    l.add_bot(b);
+    l.route_karma(w, 0, 9000000);
+    let b = &l.bots[0];
+    assert!(!b.overdue_round());
+    assert_eq!((b.karma, b.exp, b.adena, b.loc_x, b.loc_y), before);
+    assert_eq!(b.extra_stats["nativeRecovery"][0]["action"], "change_karma_field");
+    let dest = l.hunt_index.saved(&l.spots, &b.spot_id).unwrap();
+    assert!(field == 0 || dest.habitat.field != field);
+    assert!(!w.zones.is_in_peace_zone(dest.x.into(), dest.y.into(), Some(dest.z)));
+}
+
+#[test]
 fn walk_out_of_a_peace_zone_keep_the_party_and_do_not_shop_or_teleport() {
     let (_d, rt) = setup_clan_runtime("cold-wash");
     let w = &rt.world_data;

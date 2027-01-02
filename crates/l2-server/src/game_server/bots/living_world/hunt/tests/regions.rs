@@ -197,6 +197,106 @@ fn declining_a_pull_finds_another_species_without_charging_a_loss_or_warping() {
 }
 
 #[test]
+fn repeated_field_trips_before_the_first_outcome_keep_one_clock() {
+    let mut l = set_up(&[0]);
+    let b = &mut l.bots[0];
+    b.learning = None;
+    let goal = (b.spot_x, b.spot_y, b.spot_z);
+    economy::march(b, goal, 1000);
+    assert!(b.hunt_blockers(2000, 1000).is_empty());
+    b.errand = None;
+    b.activity = "hunting".into();
+    b.activity_started_ms = 800_000;
+    b.spot_x += 100;
+    let second = (b.spot_x, b.spot_y, b.spot_z);
+    economy::march(b, second, 900_000);
+    assert_eq!(b.hunt_blockers(1_801_000, 1000), &["no_hunt_progress"]);
+    b.errand = None;
+    b.activity = "hunting".into();
+    b.activity_started_ms = 1_802_000;
+    assert_eq!(b.hunt_blockers(1_803_000, 1000), &["no_hunt_progress"]);
+}
+
+#[test]
+fn recovery_history_is_bounded_and_rebased_without_counting_downtime() {
+    let mut l = set_up(&[0]);
+    let b = &mut l.bots[0];
+    b.activity_started_ms = 1000;
+    assert!(b.hunt_blockers(1_800_999, 0).is_empty());
+    assert!(b.hunt_blockers(1_801_000, 1_800_000).is_empty());
+    assert_eq!(b.hunt_blockers(1_801_000, 0), &["no_hunt_progress"]);
+    b.activity = "traveling".into();
+    assert!(b.hunt_blockers(1_801_000, 0).is_empty());
+    for item in 1..=6 {
+        b.record_recovery(1000 + i64::from(item), "empty_quiver", "visit_arrow_vendor", item);
+    }
+    b.record_recovery(1400, "empty_quiver", "visit_arrow_vendor", 6);
+    let mut image = saved(b);
+    crate::game_server::bots::living_world::recovery::restore(image.as_object_mut().unwrap(), 500);
+    let rows = image["nativeRecovery"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["at"], 506);
+    assert_eq!(rows[0]["lastAt"], 900);
+    assert_eq!(rows[0]["count"], 2);
+    assert_eq!(rows[3]["itemId"], 3);
+    let mut stats = json!({"huntClock":{"at":1000.,"cycleMs":1000.,"onSpot":1000.,"total":1000.}});
+    b.learning = learning::Journal::restore(stats.as_object_mut().unwrap(), 2_000_000, 0);
+    let goal = (b.spot_x, b.spot_y, b.spot_z);
+    economy::march(b, goal, 2_000_000);
+    assert_eq!(b.hunt_blockers(2_000_001, 0), &["no_hunt_progress"]);
+    assert!(b.hunt_blockers(2_000_001, 2_000_000).is_empty());
+}
+
+#[test]
+fn no_safe_alternative_keeps_the_hunter_eligible_and_bounds_retries() {
+    let mut l = refusing_party(true);
+    let b = &mut l.bots[0];
+    b.party_id = None;
+    let mut stats = json!({"nativeRound":{"spot":b.spot_id,"ms":600000}});
+    b.learning = learning::Journal::restore(stats.as_object_mut().unwrap(), 700000, 0);
+    assert!(!l.recover_round(world(), 0, 700000));
+    assert!(!l.recover_round(world(), 0, 701000));
+    let b = &l.bots[0];
+    assert!(!b.overdue_round());
+    assert!(b.errand.is_none());
+    let entry = &b.extra_stats["nativeRecovery"][0];
+    assert_eq!(entry["action"], "no_safe_field");
+    assert_eq!(entry["count"], 1);
+}
+
+#[test]
+fn unresolved_solo_round_changes_field_only_at_a_safe_boundary() {
+    let mut l = refusing_party(false);
+    let b = &mut l.bots[0];
+    let mut stats = json!({"nativeRound":{"spot":b.spot_id,"ms":600000}});
+    b.learning = learning::Journal::restore(stats.as_object_mut().unwrap(), 700000, 0);
+    assert!(!l.recover_round(world(), 0, 700000), "party");
+    let b = &mut l.bots[0];
+    b.party_id = None;
+    b.kill_progress = 0.5;
+    assert!(!l.recover_round(world(), 0, 700000), "current fight");
+    let b = &mut l.bots[0];
+    b.kill_progress = 0.;
+    b.extra_stats.insert("earning".into(), json!({"command":true}));
+    assert!(!l.recover_round(world(), 0, 700000), "player order");
+    let b = &mut l.bots[0];
+    b.extra_stats.remove("earning");
+    let before = (b.loc_x, b.loc_y, b.kills, b.exp);
+    assert_eq!(b.hunt_blockers(700000, 0), &["unresolved_round"]);
+    assert!(l.recover_round(world(), 0, 700000));
+    let b = &l.bots[0];
+    assert_eq!((b.loc_x, b.loc_y, b.kills, b.exp), before);
+    assert_eq!(b.spot_id, l.spots[2].key);
+    assert_eq!(b.activity, "traveling");
+    assert!(!b.overdue_round());
+    assert_eq!(saved(b)["nativeRecovery"][0]["action"], "change_field");
+    assert_eq!(b.stalled_spot(701000), Some(l.spots[0].key.as_str()));
+    assert_eq!(b.stalled_spot(2_500_000), None);
+    l.bots[0].kills += 1;
+    assert_eq!(l.bots[0].stalled_spot(702000), None);
+}
+
+#[test]
 fn remote_replacement_has_a_real_trip_and_skips_the_second_unsafe_field() {
     let mut l = refusing_party(false);
     let before = l.bots[0].loc_x;
@@ -208,6 +308,125 @@ fn remote_replacement_has_a_real_trip_and_skips_the_second_unsafe_field() {
         assert_eq!(b.loc_x, before);
         assert!(b.errand.is_some());
     }
+}
+
+// Both fields offer the same easy monster. The more profitable one only
+// spawns packs that this hunter cannot pull, the other also offers singles.
+fn solo_pack_routes() -> LivingWorld {
+    use crate::game_server::bots::hunting_spots::Pulls;
+    let mut l = refusing_party(false);
+    l.parties.clear();
+    l.bots.truncate(1);
+    l.bots[0].party_id = None;
+    l.index_parties();
+    let mut pack = l.spots[2].clone();
+    pack.key = format!("native_spot_{MOB}_0");
+    pack.npc_exp = 1000.;
+    pack.habitat.pulls = Some(Arc::new(Pulls {
+        weights: vec![(1., 0.), (12., 1.)],
+        mean: 12.,
+    }));
+    let mut mixed = pack.clone();
+    mixed.key = format!("native_spot_{MOB}_1");
+    mixed.habitat.field += 1;
+    mixed.x += 1000;
+    mixed.npc_exp = 100.;
+    mixed.habitat.pulls = Some(Arc::new(Pulls {
+        weights: vec![(1., 0.5), (12., 0.5)],
+        mean: 6.5,
+    }));
+    l.spots = vec![pack, mixed];
+    l.hunt_index = HuntingSpots::build(&l.spots, 78);
+    l
+}
+
+#[test]
+fn earning_review_does_not_send_a_solo_hunter_back_to_a_refused_pack() {
+    let w = world();
+    let mut l = solo_pack_routes();
+    l.suppliers = economy::Suppliers::build(w);
+    l.suppliers.progression_cap = 78;
+    l.hunt_prices.refresh(&l.suppliers, &l.market_counters);
+    l.spots[0].npc_exp = 100_000.;
+    l.earning_index = grounds::earning::Index::build(w, &l.spots, RateProfile::default());
+    let b = &mut l.bots[0];
+    sync_bot_spot_location(b, &l.spots[1], true);
+    b.kills = 12;
+    b.adena = 500_000;
+    b.home_region.clear();
+    // The income forecast favours the pack, but combat only admits singles here.
+    b.profile.as_mut().unwrap().stats.p_atk = 1000.;
+
+    let mut room = 2;
+    assert!(!l.review_earning(w, 0, 6000, &mut room));
+    assert_eq!(l.work.earning_candidates, 1);
+    assert_eq!(l.bots[0].extra_stats["earning"]["spotId"], l.spots[1].key);
+    assert!(l.bots[0].errand.is_none());
+
+    // Once singles spawn there too, the same profitable route should win.
+    l.spots[0].habitat.pulls = l.spots[1].habitat.pulls.clone();
+    assert!(l.review_earning(w, 0, 1_000_000, &mut room));
+    assert_eq!(l.bots[0].spot_id, l.spots[0].key);
+}
+
+#[test]
+fn solo_safety_skips_an_impossible_pack_and_accepts_a_mixed_field() {
+    let mut l = solo_pack_routes();
+    let b = &l.bots[0];
+    let unfiltered = l.hunt_index.safer(&l.spots, world(), b, 6000, |_| true).unwrap();
+    assert_eq!(unfiltered.key, l.spots[0].key);
+    l.resolve_hunts(world(), &SimulationConfig::default(), 6000, false);
+    assert_eq!(l.bots[0].spot_id, l.spots[1].key);
+    assert_eq!(l.bots[0].activity, "traveling");
+    assert_eq!(l.work.declined_groups, 0);
+}
+
+#[test]
+fn forced_solo_departure_regenerates_mana_until_a_pack_is_possible() {
+    use crate::game_server::bots::hunting_spots::Ground;
+    let mut l = team_at_level(&[12], 55);
+    let mut field = solo_pack_routes().spots.pop().unwrap();
+    field.habitat.ground = Ground::default();
+    l.spots = vec![field];
+    l.hunt_index = HuntingSpots::build(&l.spots, 78);
+    let b = &mut l.bots[0];
+    b.ground = Ground::for_area("catacomb_test", 70, 80);
+    b.mp = 0.;
+    assert!(b.must_leave_ground());
+    let regen = b.profile.as_ref().unwrap().mp_regen
+        * l2_stat_core::regen_state_multiplier(false, false);
+    let cfg = SimulationConfig::default();
+    l.resolve_hunts(world(), &cfg, 6000, false);
+    assert_eq!(l.work.ground_waits, 1);
+    assert!((l.bots[0].mp - 5. * regen).abs() < 1e-6);
+    l.resolve_hunts(world(), &cfg, 6000, false);
+    assert!((l.bots[0].mp - 5. * regen).abs() < 1e-6);
+    for step in 1..=120 {
+        l.resolve_hunts(world(), &cfg, 6000 + step * RESOLVE_MS, false);
+        if l.bots[0].errand.is_some() {
+            break;
+        }
+    }
+    let b = &l.bots[0];
+    assert_eq!(b.activity, "traveling");
+    assert_eq!(b.spot_id, l.spots[0].key);
+    assert_eq!((b.kills, b.kill_progress), (0, 0.));
+    assert_eq!(l.work.attacks, 0);
+}
+
+#[test]
+fn forced_solo_departure_cannot_reselect_a_refused_pack_as_fallback() {
+    let mut l = solo_pack_routes();
+    l.spots.truncate(1);
+    l.hunt_index = HuntingSpots::build(&l.spots, 78);
+    l.earning_index = Default::default();
+    l.leave_ground(world(), 0, 6000);
+    assert_eq!(l.work.ground_waits, 1);
+    assert!(l.bots[0].errand.is_none());
+    l.spots[0].habitat.pulls = None;
+    l.leave_ground(world(), 0, 11000);
+    assert_eq!(l.bots[0].spot_id, l.spots[0].key);
+    assert!(l.bots[0].errand.is_some());
 }
 
 #[test]

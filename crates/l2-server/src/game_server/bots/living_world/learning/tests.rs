@@ -21,6 +21,22 @@ fn saved(b: &BotState, now: i64) -> Value {
 }
 
 #[test]
+fn discarded_round_survives_checkpoint_without_billing_legacy_time() {
+    let mut b = hunter();
+    let mut stats = json!({"nativeRound":{"spot":b.spot_id,"ms":8_000_000,"cost":1000.}});
+    b.learning = Journal::restore(stats.as_object_mut().unwrap(), 9_000_000, 0);
+    let mut image = saved(&b, 9_000_000);
+    assert!(image.get("nativeRound").is_none());
+    b.learning = Journal::restore(image.as_object_mut().unwrap(), 9_001_000, 0);
+    assert!(b.overdue_round());
+    slice(3000, 300, 100, 25.).apply(&mut b, 8., &RateProfile::default(), 9_004_000);
+    assert!(!b.overdue_round());
+    assert!(saved(&b, 9_004_000).get("nativeDiscardedRound").is_none());
+    let row = &b.learning.as_ref().unwrap().rows[0];
+    assert_eq!((row.cycle_ms, row.costs), (3000., 25.));
+}
+
+#[test]
 fn js_personal_samples_mix_net_profit_but_exclude_offline_and_visible_time() {
     // BotHuntEfficiency.record at the pinned JS revision. The three
     // complete rounds cost 60 (including a single buff sale), 10 and 2.

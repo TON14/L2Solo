@@ -20,6 +20,7 @@ pub(in crate::game_server::bots) struct Journal {
     stay: Option<StayOut>,
     // Only the unfinished fight is native. Completed rows use JS keys.
     pending: Pending,
+    discarded_round: bool,
     context: Option<Context>,
     skip_gap: bool,
 }
@@ -81,9 +82,18 @@ impl Context {
 }
 
 impl Journal {
+    pub(super) fn overdue(&self) -> bool {
+        self.discarded_round || self.pending.ms >= 10 * 60_000
+    }
+
+    pub(super) fn last_outcome(&self) -> i64 {
+        self.clock.at as i64
+    }
+
     pub(super) fn pause(&mut self) {
         // As in nextClock, a visible interval or restart is not travel time.
         self.skip_gap = true;
+        self.discarded_round = false;
         self.pending.ms = 0;
         self.pending.cost = 0.;
     }
@@ -146,6 +156,10 @@ impl Slice {
         run.ms = run.ms.saturating_add(self.ms);
         run.cost += self.cost;
         if self.done && run.ms > 0 {
+            if journal.clock.at == 0. {
+                bot.extra_stats.remove("nativeFirstFieldAt");
+            }
+            journal.discarded_round = false;
             journal.finish(bot, self, loot, r, now);
         }
         bot.learning = Some(journal);

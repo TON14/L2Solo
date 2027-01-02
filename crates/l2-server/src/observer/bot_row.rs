@@ -106,6 +106,8 @@ pub(crate) struct BotRow {
     pub merchant_title: Option<String>,
     pub kills: u64,
     pub deaths: u64,
+    pub hunt_blockers: &'static [&'static str],
+    pub recovery_history: Option<Value>,
     pub town: String,
     pub class_name: String,
     pub race_name: &'static str,
@@ -152,12 +154,10 @@ impl BotRow {
         let active = self.active.as_deref();
         let blockers = if let Some(a) = active {
             json!(a.blockers)
-        } else if bot.dead {
-            json!(["dead"])
         } else {
-            json!([])
+            json!(map.blockers)
         };
-        json!({
+        let mut result = json!({
             "id": bot.id,
             "name": bot.name,
             "kind": "bot",
@@ -204,6 +204,10 @@ impl BotRow {
             "deaths": bot.deaths,
             "town": bot.town,
             "updatedAt": now_ms
-        })
+        });
+        if let Some(history) = &bot.recovery_history {
+            result["recoveryHistory"] = history.clone();
+        }
+        result
     }
 }

@@ -67,6 +67,26 @@ fn no_solo_camp_holds_the_next_pull_and_does_not_bank_world_time() {
 }
 
 #[test]
+fn repeated_party_failures_do_not_rotate_into_another_required_wait() {
+    let mut l = field();
+    let b = &mut l.bots[0];
+    // The next candidate is not in the four-item failure list.
+    let rows: Vec<_> = (1..=4).map(|id| json!({
+        "itemId":900000+id,"reason":"party_route_unavailable",
+        "failedAt":1000*id,"wake":[45,-1,0]
+    })).collect();
+    b.extra_stats.insert("nativeGearRecovery".into(), Value::Array(rows));
+    b.extra_stats.insert("kills".into(), b.kills.into());
+    crate::game_server::bots::living_world::recovery::restore(&mut b.extra_stats, 0);
+    assert_eq!(b.hunt_blockers(5000, 0), &["party_route_unavailable"]);
+    assert!(!l.review_direct(world(), 0, 5000, &mut 1));
+    assert!(!l.bots[0].extra_stats.contains_key(REQUEST));
+    l.bots[0].kills += 1;
+    assert!(l.review_direct(world(), 0, 6000, &mut 1));
+    assert_eq!(l.bots[0].extra_stats[REQUEST]["priority"], "required");
+}
+
+#[test]
 fn blocked_personal_request_recovers_even_without_a_matching_attempt() {
     let (mut l, _) = pending();
     let start = l.bots[0].extra_stats[REQUEST]["requestedAt"].as_i64().unwrap();

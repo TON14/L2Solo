@@ -88,6 +88,19 @@ pub(in crate::game_server::bots::living_world) fn commanded(b: &BotState) -> boo
         .is_some_and(|e| e["command"] == true)
 }
 
+impl BotState {
+    // Pre-pull safety rejected the income planner's destination. Don't
+    // immediately bid for it again on arrival at the safer field.
+    pub(in crate::game_server::bots::living_world) fn reject_income_field(&mut self, now: i64) {
+        let Some(plan) = self.extra_stats.get_mut("earning") else { return };
+        if plan["command"] == true || plan["spotId"] != self.spot_id {
+            return;
+        }
+        plan["rejectedAt"] = now.into();
+        self.record_recovery(now, "unsafe_income_route", "try_safer_prey", 0);
+    }
+}
+
 fn eligible(b: &BotState, now: i64) -> bool {
     if !movable(b)
         || b.party_id.is_some()
@@ -96,6 +109,13 @@ fn eligible(b: &BotState, now: i64) -> bool {
         || b.on_ambition()
         || b.order_wait_until_ms > now
         || commanded(b)
+    {
+        return false;
+    }
+    if let Some(rejected) = b.extra_stats.get("earning").and_then(|p| p["rejectedAt"].as_i64())
+        && now.saturating_sub(rejected) < 30 * 60_000
+        && now.saturating_sub(b.activity_started_ms) < RECHECK
+        && b.learning.as_ref().is_none_or(|j| j.last_outcome() <= rejected)
     {
         return false;
     }
@@ -238,6 +258,7 @@ fn choose<'a>(
     let mut estimates = Vec::with_capacity(candidates.len() * 2);
     let (mut xp, mut hour) = (0f64, 0f64);
     let own_field = l.held_from(b);
+    let can_pull = l.solo_pull_filter(w, b, now);
     for s in candidates {
         if !(-15.0..=8.).contains(&(s.npc_level - f64::from(b.level))) || !local(b, s) {
             continue;
@@ -245,6 +266,11 @@ fn choose<'a>(
         if !s.habitat.ground.allows(b) || !b.risk.permits(&l.hunt_index,&l.spots,b.level,s) {continue}
         if l.contests.holds.repels(b, s, own_field) {
             answer.repelled += 1;
+            continue;
+        }
+        // A refused pack wakes this search before the next pull. Keep it
+        // out of both the route choice and the shared hourly benchmarks.
+        if !can_pull(s) {
             continue;
         }
         let danger = b.risk.danger(&s.key);
