@@ -689,7 +689,11 @@ impl BvhData {
     /// Upward ceiling check matching open-sky semantics (`skill 2025`, zero allocations).
     #[inline]
     pub fn has_ceiling_within(&self, x: f32, y: f32, z_raw_ue2: f32, clearance: f32) -> bool {
-        self.raycast_any([x, y, z_raw_ue2 + 2.0], [0.0, 0.0, 1.0], 0.0, clearance)
+        let t_max = clearance - 2.0;
+        if !t_max.is_finite() || t_max <= 0.0 {
+            return false;
+        }
+        self.raycast_any([x, y, z_raw_ue2 + 2.0], [0.0, 0.0, 1.0], 0.0, t_max)
     }
 
     /// Segment line-of-sight check between raw UE2 points `a` and `b` (zero allocations).

@@ -21,6 +21,7 @@ pub const SECTION_KIND_STATIC_LOS_BVH: u16 = 0x0002;
 pub const SECTION_KIND_NAVMESH: u16 = 0x0003;
 pub const SECTION_KIND_WATER_VOLUMES: u16 = 0x0004;
 pub const SECTION_KIND_METADATA_JSON: u16 = 0x0005;
+pub const SECTION_KIND_NAVMESH_DETAIL: u16 = 0x0006;
 
 /// Region width/height in raw UE2 world units.
 pub const REGION_WORLD_SIZE: i32 = 32_768;

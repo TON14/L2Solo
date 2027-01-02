@@ -7,22 +7,42 @@ use std::path::Path;
 
 use crate::bvh::{BvhData, BvhStats};
 use crate::crc32::crc32;
+use crate::detail::{DETAIL_DEFAULT_DRAPE_EPS_U, NavMeshDetail};
 use crate::error::{L2g2Error, Result};
-use crate::navmesh::{MIN_RELOCATE_COMPONENT_POLYS, NavMeshData, NavPathResult, PolyInfo};
+use crate::navmesh::{
+    MIN_RELOCATE_COMPONENT_POLYS, NavMeshData, NavPathResult, NavPathSummary, PolyInfo,
+    PolySourceKind, QueryScratch, dist3,
+};
 use crate::types::{
     DismountOutcome, L2G2_DIR_ENTRY_LEN, L2G2_HEADER_LEN, L2G2_MAGIC, L2G2_SCHEMA_MAJOR,
     L2G2_SECTION_ALIGN, MAX_REGION_BYTES, REGION_WORLD_SIZE, RayHit,
     SEC_FLAG_COMPRESSED, SEC_FLAG_REQUIRED, SEC_KNOWN_FLAGS, SECTION_KIND_METADATA_JSON,
-    SECTION_KIND_NAVMESH, SECTION_KIND_SPAN_GRID, SECTION_KIND_STATIC_LOS_BVH,
-    SECTION_KIND_WATER_VOLUMES, SectionDirEntry, SurfaceTag, ZFrame, align_up, raw_to_server_z,
-    read_i32, read_u16, read_u32, read_u64, server_to_raw_z,
+    SECTION_KIND_NAVMESH, SECTION_KIND_NAVMESH_DETAIL, SECTION_KIND_SPAN_GRID,
+    SECTION_KIND_STATIC_LOS_BVH, SECTION_KIND_WATER_VOLUMES, SectionDirEntry, SurfaceTag, ZFrame,
+    align_up, raw_to_server_z, read_i32, read_u16, read_u32, read_u64, server_to_raw_z,
 };
+use crate::water::WaterVolumesData;
 
 /// Maximum vertical gap (UE2 units) between a BVH surface hit and a `NavMesh` polygon
 /// for matching the hit to a walkable/ramp/bridge polygon (`< min_clearance = 46u`).
 const NAVMESH_SURFACE_Z_TOL_UE2: f32 = 20.0;
-/// Normal Z threshold separating sloped roofs from flat detached slabs on non-NavMesh hits.
-const STEEP_ROOF_NZ_LIMIT: f32 = 0.70;
+/// Maximum upward chord-bow gap (UE2 units) allowed for sole-upward `Terrain`/`Walkable`
+/// fallback matching when `RDM1` is absent and a simplified terrain quad bows above `20u..28u`.
+const BOWED_TERRAIN_MAX_GAP_UE2: f32 = 64.0;
+/// Minimum upward normal Z required for sole-upward bowed-terrain fallback (rejects cliffs/walls).
+const BOWED_TERRAIN_MIN_NORMAL_Z: f32 = 0.70;
+/// Expanding `(half_xy, half_z)` tiers for [`L2g2Region::recover_off_mesh_raw`].
+pub const OFF_MESH_RECOVERY_TIERS: [(f32, f32); 3] =
+    [(32.0, 48.0), (128.0, 96.0), (384.0, 192.0)];
+
+/// Result of bounded 3-tier off-mesh recovery (`recover_off_mesh_raw` / `recover_off_mesh_server`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OffMeshRecovery {
+    pub poly_id: u32,
+    pub pos: [f32; 3],
+    pub tag: SurfaceTag,
+    pub tier: u8,
+}
 
 /// Parsed `64`-byte `L2G2` v1.0 header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,6 +380,8 @@ pub struct L2g2Region {
     sections: Vec<SectionDirEntry>,
     bvh: BvhData,
     navmesh: Option<NavMeshData>,
+    navmesh_detail: Option<NavMeshDetail>,
+    water_volumes: Option<WaterVolumesData>,
     water_volumes_raw: Option<Vec<u8>>,
     metadata_json: Option<Vec<u8>>,
 }
@@ -383,6 +405,9 @@ impl L2g2Region {
 
         let mut bvh_opt: Option<BvhData> = None;
         let mut navmesh_opt: Option<NavMeshData> = None;
+        let mut navmesh_crc32_opt: Option<u32> = None;
+        let mut navmesh_detail_opt: Option<NavMeshDetail> = None;
+        let mut water_parsed_opt: Option<WaterVolumesData> = None;
         let mut water_opt: Option<Vec<u8>> = None;
         let mut meta_opt: Option<Vec<u8>> = None;
 
@@ -399,8 +424,13 @@ impl L2g2Region {
                 }
                 SECTION_KIND_NAVMESH => {
                     navmesh_opt = Some(NavMeshData::decode_payload(payload)?);
+                    navmesh_crc32_opt = Some(entry.crc32);
+                }
+                SECTION_KIND_NAVMESH_DETAIL => {
+                    navmesh_detail_opt = Some(NavMeshDetail::decode_payload(payload)?);
                 }
                 SECTION_KIND_WATER_VOLUMES => {
+                    water_parsed_opt = Some(WaterVolumesData::decode_payload(payload)?);
                     water_opt = Some(payload.to_vec());
                 }
                 SECTION_KIND_METADATA_JSON => {
@@ -418,11 +448,22 @@ impl L2g2Region {
         let bvh = bvh_opt
             .ok_or_else(|| L2g2Error::format("L2G2 missing required STATIC_LOS_BVH section"))?;
 
+        if let Some(detail) = &navmesh_detail_opt {
+            let (Some(nm), Some(nm_crc)) = (&navmesh_opt, navmesh_crc32_opt) else {
+                return Err(L2g2Error::format(
+                    "L2G2 contains NAVMESH_DETAIL (RDM1) without NAVMESH (RNM1)",
+                ));
+            };
+            detail.validate_against_rnm1_crc(nm.poly_count(), nm_crc)?;
+        }
+
         Ok(Self {
             header: verified.header,
             sections: verified.sections,
             bvh,
             navmesh: navmesh_opt,
+            navmesh_detail: navmesh_detail_opt,
+            water_volumes: water_parsed_opt,
             water_volumes_raw: water_opt,
             metadata_json: meta_opt,
         })
@@ -512,9 +553,82 @@ impl L2g2Region {
         self.navmesh.as_ref()
     }
 
+    /// Returns `true` when optional `RDM1` (`SECTION_KIND_NAVMESH_DETAIL = 0x0006`) is loaded.
+    #[inline]
+    pub fn has_detail_mesh(&self) -> bool {
+        self.navmesh_detail.is_some()
+    }
+
+    /// Returns the optional `RDM1` detail heightmesh paired with `NAVMESH`.
+    #[inline]
+    pub fn detail_mesh(&self) -> Option<&NavMeshDetail> {
+        self.navmesh_detail.as_ref()
+    }
+
+    /// Evaluates exact detail-mesh Z at `(x, y)` for `poly_id`, falling back to
+    /// `NavMeshData::poly_z_at_xy` when `RDM1` is absent or the poly is flat-omitted.
+    /// Returns `None` if `NAVMESH` is absent or `poly_id` is out of range.
+    #[inline]
+    pub fn poly_detail_z_at_xy(&self, poly_id: u32, x: f32, y: f32) -> Option<f32> {
+        let nm = self.navmesh.as_ref()?;
+        if poly_id as usize >= nm.poly_count() {
+            return None;
+        }
+        Some(nm.poly_surface_z_at_xy(poly_id, x, y, self.navmesh_detail.as_ref()))
+    }
+
+    /// Finds the polygon containing `(pos_raw[0], pos_raw[1])` whose surface Z (from `RDM1`
+    /// when loaded, else coarse `poly_z_at_xy`) is closest to `pos_raw[2]` within `z_tol`.
+    #[inline]
+    pub fn find_poly_containing_xy_near_z_raw(
+        &self,
+        pos_raw: [f32; 3],
+        z_tol: f32,
+    ) -> Option<u32> {
+        self.navmesh.as_ref()?.find_poly_containing_xy_near_z_with_detail(
+            pos_raw,
+            z_tol,
+            self.navmesh_detail.as_ref(),
+        )
+    }
+
+    #[inline]
+    pub fn water_volumes(&self) -> Option<&WaterVolumesData> {
+        self.water_volumes.as_ref()
+    }
+
     #[inline]
     pub fn water_volumes_raw(&self) -> Option<&[u8]> {
         self.water_volumes_raw.as_deref()
+    }
+
+    /// Queries optional `RWV1` water volume at raw UE2 point `(x, y, z_raw)`,
+    /// returning `Some((bottom_raw, surface_raw))` when submerged.
+    #[inline]
+    pub fn water_volume_at(&self, x: f32, y: f32, z_raw: f32) -> Option<(f32, f32)> {
+        self.water_volumes.as_ref()?.water_volume_at(x, y, z_raw)
+    }
+
+    /// Queries optional `RWV1` water volume in server standing coordinates
+    /// (`server_z = raw_z + SERVER_Z_OFFSET`), returning `Some((bottom_server, surface_server))`.
+    #[inline]
+    pub fn water_volume_at_server(&self, x: f32, y: f32, z_server: f32) -> Option<(f32, f32)> {
+        let (bottom_raw, surface_raw) = self.water_volume_at(x, y, server_to_raw_z(z_server))?;
+        Some((raw_to_server_z(bottom_raw), raw_to_server_z(surface_raw)))
+    }
+
+    /// Returns `true` when `NAVMESH` is present and advertises `RNM1_FLAG_HAS_SOURCE_KIND`.
+    #[inline]
+    pub fn has_source_kind(&self) -> bool {
+        self.navmesh
+            .as_ref()
+            .is_some_and(NavMeshData::has_source_kind)
+    }
+
+    /// Returns the 3-bit [`PolySourceKind`] for `poly_id` when `NAVMESH` is present and in range.
+    #[inline]
+    pub fn poly_source_kind(&self, poly_id: u32) -> Option<PolySourceKind> {
+        self.navmesh.as_ref()?.poly_source_kind(poly_id)
     }
 
     #[inline]
@@ -528,6 +642,14 @@ impl L2g2Region {
             + self.sections.capacity() * std::mem::size_of::<SectionDirEntry>()
             + self.bvh.ram_bytes()
             + self.navmesh.as_ref().map_or(0, NavMeshData::ram_bytes)
+            + self
+                .navmesh_detail
+                .as_ref()
+                .map_or(0, NavMeshDetail::ram_bytes)
+            + self
+                .water_volumes
+                .as_ref()
+                .map_or(0, WaterVolumesData::ram_bytes)
             + self.water_volumes_raw.as_ref().map_or(0, Vec::len)
             + self.metadata_json.as_ref().map_or(0, Vec::len)
     }
@@ -583,36 +705,234 @@ impl L2g2Region {
             .has_ceiling_within(pos_raw[0], pos_raw[1], pos_raw[2], max_dist)
     }
 
-    /// Classifies a BVH hit point using `NAVMESH` (when present) or surface slope fallback.
-    fn classify_hit_point(&self, hit: RayHit) -> SurfaceTag {
-        if let Some(nm) = &self.navmesh
-            && let Some(pid) = nm.find_poly_containing_xy_near_z(hit.point, NAVMESH_SURFACE_Z_TOL_UE2)
-            && let Ok(tag) = SurfaceTag::from_u8(nm.poly_meta[pid as usize].surface_tag)
-        {
-            return tag;
-        }
-        // Any hit not matched to a walkable/ramp/bridge/water_bed NavMesh polygon is non-navigable.
-        if hit.normal[2].abs() < STEEP_ROOF_NZ_LIMIT {
-            SurfaceTag::Roof
-        } else {
-            SurfaceTag::DetachedFlat
+    /// Surface-Z tolerance for matching a BVH hit against `pid`.
+    /// Uses tight `terrain_interior_err_u` for `Terrain` polys so unrelated stair/edge
+    /// outliers never widen terrain matching or pinhole guards. Non-terrain polys cap at
+    /// `NAVMESH_SURFACE_Z_TOL_UE2` (`20.0`) so bridge/dock pinholes remain caught.
+    #[inline]
+    fn poly_surface_z_tol(&self, nm: &NavMeshData, pid: u32) -> f32 {
+        match &self.navmesh_detail {
+            Some(detail) => {
+                let quant = self.bvh.max_quant_error_ue2.max(0.0);
+                match nm.poly_source_kind(pid) {
+                    Some(PolySourceKind::Terrain) => {
+                        detail.terrain_interior_err_u() + quant + 1.0
+                    }
+                    _ => (detail
+                        .other_max_err_u()
+                        .max(detail.terrain_interior_err_u())
+                        + quant
+                        + 1.0)
+                        .min(NAVMESH_SURFACE_Z_TOL_UE2),
+                }
+            }
+            None => NAVMESH_SURFACE_Z_TOL_UE2,
         }
     }
 
-    /// Snaps a `NavMesh` sample Z onto the nearby upward-facing BVH floor surface
-    /// within `±12u` so upward headroom rays do not self-intersect a slightly higher
-    /// threshold/step triangle beneath the player's feet.
-    pub fn snap_to_local_bvh_floor_raw(&self, pos_raw: [f32; 3]) -> f32 {
-        if let Some(hit) = self.bvh.raycast(
-            [pos_raw[0], pos_raw[1], pos_raw[2] + 12.0],
+    /// Returns `true` when no BVH geometry lies strictly between `upper_z - 1.0` and `lower_z - 11.0`.
+    #[inline]
+    fn is_sole_upward_bvh_surface(&self, x: f32, y: f32, upper_z: f32, lower_z: f32) -> bool {
+        self.bvh
+            .raycast(
+                [x, y, upper_z - 1.0],
+                [0.0, 0.0, -1.0],
+                0.0,
+                (upper_z - lower_z + 10.0).max(0.0),
+            )
+            .is_none()
+    }
+
+    /// Guarded fallback matching a sole upward-facing BVH hit to a bowed
+    /// `PolySourceKind::Terrain` / `SurfaceTag::Walkable` NavMesh quad sitting below it.
+    /// Used only when `RDM1` detail heights are absent. Rejects steep cliffs, legacy
+    /// untagged NavMeshes, non-terrain sources, and upper decks/bridges above any lower
+    /// BVH surface.
+    fn find_bowed_terrain_poly_for_hit(&self, hit: RayHit) -> Option<(u32, SurfaceTag)> {
+        if self.navmesh_detail.is_some() || hit.normal[2] < BOWED_TERRAIN_MIN_NORMAL_Z {
+            return None;
+        }
+        let nm = self.navmesh.as_ref()?;
+        if !nm.has_source_kind() || nm.poly_meta.is_empty() {
+            return None;
+        }
+        let (ox, oy) = nm.region_origin();
+        let grid_side = nm.spatial_grid_side as i32;
+        let cell_world = REGION_WORLD_SIZE as f32 / grid_side as f32;
+        let gx = ((hit.point[0] - ox) / cell_world).floor() as i32;
+        let gy = ((hit.point[1] - oy) / cell_world).floor() as i32;
+        if gx < 0 || gx >= grid_side || gy < 0 || gy >= grid_side {
+            return None;
+        }
+        let cell = (gx as usize) * (grid_side as usize) + (gy as usize);
+        let a = nm.spatial_offsets[cell] as usize;
+        let b = nm.spatial_offsets[cell + 1] as usize;
+        let mut closest_below: Option<(u32, f32, f32)> = None;
+        for &pid in &nm.spatial_polys[a..b] {
+            if !nm.point_in_poly_xy(pid, hit.point[0], hit.point[1]) {
+                continue;
+            }
+            let nm_z = nm.poly_z_at_xy(pid, hit.point[0], hit.point[1]);
+            let gap = hit.point[2] - nm_z;
+            if gap > NAVMESH_SURFACE_Z_TOL_UE2
+                && gap <= BOWED_TERRAIN_MAX_GAP_UE2
+                && closest_below.is_none_or(|(_, _, bg)| gap < bg)
+            {
+                closest_below = Some((pid, nm_z, gap));
+            }
+        }
+        let (pid, nm_z, _) = closest_below?;
+        if nm.poly_source_kind(pid) != Some(PolySourceKind::Terrain) {
+            return None;
+        }
+        let tag = SurfaceTag::from_u8(nm.poly_meta[pid as usize].surface_tag).ok()?;
+        if tag != SurfaceTag::Walkable {
+            return None;
+        }
+        if !self.is_sole_upward_bvh_surface(hit.point[0], hit.point[1], hit.point[2], nm_z) {
+            return None;
+        }
+        Some((pid, tag))
+    }
+
+    /// Matches a BVH surface hit using `RDM1` detail Z + per-poly tolerance when loaded
+    /// (strict, no bowed-terrain widening), or `NAVMESH_SURFACE_Z_TOL_UE2` falling back
+    /// only to sole-upward bowed `Terrain`/`Walkable` polygons when `RDM1` is absent.
+    fn match_hit_poly(&self, hit: RayHit) -> Option<(u32, SurfaceTag)> {
+        let nm = self.navmesh.as_ref()?;
+        let detail = self.navmesh_detail.as_ref();
+        if let Some(pid) = nm.find_poly_containing_xy_near_z_with_detail_tol(
+            hit.point,
+            detail,
+            |pid| self.poly_surface_z_tol(nm, pid),
+        ) && let Ok(tag) = SurfaceTag::from_u8(nm.poly_meta[pid as usize].surface_tag)
+        {
+            return Some((pid, tag));
+        }
+        if detail.is_some() {
+            return None;
+        }
+        self.find_bowed_terrain_poly_for_hit(hit)
+    }
+
+    /// Start-step (`i == 0`) bowed-terrain resolver for `walk_straight_end_raw` when
+    /// `RDM1` is absent. Accepts a `Terrain`/`Walkable` polygon beneath `from_raw` only
+    /// when `resolve_navmesh_bvh_floor_raw` maps back to the sole upward-facing BVH floor
+    /// within `max_step_dz` of `from_raw[2]`.
+    fn find_bowed_terrain_start_poly_raw(
+        &self,
+        from_raw: [f32; 3],
+        max_step_dz: f32,
+    ) -> Option<u32> {
+        if self.navmesh_detail.is_some() {
+            return None;
+        }
+        let nm = self.navmesh.as_ref()?;
+        let hit = self.bvh.raycast(
+            [from_raw[0], from_raw[1], from_raw[2] + 2.0],
             [0.0, 0.0, -1.0],
             0.0,
-            24.0,
+            max_step_dz + 2.0,
+        )?;
+        if (hit.point[2] - from_raw[2]).abs() > max_step_dz {
+            return None;
+        }
+        let (pid, tag) = self.find_bowed_terrain_poly_for_hit(hit)?;
+        if tag != SurfaceTag::Walkable {
+            return None;
+        }
+        let nm_z = nm.poly_z_at_xy(pid, from_raw[0], from_raw[1]);
+        let resolved_z = self.resolve_navmesh_bvh_floor_raw(
+            [from_raw[0], from_raw[1], nm_z],
+            BOWED_TERRAIN_MAX_GAP_UE2,
+        );
+        if (resolved_z - hit.point[2]).abs() > 1.0 || (resolved_z - from_raw[2]).abs() > max_step_dz {
+            return None;
+        }
+        Some(pid)
+    }
+
+    /// Classifies a BVH hit point using `NAVMESH` (and `RDM1` detail Z when present)
+    /// or a non-walkable fallback.
+    fn classify_hit_point(&self, hit: RayHit) -> SurfaceTag {
+        if let Some((_pid, tag)) = self.match_hit_poly(hit) {
+            return tag;
+        }
+        // Any hit not matched to a NavMesh polygon is non-navigable. Do not falsely
+        // label arbitrary steep geometry (walls, cliffs, trunks, fences) as Roof.
+        SurfaceTag::DetachedFlat
+    }
+
+    /// Snaps a `NavMesh` sample Z onto the local upward-facing BVH floor with underside guard.
+    /// Uses tight `±12u` when `RDM1` detail heights are loaded (preventing upper-platform snaps
+    /// while still tolerating `StaticMesh`/`Mixed` `+4..+12u` offsets) and `±28u` when `RDM1`
+    /// is absent (handling bowed coarse terrain/ramps).
+    fn snap_local_bvh_floor_checked(&self, pos_raw: [f32; 3]) -> (f32, bool) {
+        let half: f32 = if self.navmesh_detail.is_some() {
+            12.0
+        } else {
+            28.0
+        };
+        if let Some(hit) = self.bvh.raycast(
+            [pos_raw[0], pos_raw[1], pos_raw[2] + half],
+            [0.0, 0.0, -1.0],
+            0.0,
+            half * 2.0,
+        ) {
+            if hit.normal[2] <= 0.5 {
+                return (pos_raw[2], true);
+            }
+            if hit.point[2] > pos_raw[2] + 0.5 {
+                let check_len = (hit.point[2] - pos_raw[2] - 1.0).max(0.0);
+                if check_len > 0.0
+                    && let Some(sub) = self.bvh.raycast(
+                        [pos_raw[0], pos_raw[1], pos_raw[2] + 0.5],
+                        [0.0, 0.0, 1.0],
+                        0.0,
+                        check_len,
+                    )
+                    && sub.normal[2] < -0.5
+                {
+                    return (pos_raw[2], true);
+                }
+            }
+            return (hit.point[2], true);
+        }
+        (pos_raw[2], false)
+    }
+
+    /// Resolves the local BVH floor Z for a `NavMesh` point.
+    /// When `RDM1` is loaded, stays strictly within `±12u` (no blind upward cast).
+    /// When `RDM1` is absent, keeps `snap_to_local_bvh_floor_raw` within `±28u` while
+    /// handling terrain/ramp polygons whose simplified convex plane bows `> 28u`
+    /// (up to `max_up`) beneath the sole upward-facing BVH surface.
+    fn resolve_navmesh_bvh_floor_raw(&self, pt_raw: [f32; 3], max_up: f32) -> f32 {
+        let (base_z, hit_within_half) = self.snap_local_bvh_floor_checked(pt_raw);
+        if hit_within_half || self.navmesh_detail.is_some() || max_up <= 0.0 {
+            return base_z;
+        }
+        if let Some(hit) = self.bvh.raycast(
+            [pt_raw[0], pt_raw[1], pt_raw[2] + 0.5],
+            [0.0, 0.0, 1.0],
+            0.0,
+            max_up + 1.5,
         ) && hit.normal[2] > 0.5
+            && self.is_sole_upward_bvh_surface(pt_raw[0], pt_raw[1], hit.point[2], pt_raw[2])
         {
             return hit.point[2];
         }
-        pos_raw[2]
+        base_z
+    }
+
+    /// Snaps a `NavMesh` sample Z onto the nearby upward-facing BVH floor surface
+    /// (`±12u` when `RDM1` detail heights are loaded, `±28u` when `RDM1` is absent)
+    /// so upward headroom rays do not self-intersect a slightly higher triangle beneath
+    /// the player's feet.
+    ///
+    /// Rejects upward snaps above a downward-facing underside (`normal.z < -0.5`) so
+    /// closed low lintels, tables, or ceilings cannot be mistaken for the local floor.
+    pub fn snap_to_local_bvh_floor_raw(&self, pos_raw: [f32; 3]) -> f32 {
+        self.snap_local_bvh_floor_checked(pos_raw).0
     }
 
     /// Returns `true` when `pt_raw` (sampled from `NavMesh`) has at least
@@ -622,7 +942,7 @@ impl L2g2Region {
         if min_clearance <= 0.0 {
             return true;
         }
-        let base_z = self.snap_to_local_bvh_floor_raw(pt_raw);
+        let base_z = self.resolve_navmesh_bvh_floor_raw(pt_raw, min_clearance);
         !self.has_ceiling_within_raw([pt_raw[0], pt_raw[1], base_z], min_clearance)
     }
 
@@ -632,7 +952,9 @@ impl L2g2Region {
     /// - the first BVH hit is a non-walkable overhead surface (`Roof` / `DetachedFlat`)
     ///   well above `hint_raw_z` (`> +12u`), preventing low lintels from masking the floor, or
     /// - the point vertical BVH ray slips through a narrow seam (e.g. bridge deck edge)
-    ///   and strikes terrain far below (`< nm_z - NAVMESH_SURFACE_Z_TOL_UE2`).
+    ///   and strikes terrain far below (`< nm_z - tol`, where `tol` is per-poly: tight
+    ///   `terrain_interior_err_u + bvh.max_quant_error_ue2 + 1.0` for `Terrain`, non-terrain
+    ///   capped at `20.0`, or legacy `20.0` when `RDM1` is absent).
     pub fn floor_z_raw(
         &self,
         x: f32,
@@ -643,15 +965,20 @@ impl L2g2Region {
         let probe_up = max_probe_up.max(0.0);
         let top_z = hint_raw_z + probe_up;
         let max_drop = (top_z - self.bvh.origin_min[2] + 32.0).max(2000.0);
+        let detail = self.navmesh_detail.as_ref();
         if let Some(hit) = self.bvh.raycast([x, y, top_z], [0.0, 0.0, -1.0], 0.0, max_drop) {
             let tag = self.classify_hit_point(hit);
             if let Some(nm) = &self.navmesh
-                && let Some(pid) =
-                    nm.find_poly_containing_xy_near_z([x, y, hint_raw_z], probe_up.max(32.0))
+                && let Some(pid) = nm.find_poly_containing_xy_near_z_with_detail(
+                    [x, y, hint_raw_z],
+                    probe_up.max(32.0),
+                    detail,
+                )
                 && let Ok(nm_tag) = SurfaceTag::from_u8(nm.poly_meta[pid as usize].surface_tag)
                 && nm_tag.is_walkable()
             {
-                let nm_z = nm.poly_z_at_xy(pid, x, y);
+                let nm_z = nm.poly_surface_z_at_xy(pid, x, y, detail);
+                let surface_tol = self.poly_surface_z_tol(nm, pid);
                 if !tag.is_walkable()
                     && hit.point[2] > hint_raw_z + 12.0
                     && (nm_z - hint_raw_z).abs() < (hit.point[2] - hint_raw_z).abs()
@@ -664,22 +991,26 @@ impl L2g2Region {
                             0.0,
                             (sub_top - self.bvh.origin_min[2] + 32.0).max(128.0),
                         )
-                        && (sub_hit.point[2] - nm_z).abs() <= NAVMESH_SURFACE_Z_TOL_UE2
+                        && (sub_hit.point[2] - nm_z).abs() <= surface_tol
                     {
                         return Some((sub_hit.point[2], nm_tag));
                     }
                     return Some((nm_z, nm_tag));
                 }
-                if hit.point[2] < nm_z - NAVMESH_SURFACE_Z_TOL_UE2 {
+                if hit.point[2] < nm_z - surface_tol {
                     return Some((nm_z, nm_tag));
                 }
             }
             return Some((hit.point[2], tag));
         }
         let nm = self.navmesh.as_ref()?;
-        let pid = nm.find_poly_containing_xy_near_z([x, y, hint_raw_z], probe_up.max(64.0))?;
+        let pid = nm.find_poly_containing_xy_near_z_with_detail(
+            [x, y, hint_raw_z],
+            probe_up.max(64.0),
+            detail,
+        )?;
         let tag = SurfaceTag::from_u8(nm.poly_meta[pid as usize].surface_tag).ok()?;
-        let z = nm.poly_z_at_xy(pid, x, y);
+        let z = nm.poly_surface_z_at_xy(pid, x, y, detail);
         Some((z, tag))
     }
 
@@ -698,6 +1029,7 @@ impl L2g2Region {
             .navmesh
             .as_ref()
             .is_some_and(|nm| nm.poly_count() >= MIN_RELOCATE_COMPONENT_POLYS);
+        let detail = self.navmesh_detail.as_ref();
         let max_drop = (pos_raw[2] + 2.0 - self.bvh.origin_min[2] + 32.0).max(2000.0);
         if let Some(hit) = self
             .bvh
@@ -707,9 +1039,7 @@ impl L2g2Region {
             // (never Roof, DetachedFlat, WaterBed, or isolated roof-edge islands on full regions)
             // with adequate headroom.
             if let Some(nm) = &self.navmesh
-                && let Some(pid) =
-                    nm.find_poly_containing_xy_near_z(hit.point, NAVMESH_SURFACE_Z_TOL_UE2)
-                && let Ok(tag) = SurfaceTag::from_u8(nm.poly_meta[pid as usize].surface_tag)
+                && let Some((pid, tag)) = self.match_hit_poly(hit)
                 && tag.is_safe_landing()
                 && (!enforce_component
                     || nm.is_in_safe_component(pid, MIN_RELOCATE_COMPONENT_POLYS))
@@ -725,7 +1055,9 @@ impl L2g2Region {
         if search_radius > 0.0
             && let Some(nm) = &self.navmesh
         {
-            for (pid, pt, tag, _score) in nm.collect_polys_in_radius(pos_raw, search_radius) {
+            for (pid, pt, tag, _score) in
+                nm.collect_polys_in_radius_with_detail(pos_raw, search_radius, detail)
+            {
                 if !tag.is_safe_landing() {
                     continue;
                 }
@@ -780,22 +1112,94 @@ impl L2g2Region {
         F: FnMut([f32; 3], [f32; 3]) -> bool,
     {
         let nm = self.navmesh.as_ref()?;
-        if min_clearance <= f32::from(nm.min_clearance) {
-            return nm.find_path_with_filters(from_raw, to_raw, max_nodes, |_| true, allow_edge);
+        let detail = self.navmesh_detail.as_ref();
+        let mut res = if min_clearance <= f32::from(nm.min_clearance) {
+            nm.find_path_with_filters_and_detail(
+                from_raw,
+                to_raw,
+                max_nodes,
+                detail,
+                |_| true,
+                allow_edge,
+            )?
+        } else {
+            // Caller requested taller clearance than baked into RNM1; verify via live BVH ceiling rays.
+            if self.has_ceiling_within_raw(from_raw, min_clearance)
+                || self.has_ceiling_within_raw(to_raw, min_clearance)
+            {
+                return None;
+            }
+            nm.find_path_with_filters_and_detail(
+                from_raw,
+                to_raw,
+                max_nodes,
+                detail,
+                |pid| {
+                    let c = nm.poly_centroid(pid);
+                    let cz = nm.poly_surface_z_at_xy(pid, c[0], c[1], detail);
+                    !self.has_ceiling_within_raw([c[0], c[1], cz], min_clearance)
+                },
+                allow_edge,
+            )?
+        };
+        if let Some(d) = detail {
+            res.waypoints = d.drape_polyline_z(nm, &res.waypoints, DETAIL_DEFAULT_DRAPE_EPS_U);
+            let mut draped_len = 0.0f32;
+            for w in res.waypoints.windows(2) {
+                draped_len += dist3(w[0], w[1]);
+            }
+            res.smoothed_len = draped_len;
         }
-        // Caller requested taller clearance than baked into RNM1; verify via live BVH ceiling rays.
+        Some(res)
+    }
+
+    /// Runs zero-allocation (steady-state) A* + SSFA funnel pathfinding in `RawUe2`
+    /// coordinates using reusable `scratch` buffers and a directed-edge predicate.
+    ///
+    /// When `RDM1` detail heights are loaded, uses them for start/goal polygon lookup
+    /// and elevated-clearance ceiling checks, while omitting allocating polyline draping
+    /// to preserve zero steady-state allocations (callers needing draped waypoints can
+    /// use [`Self::find_path_with_edge_filter_raw`] or [`NavMeshDetail::drape_polyline_z`]).
+    pub fn find_path_with_scratch_raw<F>(
+        &self,
+        from_raw: [f32; 3],
+        to_raw: [f32; 3],
+        min_clearance: f32,
+        max_nodes: usize,
+        scratch: &mut QueryScratch,
+        allow_edge: F,
+    ) -> Option<NavPathSummary>
+    where
+        F: FnMut([f32; 3], [f32; 3]) -> bool,
+    {
+        let nm = self.navmesh.as_ref()?;
+        let detail = self.navmesh_detail.as_ref();
+        if min_clearance <= f32::from(nm.min_clearance) {
+            return nm.find_path_with_scratch_and_detail(
+                from_raw,
+                to_raw,
+                max_nodes,
+                detail,
+                scratch,
+                |_| true,
+                allow_edge,
+            );
+        }
         if self.has_ceiling_within_raw(from_raw, min_clearance)
             || self.has_ceiling_within_raw(to_raw, min_clearance)
         {
             return None;
         }
-        nm.find_path_with_filters(
+        nm.find_path_with_scratch_and_detail(
             from_raw,
             to_raw,
             max_nodes,
+            detail,
+            scratch,
             |pid| {
                 let c = nm.poly_centroid(pid);
-                !self.has_ceiling_within_raw(c, min_clearance)
+                let cz = nm.poly_surface_z_at_xy(pid, c[0], c[1], detail);
+                !self.has_ceiling_within_raw([c[0], c[1], cz], min_clearance)
             },
             allow_edge,
         )
@@ -828,6 +1232,11 @@ impl L2g2Region {
     }
 
     /// Traces a straight-line walk in `RawUe2` coordinates, returning `(reached, stop_point_raw)`.
+    ///
+    /// When `RDM1` detail heights are loaded, tracks exact detail Z with zero per-step floor
+    /// BVH rays and performs `~128u` ground-following LOS segment checks (splitting automatically
+    /// at hill crests/valleys). Without `RDM1`, tracks local BVH floor heights per step with
+    /// horizontal wall-LOS segment checks and guarded `i == 0` bowed-terrain start recovery.
     pub fn walk_straight_end_raw(
         &self,
         from_raw: [f32; 3],
@@ -837,22 +1246,154 @@ impl L2g2Region {
         let Some(nm) = &self.navmesh else {
             return (false, from_raw);
         };
+        let detail = self.navmesh_detail.as_ref();
         let dx = to_raw[0] - from_raw[0];
         let dy = to_raw[1] - from_raw[1];
         let horiz = dx.hypot(dy);
         let step = f32::from(nm.cs).max(8.0);
         let steps = (horiz / step).ceil().max(1.0) as usize;
         let max_step_dz = f32::from(nm.max_climb).max(20.0) + step;
+        let probe_h = (min_clearance * 0.5).clamp(4.0, 24.0);
 
+        if detail.is_some() {
+            let check_los_seg = |start: [f32; 3], end: [f32; 3]| -> Option<[f32; 3]> {
+                let a = [start[0], start[1], start[2] + probe_h];
+                let b = [end[0], end[1], end[2] + probe_h];
+                let hit = self.bvh.raycast_segment(a, b)?;
+                let sdx = end[0] - start[0];
+                let sdy = end[1] - start[1];
+                let sdz = end[2] - start[2];
+                let seg_len = (sdx * sdx + sdy * sdy + sdz * sdz).sqrt();
+                let safe_t = if seg_len > 1e-4 {
+                    ((hit.t - step.min(hit.t)).max(0.0) / seg_len).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let stop_x = start[0] + sdx * safe_t;
+                let stop_y = start[1] + sdy * safe_t;
+                let hint_z = start[2] + sdz * safe_t;
+                let stop_z = nm
+                    .find_poly_containing_xy_near_z_with_detail(
+                        [stop_x, stop_y, hint_z],
+                        max_step_dz,
+                        detail,
+                    )
+                    .map_or(start[2], |pid| nm.poly_surface_z_at_xy(pid, stop_x, stop_y, detail));
+                Some([stop_x, stop_y, stop_z])
+            };
+
+            let mut prev_z = from_raw[2];
+            let mut prev_dz = 0.0f32;
+            let mut last_ok = from_raw;
+            let mut los_anchor = from_raw;
+            const DETAIL_LOS_SEG_LEN: f32 = 128.0;
+
+            let fail_stop = |anchor: [f32; 3], ok: [f32; 3]| -> (bool, [f32; 3]) {
+                if ok != anchor
+                    && let Some(stop) = check_los_seg(anchor, ok)
+                {
+                    return (false, stop);
+                }
+                (false, ok)
+            };
+
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let px = from_raw[0] + dx * t;
+                let py = from_raw[1] + dy * t;
+                let hint_z = from_raw[2] + (to_raw[2] - from_raw[2]) * t;
+                let Some(pid) = nm
+                    .find_poly_containing_xy_near_z_with_detail(
+                        [px, py, prev_z],
+                        max_step_dz,
+                        detail,
+                    )
+                    .or_else(|| {
+                        nm.find_poly_containing_xy_near_z_with_detail(
+                            [px, py, hint_z],
+                            max_step_dz,
+                            detail,
+                        )
+                    })
+                else {
+                    return fail_stop(los_anchor, last_ok);
+                };
+                let Ok(tag) = SurfaceTag::from_u8(nm.poly_meta[pid as usize].surface_tag) else {
+                    return fail_stop(los_anchor, last_ok);
+                };
+                if !tag.is_walkable() {
+                    return fail_stop(los_anchor, last_ok);
+                }
+                let z = nm.poly_surface_z_at_xy(pid, px, py, detail);
+                if i > 0 && (z - prev_z).abs() > max_step_dz {
+                    return fail_stop(los_anchor, last_ok);
+                }
+                if min_clearance > 0.0
+                    && (min_clearance > f32::from(nm.min_clearance) || i == 0 || i == steps)
+                    && !self.has_headroom_at_navmesh_point_raw([px, py, z], min_clearance)
+                {
+                    return fail_stop(los_anchor, last_ok);
+                }
+
+                let cur_pt = [px, py, z];
+                if i == 0 {
+                    los_anchor = cur_pt;
+                } else {
+                    let cur_dz = z - prev_z;
+                    // Flush segment at slope reversal (hill crest/valley trough) before advancing.
+                    if cur_dz * prev_dz < 0.0 && last_ok != los_anchor {
+                        if let Some(stop) = check_los_seg(los_anchor, last_ok) {
+                            return (false, stop);
+                        }
+                        los_anchor = last_ok;
+                    }
+                    let anchor_dist = (px - los_anchor[0]).hypot(py - los_anchor[1]);
+                    if anchor_dist >= DETAIL_LOS_SEG_LEN || i == steps {
+                        if let Some(stop) = check_los_seg(los_anchor, cur_pt) {
+                            return (false, stop);
+                        }
+                        los_anchor = cur_pt;
+                    }
+                    if cur_dz.abs() > 1e-3 {
+                        prev_dz = cur_dz;
+                    }
+                }
+
+                prev_z = z;
+                last_ok = cur_pt;
+            }
+            return (true, last_ok);
+        }
+
+        // Legacy / non-RDM1 path: ground-following per-step BVH floor + wall-LOS checks
+        // with guarded i == 0 bowed-terrain start recovery.
+        let floor_probe_up = min_clearance.max(f32::from(nm.min_clearance)).max(64.0);
         let mut prev_z = from_raw[2];
+        let mut prev_px = from_raw[0];
+        let mut prev_py = from_raw[1];
+        let mut prev_floor_z = from_raw[2];
         let mut last_ok = from_raw;
         for i in 0..=steps {
             let t = i as f32 / steps as f32;
             let px = from_raw[0] + dx * t;
             let py = from_raw[1] + dy * t;
             let hint_z = from_raw[2] + (to_raw[2] - from_raw[2]) * t;
-            let Some(pid) = nm.find_poly_containing_xy_near_z([px, py, prev_z], max_step_dz)
+            let mut used_bowed_start_fallback = false;
+            let Some(pid) = nm
+                .find_poly_containing_xy_near_z([px, py, prev_z], max_step_dz)
                 .or_else(|| nm.find_poly_containing_xy_near_z([px, py, hint_z], max_step_dz))
+                .or_else(|| {
+                    if i == 0 {
+                        let pid = self.find_bowed_terrain_start_poly_raw(
+                            [px, py, from_raw[2]],
+                            max_step_dz,
+                        )?;
+                        used_bowed_start_fallback = true;
+                        Some(pid)
+                    } else {
+                        None
+                    }
+                })
             else {
                 return (false, last_ok);
             };
@@ -866,35 +1407,125 @@ impl L2g2Region {
             if i > 0 && (z - prev_z).abs() > max_step_dz {
                 return (false, last_ok);
             }
+            let cur_floor_z = self.resolve_navmesh_bvh_floor_raw([px, py, z], floor_probe_up);
             if min_clearance > 0.0
                 && (min_clearance > f32::from(nm.min_clearance) || i == 0 || i == steps)
-                && !self.has_headroom_at_navmesh_point_raw([px, py, z], min_clearance)
+                && self.has_ceiling_within_raw([px, py, cur_floor_z], min_clearance)
             {
                 return (false, last_ok);
             }
+            if i > 0 {
+                let a = [prev_px, prev_py, prev_floor_z + probe_h];
+                let b = [px, py, cur_floor_z + probe_h];
+                if self.bvh.raycast_segment(a, b).is_some() {
+                    return (false, last_ok);
+                }
+            }
             prev_z = z;
-            last_ok = [px, py, z];
-        }
-
-        let probe_h = (min_clearance * 0.5).clamp(4.0, 24.0);
-        let a = [from_raw[0], from_raw[1], from_raw[2] + probe_h];
-        let b = [to_raw[0], to_raw[1], to_raw[2] + probe_h];
-        if let Some(hit) = self.bvh.raycast_segment(a, b) {
-            let seg_len = (dx * dx + dy * dy + (to_raw[2] - from_raw[2]).powi(2)).sqrt();
-            let safe_t = if seg_len > 1e-4 {
-                ((hit.t - step.min(hit.t)).max(0.0) / seg_len).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let stop_x = from_raw[0] + dx * safe_t;
-            let stop_y = from_raw[1] + dy * safe_t;
-            let hint_z = from_raw[2] + (to_raw[2] - from_raw[2]) * safe_t;
-            let stop_z = nm
-                .find_poly_containing_xy_near_z([stop_x, stop_y, hint_z], max_step_dz)
-                .map_or(from_raw[2], |pid| nm.poly_z_at_xy(pid, stop_x, stop_y));
-            return (false, [stop_x, stop_y, stop_z]);
+            prev_px = px;
+            prev_py = py;
+            prev_floor_z = cur_floor_z;
+            if !used_bowed_start_fallback {
+                last_ok = [px, py, z];
+            }
         }
         (true, last_ok)
+    }
+
+    /// Bounded 3-tier off-mesh recovery in `RawUe2` coordinates (`0` heap allocations on T0/T1;
+    /// T2 additionally checks `is_in_safe_component` on full-sized regions).
+    ///
+    /// Every candidate must be walkable, have adequate headroom, pass horizontal BVH wall-LOS
+    /// from `pos_raw`, and pass caller-supplied `allow_transition(from_raw, to_raw)` so recovery
+    /// never blinks through static walls or closed dynamic doors/barriers.
+    pub fn recover_off_mesh_raw<F>(
+        &self,
+        pos_raw: [f32; 3],
+        min_clearance: f32,
+        mut allow_transition: F,
+    ) -> Option<OffMeshRecovery>
+    where
+        F: FnMut([f32; 3], [f32; 3]) -> bool,
+    {
+        let nm = self.navmesh.as_ref()?;
+        let detail = self.navmesh_detail.as_ref();
+        let enforce_component = nm.poly_count() >= MIN_RELOCATE_COMPONENT_POLYS;
+        let probe_h = if min_clearance > 0.0 {
+            (min_clearance * 0.5).clamp(4.0, 24.0)
+        } else {
+            4.0
+        };
+        let max_bow_up = min_clearance.max(BOWED_TERRAIN_MAX_GAP_UE2);
+        let from_floor_z = self.resolve_navmesh_bvh_floor_raw(pos_raw, max_bow_up);
+        let los_from = [pos_raw[0], pos_raw[1], from_floor_z + probe_h];
+
+        for (tier_idx, &(half_xy, half_z)) in OFF_MESH_RECOVERY_TIERS.iter().enumerate() {
+            let require_safe_comp = tier_idx == 2 && enforce_component;
+            let hit = nm.find_nearest_poly_bounded_with_detail_and_filter(
+                pos_raw,
+                half_xy,
+                half_z,
+                detail,
+                |pid, pt, tag| {
+                    if !tag.is_walkable() {
+                        return false;
+                    }
+                    if require_safe_comp
+                        && !nm.is_in_safe_component(pid, MIN_RELOCATE_COMPONENT_POLYS)
+                    {
+                        return false;
+                    }
+                    let to_floor_z = self.resolve_navmesh_bvh_floor_raw(pt, max_bow_up);
+                    if min_clearance > 0.0
+                        && self.has_ceiling_within_raw([pt[0], pt[1], to_floor_z], min_clearance)
+                    {
+                        return false;
+                    }
+                    let los_to = [pt[0], pt[1], to_floor_z + probe_h];
+                    if self.bvh.raycast_segment(los_from, los_to).is_some() {
+                        return false;
+                    }
+                    allow_transition(pos_raw, [pt[0], pt[1], to_floor_z])
+                },
+            );
+            if let Some((poly_id, pt)) = hit {
+                let to_floor_z = self.resolve_navmesh_bvh_floor_raw(pt, max_bow_up);
+                let tag = SurfaceTag::from_u8(nm.poly_meta[poly_id as usize].surface_tag).ok()?;
+                return Some(OffMeshRecovery {
+                    poly_id,
+                    pos: [pt[0], pt[1], to_floor_z],
+                    tag,
+                    tier: tier_idx as u8,
+                });
+            }
+        }
+        None
+    }
+
+    /// Server-frame wrapper (`server_z = raw_z + SERVER_Z_OFFSET`) for
+    /// [`Self::recover_off_mesh_raw`]. `allow_transition` is evaluated in server coordinates.
+    #[inline]
+    pub fn recover_off_mesh_server<F>(
+        &self,
+        pos_server: [f32; 3],
+        min_clearance: f32,
+        mut allow_transition: F,
+    ) -> Option<OffMeshRecovery>
+    where
+        F: FnMut([f32; 3], [f32; 3]) -> bool,
+    {
+        let mut rec = self.recover_off_mesh_raw(
+            [pos_server[0], pos_server[1], server_to_raw_z(pos_server[2])],
+            min_clearance,
+            |from_raw, to_raw| {
+                allow_transition(
+                    [from_raw[0], from_raw[1], raw_to_server_z(from_raw[2])],
+                    [to_raw[0], to_raw[1], raw_to_server_z(to_raw[2])],
+                )
+            },
+        )?;
+        rec.pos[2] = raw_to_server_z(rec.pos[2]);
+        Some(rec)
     }
 
     /// Returns the nearest walkable point in `RawUe2` coordinates within `radius` (and `min_clearance`).
@@ -905,7 +1536,9 @@ impl L2g2Region {
         min_clearance: f32,
     ) -> Option<[f32; 3]> {
         let nm = self.navmesh.as_ref()?;
-        for (_pid, pt, tag, _score) in nm.collect_polys_in_radius(pos_raw, radius) {
+        for (_pid, pt, tag, _score) in
+            nm.collect_polys_in_radius_with_detail(pos_raw, radius, self.navmesh_detail.as_ref())
+        {
             if !tag.is_walkable() {
                 continue;
             }

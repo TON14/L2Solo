@@ -2,8 +2,9 @@
 //! inspection helpers, and A* + SSFA funnel pathfinding over `L2G2` Section `0x0003` (`NAVMESH`).
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashSet, VecDeque};
 
+use crate::detail::NavMeshDetail;
 use crate::error::{L2g2Error, Result};
 use crate::types::{REGION_WORLD_SIZE, SurfaceTag, read_i16, read_u16, read_u32};
 
@@ -16,6 +17,99 @@ pub const NAVMESH_MAGIC: [u8; 4] = *b"RNM1";
 pub const NAVMESH_FORMAT_VERSION: u8 = 1;
 pub const NAVMESH_HEADER_LEN: usize = 52;
 
+/// `RNM1` header `flags` bit 0 (byte offset `9`): `PolyMeta.flags` bits `1..=3` encode [`PolySourceKind`].
+pub const RNM1_FLAG_HAS_SOURCE_KIND: u8 = 1 << 0;
+/// Known `RNM1` header `flags` bits.
+pub const RNM1_KNOWN_FLAGS: u8 = RNM1_FLAG_HAS_SOURCE_KIND;
+
+/// Bit shift of the 3-bit [`PolySourceKind`] field inside `PolyMeta.flags`.
+pub const POLY_FLAG_SOURCE_KIND_SHIFT: u8 = 1;
+/// Bit mask of the 3-bit [`PolySourceKind`] field inside `PolyMeta.flags` (`bits 1..=3`).
+pub const POLY_FLAG_SOURCE_KIND_MASK: u8 = 0b0000_1110;
+
+/// Build-time source bitmask: `ATerrainInfo` heightmap geometry.
+pub const SRC_MASK_TERRAIN: u8 = 1 << 0;
+/// Build-time source bitmask: `AStaticMeshActor` collision or render-fallback geometry.
+pub const SRC_MASK_STATIC_MESH: u8 = 1 << 1;
+/// Build-time source bitmask: static world BSP geometry (`ULevel::Model`).
+pub const SRC_MASK_BSP_WORLD: u8 = 1 << 2;
+/// Build-time source bitmask: dynamic mover/door geometry.
+pub const SRC_MASK_MOVER: u8 = 1 << 3;
+/// Build-time source bitmask: `ABlockingVolume` / blocking `APhysicsVolume` geometry.
+pub const SRC_MASK_BLOCKING_VOLUME: u8 = 1 << 4;
+const SRC_MASK_KNOWN_BITS: u8 = SRC_MASK_TERRAIN
+    | SRC_MASK_STATIC_MESH
+    | SRC_MASK_BSP_WORLD
+    | SRC_MASK_MOVER
+    | SRC_MASK_BLOCKING_VOLUME;
+
+/// 3-bit polygon geometry provenance packed into `PolyMeta.flags` bits `1..=3`
+/// when `RNM1_FLAG_HAS_SOURCE_KIND` is set in the `RNM1` header.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PolySourceKind {
+    Unknown = 0,
+    Terrain = 1,
+    StaticMesh = 2,
+    BspWorld = 3,
+    Mover = 4,
+    BlockingVolume = 5,
+    Mixed = 6,
+    Reserved = 7,
+}
+
+impl PolySourceKind {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Unknown,
+            1 => Self::Terrain,
+            2 => Self::StaticMesh,
+            3 => Self::BspWorld,
+            4 => Self::Mover,
+            5 => Self::BlockingVolume,
+            6 => Self::Mixed,
+            7 => Self::Reserved,
+            _ => Self::Unknown,
+        }
+    }
+
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// Maps a build-time `SRC_MASK_*` bitfield to a 3-bit [`PolySourceKind`]:
+    /// `0` or unknown high bits alone -> `Unknown`, single known bit -> corresponding variant,
+    /// two or more known bits -> `Mixed`.
+    #[inline]
+    pub const fn from_src_mask(mask: u8) -> Self {
+        match mask & SRC_MASK_KNOWN_BITS {
+            0 => Self::Unknown,
+            SRC_MASK_TERRAIN => Self::Terrain,
+            SRC_MASK_STATIC_MESH => Self::StaticMesh,
+            SRC_MASK_BSP_WORLD => Self::BspWorld,
+            SRC_MASK_MOVER => Self::Mover,
+            SRC_MASK_BLOCKING_VOLUME => Self::BlockingVolume,
+            _ => Self::Mixed,
+        }
+    }
+
+    #[inline]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Terrain => "terrain",
+            Self::StaticMesh => "static_mesh",
+            Self::BspWorld => "bsp_world",
+            Self::Mover => "mover",
+            Self::BlockingVolume => "blocking_volume",
+            Self::Mixed => "mixed",
+            Self::Reserved => "reserved",
+        }
+    }
+}
+
 /// Sentinel indicating a polygon edge is a solid wall or unlinked chunk boundary.
 pub const NO_POLY_NEIGHBOR: u32 = u32::MAX;
 /// Portal flag bit: connects polygons across adjacent overlapping vertical Z-bands.
@@ -25,6 +119,8 @@ pub const PORTAL_FLAG_SEAM: u16 = 1 << 1;
 
 /// Default maximum A* nodes expanded when callers do not pass a custom cap.
 pub const DEFAULT_MAX_ASTAR_NODES: usize = 16_384;
+/// Default hard vertical half-extent (UE2 units) for [`NavMeshData::find_nearest_poly`].
+pub const DEFAULT_NEAREST_POLY_HALF_Z: f32 = 64.0;
 /// Minimum connected safe-landing polygon count required to prefer a component during
 /// wyvern dismount on full-sized regions (filters isolated roof eaves/balconies).
 pub const MIN_RELOCATE_COMPONENT_POLYS: usize = 64;
@@ -49,6 +145,19 @@ impl PolyMeta {
     #[inline]
     pub fn tag(&self) -> Result<SurfaceTag> {
         SurfaceTag::from_u8(self.surface_tag)
+    }
+
+    /// Reads the 3-bit [`PolySourceKind`] packed in `flags` bits `1..=3`.
+    #[inline]
+    pub const fn source_kind(&self) -> PolySourceKind {
+        PolySourceKind::from_u8((self.flags & POLY_FLAG_SOURCE_KIND_MASK) >> POLY_FLAG_SOURCE_KIND_SHIFT)
+    }
+
+    /// Sets the 3-bit [`PolySourceKind`] packed in `flags` bits `1..=3`, leaving all other bits untouched.
+    #[inline]
+    pub fn set_source_kind(&mut self, kind: PolySourceKind) {
+        self.flags = (self.flags & !POLY_FLAG_SOURCE_KIND_MASK)
+            | ((kind.as_u8() << POLY_FLAG_SOURCE_KIND_SHIFT) & POLY_FLAG_SOURCE_KIND_MASK);
     }
 }
 
@@ -85,6 +194,114 @@ pub struct NavPathResult {
     pub expanded_nodes: usize,
     pub raw_poly_len: f32,
     pub smoothed_len: f32,
+}
+
+/// Lightweight summary returned by [`NavMeshData::find_path_with_scratch`].
+/// Waypoints and polygon corridor are stored in [`QueryScratch::waypoints`] and
+/// [`QueryScratch::poly_path`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavPathSummary {
+    pub expanded_nodes: usize,
+    pub raw_poly_len: f32,
+    pub smoothed_len: f32,
+}
+
+/// Reusable generation-stamped A* + SSFA funnel scratch buffers for zero-allocation
+/// steady-state pathfinding queries on [`NavMeshData`].
+#[derive(Clone, Debug, Default)]
+pub struct QueryScratch {
+    epoch: u32,
+    node_gen: Vec<u32>,
+    g_score: Vec<f32>,
+    came_from_poly: Vec<u32>,
+    came_from_portal: Vec<u32>,
+    open: BinaryHeap<AStarNode>,
+    rev_polys: Vec<u32>,
+    rev_portals: Vec<u32>,
+    funnel_segs: Vec<([f32; 3], [f32; 3], bool)>,
+    ssfa_portals: Vec<([f32; 3], [f32; 3])>,
+    pub poly_path: Vec<u32>,
+    pub waypoints: Vec<[f32; 3]>,
+}
+
+impl QueryScratch {
+    /// Creates an empty scratch buffer (allocates lazily on first query).
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pre-allocates generation-stamped node arrays for a NavMesh with `poly_count` polygons
+    /// so steady-state queries perform zero heap allocations.
+    pub fn with_poly_capacity(poly_count: usize) -> Self {
+        let mut s = Self {
+            epoch: 0,
+            node_gen: vec![0; poly_count],
+            g_score: vec![f32::INFINITY; poly_count],
+            came_from_poly: vec![NO_POLY_NEIGHBOR; poly_count],
+            came_from_portal: vec![u32::MAX; poly_count],
+            open: BinaryHeap::with_capacity(poly_count.clamp(16, 1024)),
+            rev_polys: Vec::with_capacity(64),
+            rev_portals: Vec::with_capacity(64),
+            funnel_segs: Vec::with_capacity(64),
+            ssfa_portals: Vec::with_capacity(64),
+            poly_path: Vec::with_capacity(64),
+            waypoints: Vec::with_capacity(64),
+        };
+        s.rev_polys.clear();
+        s
+    }
+
+    /// Returns the smoothed waypoints computed by the most recent successful query.
+    #[inline]
+    pub fn waypoints(&self) -> &[[f32; 3]] {
+        &self.waypoints
+    }
+
+    /// Returns the polygon corridor computed by the most recent successful query.
+    #[inline]
+    pub fn poly_path(&self) -> &[u32] {
+        &self.poly_path
+    }
+
+    /// Total heap-backed buffer capacity in bytes across all internal scratch collections.
+    #[inline]
+    pub fn buffer_bytes(&self) -> usize {
+        self.node_gen.capacity() * std::mem::size_of::<u32>()
+            + self.g_score.capacity() * std::mem::size_of::<f32>()
+            + self.came_from_poly.capacity() * std::mem::size_of::<u32>()
+            + self.came_from_portal.capacity() * std::mem::size_of::<u32>()
+            + self.open.capacity() * std::mem::size_of::<AStarNode>()
+            + self.rev_polys.capacity() * std::mem::size_of::<u32>()
+            + self.rev_portals.capacity() * std::mem::size_of::<u32>()
+            + self.funnel_segs.capacity() * std::mem::size_of::<([f32; 3], [f32; 3], bool)>()
+            + self.ssfa_portals.capacity() * std::mem::size_of::<([f32; 3], [f32; 3])>()
+            + self.poly_path.capacity() * std::mem::size_of::<u32>()
+            + self.waypoints.capacity() * std::mem::size_of::<[f32; 3]>()
+    }
+
+    #[inline]
+    fn begin(&mut self, poly_count: usize) -> u32 {
+        if self.node_gen.len() < poly_count {
+            self.node_gen.resize(poly_count, 0);
+            self.g_score.resize(poly_count, f32::INFINITY);
+            self.came_from_poly.resize(poly_count, NO_POLY_NEIGHBOR);
+            self.came_from_portal.resize(poly_count, u32::MAX);
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.node_gen.fill(0);
+            self.epoch = 1;
+        }
+        self.open.clear();
+        self.rev_polys.clear();
+        self.rev_portals.clear();
+        self.funnel_segs.clear();
+        self.ssfa_portals.clear();
+        self.poly_path.clear();
+        self.waypoints.clear();
+        self.epoch
+    }
 }
 
 /// Runtime multi-layer convex polygon navigation mesh (`RNM1` v1).
@@ -133,6 +350,40 @@ impl NavMeshData {
     #[inline]
     pub fn vert_count(&self) -> usize {
         self.vertices.len()
+    }
+
+    /// Returns `true` when `RNM1_FLAG_HAS_SOURCE_KIND` (header `flags` bit 0) is set.
+    #[inline]
+    pub const fn has_source_kind(&self) -> bool {
+        (self.flags & RNM1_FLAG_HAS_SOURCE_KIND) != 0
+    }
+
+    /// Returns the provenance [`PolySourceKind`] for `poly_id` if in bounds.
+    ///
+    /// Legacy `RNM1` sections without `RNM1_FLAG_HAS_SOURCE_KIND` return
+    /// `Some(PolySourceKind::Unknown)` for valid polygon indices so unrelated
+    /// legacy flag bits are never misinterpreted.
+    #[inline]
+    pub fn poly_source_kind(&self, poly_id: u32) -> Option<PolySourceKind> {
+        let meta = self.poly_meta.get(poly_id as usize)?;
+        if self.has_source_kind() {
+            Some(meta.source_kind())
+        } else {
+            Some(PolySourceKind::Unknown)
+        }
+    }
+
+    /// Returns polygon counts indexed by `PolySourceKind as usize` (`0..=7`).
+    pub fn source_kind_counts(&self) -> [u64; 8] {
+        let mut counts = [0u64; 8];
+        if !self.has_source_kind() {
+            counts[PolySourceKind::Unknown.as_u8() as usize] = self.poly_meta.len() as u64;
+            return counts;
+        }
+        for m in &self.poly_meta {
+            counts[m.source_kind().as_u8() as usize] += 1;
+        }
+        counts
     }
 
     #[inline]
@@ -289,6 +540,26 @@ impl NavMeshData {
         }
     }
 
+    /// Validates `RNM1` header flags and per-polygon metadata invariants, then encodes payload bytes.
+    pub fn try_encode_payload(&self, out: &mut Vec<u8>) -> Result<()> {
+        if (self.flags & !RNM1_KNOWN_FLAGS) != 0 {
+            return Err(L2g2Error::format(format!(
+                "NAVMESH unsupported flags {:#04x}",
+                self.flags
+            )));
+        }
+        for (pid, m) in self.poly_meta.iter().enumerate() {
+            let _ = SurfaceTag::from_u8(m.surface_tag)?;
+            if self.has_source_kind() && m.source_kind() == PolySourceKind::Reserved {
+                return Err(L2g2Error::format(format!(
+                    "NAVMESH poly {pid} uses reserved PolySourceKind value 7"
+                )));
+            }
+        }
+        self.encode_payload(out);
+        Ok(())
+    }
+
     /// Strictly decodes and validates Section `0x0003` (`RNM1`), including `surface_tag <= 5`.
     pub fn decode_payload(bytes: &[u8]) -> Result<Self> {
         if bytes.len() < NAVMESH_HEADER_LEN {
@@ -311,6 +582,12 @@ impl NavMeshData {
         let cs = bytes[7];
         let ch = bytes[8];
         let flags = bytes[9];
+        if (flags & !RNM1_KNOWN_FLAGS) != 0 {
+            return Err(L2g2Error::format(format!(
+                "NAVMESH unsupported flags {flags:#04x}"
+            )));
+        }
+        let has_source_kind = (flags & RNM1_FLAG_HAS_SOURCE_KIND) != 0;
         if !matches!(cs, 4 | 8 | 16) || !matches!(ch, 1 | 2 | 4) {
             return Err(L2g2Error::format(format!(
                 "NAVMESH invalid cs={cs} ch={ch}"
@@ -418,15 +695,21 @@ impl NavMeshData {
         }
 
         let mut poly_meta = Vec::with_capacity(poly_count);
-        for _ in 0..poly_count {
+        for pid in 0..poly_count {
             let raw_tag = bytes[off];
             // Strict canonical range check (`0..=5`).
             let _ = SurfaceTag::from_u8(raw_tag)?;
-            poly_meta.push(PolyMeta {
+            let meta = PolyMeta {
                 surface_tag: raw_tag,
                 flags: bytes[off + 1],
                 band_id: read_u16(bytes, off + 2)?,
-            });
+            };
+            if has_source_kind && meta.source_kind() == PolySourceKind::Reserved {
+                return Err(L2g2Error::format(format!(
+                    "NAVMESH poly {pid} uses reserved PolySourceKind value 7"
+                )));
+            }
+            poly_meta.push(meta);
             off += 4;
         }
 
@@ -560,6 +843,24 @@ impl NavMeshData {
         self.poly_centroid(pid)[2]
     }
 
+    /// Returns the Z height on polygon `pid` at `(px, py)`, preferring `RDM1` detail
+    /// barycentrics when `detail` is provided and falling back to coarse [`Self::poly_z_at_xy`].
+    #[inline]
+    pub fn poly_surface_z_at_xy(
+        &self,
+        pid: u32,
+        px: f32,
+        py: f32,
+        detail: Option<&NavMeshDetail>,
+    ) -> f32 {
+        if let Some(d) = detail
+            && let Some(z) = d.sample_poly_z_at_xy(pid, px, py)
+        {
+            return z;
+        }
+        self.poly_z_at_xy(pid, px, py)
+    }
+
     /// Returns `(z_min, z_max)` across vertices of polygon `pid`.
     pub fn poly_z_bounds(&self, pid: u32) -> (f32, f32) {
         let mut zmin = f32::INFINITY;
@@ -600,7 +901,35 @@ impl NavMeshData {
 
     /// Finds the polygon containing `(pos_raw[0], pos_raw[1])` whose surface Z is closest
     /// to `pos_raw[2]` within `z_tol` UE2 units.
+    #[inline]
     pub fn find_poly_containing_xy_near_z(&self, pos_raw: [f32; 3], z_tol: f32) -> Option<u32> {
+        self.find_poly_containing_xy_near_z_with_detail(pos_raw, z_tol, None)
+    }
+
+    /// Finds the polygon containing `(pos_raw[0], pos_raw[1])` whose surface Z (from `detail`
+    /// when present, else coarse `poly_z_at_xy`) is closest to `pos_raw[2]` within `z_tol`.
+    #[inline]
+    pub fn find_poly_containing_xy_near_z_with_detail(
+        &self,
+        pos_raw: [f32; 3],
+        z_tol: f32,
+        detail: Option<&NavMeshDetail>,
+    ) -> Option<u32> {
+        self.find_poly_containing_xy_near_z_with_detail_tol(pos_raw, detail, |_| z_tol)
+    }
+
+    /// Finds the polygon containing `(pos_raw[0], pos_raw[1])` whose surface Z (from `detail`
+    /// when present, else coarse `poly_z_at_xy`) is closest to `pos_raw[2]` within the
+    /// per-polygon tolerance returned by `tol_for_poly`.
+    pub fn find_poly_containing_xy_near_z_with_detail_tol<FT>(
+        &self,
+        pos_raw: [f32; 3],
+        detail: Option<&NavMeshDetail>,
+        tol_for_poly: FT,
+    ) -> Option<u32>
+    where
+        FT: Fn(u32) -> f32,
+    {
         if self.poly_meta.is_empty() {
             return None;
         }
@@ -618,9 +947,9 @@ impl NavMeshData {
         let mut best: Option<(u32, f32)> = None;
         for &pid in &self.spatial_polys[a..b] {
             if self.point_in_poly_xy(pid, pos_raw[0], pos_raw[1]) {
-                let pz = self.poly_z_at_xy(pid, pos_raw[0], pos_raw[1]);
+                let pz = self.poly_surface_z_at_xy(pid, pos_raw[0], pos_raw[1], detail);
                 let dz = (pz - pos_raw[2]).abs();
-                if dz <= z_tol && best.is_none_or(|(_, bd)| dz < bd) {
+                if dz <= tol_for_poly(pid) && best.is_none_or(|(_, bd)| dz < bd) {
                     best = Some((pid, dz));
                 }
             }
@@ -628,9 +957,91 @@ impl NavMeshData {
         best.map(|(p, _)| p)
     }
 
-    /// Finds the nearest polygon containing (or within `max_snap_xy`) world point `pos_raw`.
+    /// Finds the nearest polygon containing (or within `max_snap_xy`) world point `pos_raw`,
+    /// capped vertically at [`DEFAULT_NEAREST_POLY_HALF_Z`].
+    #[inline]
     pub fn find_nearest_poly(&self, pos_raw: [f32; 3], max_snap_xy: f32) -> Option<u32> {
-        if self.poly_meta.is_empty() {
+        self.find_nearest_poly_bounded(pos_raw, max_snap_xy, DEFAULT_NEAREST_POLY_HALF_Z)
+            .map(|(pid, _)| pid)
+    }
+
+    /// Finds the nearest polygon containing (or within `max_snap_xy`) world point `pos_raw`,
+    /// capped vertically at [`DEFAULT_NEAREST_POLY_HALF_Z`] and evaluating surface Z from
+    /// `detail` when present.
+    #[inline]
+    pub fn find_nearest_poly_with_detail(
+        &self,
+        pos_raw: [f32; 3],
+        max_snap_xy: f32,
+        detail: Option<&NavMeshDetail>,
+    ) -> Option<u32> {
+        self.find_nearest_poly_bounded_with_detail_and_filter(
+            pos_raw,
+            max_snap_xy,
+            DEFAULT_NEAREST_POLY_HALF_Z,
+            detail,
+            |_, _, _| true,
+        )
+        .map(|(pid, _)| pid)
+    }
+
+    /// Finds the nearest polygon within horizontal distance `half_xy` and hard vertical
+    /// cap `half_z`, scoring by closest boundary/interior point with zero heap allocations.
+    /// Returns `(poly_id, closest_pt_raw)`.
+    #[inline]
+    pub fn find_nearest_poly_bounded(
+        &self,
+        pos_raw: [f32; 3],
+        half_xy: f32,
+        half_z: f32,
+    ) -> Option<(u32, [f32; 3])> {
+        self.find_nearest_poly_bounded_with_filter(pos_raw, half_xy, half_z, |_, _, _| true)
+    }
+
+    /// Finds the nearest polygon within horizontal distance `half_xy` and hard vertical
+    /// cap `half_z` accepted by `allow_poly(poly_id, closest_pt_raw, tag)`.
+    /// Uses a fixed-size `[u32; 32]` dedup buffer for zero heap allocations.
+    #[inline]
+    pub fn find_nearest_poly_bounded_with_filter<F>(
+        &self,
+        pos_raw: [f32; 3],
+        half_xy: f32,
+        half_z: f32,
+        allow_poly: F,
+    ) -> Option<(u32, [f32; 3])>
+    where
+        F: FnMut(u32, [f32; 3], SurfaceTag) -> bool,
+    {
+        self.find_nearest_poly_bounded_with_detail_and_filter(
+            pos_raw,
+            half_xy,
+            half_z,
+            None,
+            allow_poly,
+        )
+    }
+
+    /// Finds the nearest polygon within horizontal distance `half_xy` and hard vertical
+    /// cap `half_z` accepted by `allow_poly(poly_id, closest_pt_raw, tag)`, evaluating
+    /// surface Z from `detail` when present. Uses a fixed-size `[u32; 32]` dedup buffer
+    /// for zero heap allocations.
+    pub fn find_nearest_poly_bounded_with_detail_and_filter<F>(
+        &self,
+        pos_raw: [f32; 3],
+        half_xy: f32,
+        half_z: f32,
+        detail: Option<&NavMeshDetail>,
+        mut allow_poly: F,
+    ) -> Option<(u32, [f32; 3])>
+    where
+        F: FnMut(u32, [f32; 3], SurfaceTag) -> bool,
+    {
+        if self.poly_meta.is_empty()
+            || !half_xy.is_finite()
+            || half_xy < 0.0
+            || !half_z.is_finite()
+            || half_z < 0.0
+        {
             return None;
         }
         let (ox, oy) = self.region_origin();
@@ -638,10 +1049,12 @@ impl NavMeshData {
         let cell_world = REGION_WORLD_SIZE as f32 / grid_side as f32;
         let gx = ((pos_raw[0] - ox) / cell_world).floor() as i32;
         let gy = ((pos_raw[1] - oy) / cell_world).floor() as i32;
-        let radius = ((max_snap_xy / cell_world).ceil() as i32).clamp(0, 8);
+        let radius = ((half_xy / cell_world).ceil() as i32).clamp(0, 8);
 
-        let mut best_inside: Option<(u32, f32)> = None;
-        let mut best_near: Option<(u32, f32)> = None;
+        let mut seen = [u32::MAX; 32];
+        let mut seen_len = 0usize;
+        let mut best_inside: Option<(u32, [f32; 3], f32)> = None;
+        let mut best_near: Option<(u32, [f32; 3], f32)> = None;
 
         for dx in -radius..=radius {
             let nx = gx + dx;
@@ -657,26 +1070,57 @@ impl NavMeshData {
                 let a = self.spatial_offsets[cell] as usize;
                 let b = self.spatial_offsets[cell + 1] as usize;
                 for &pid in &self.spatial_polys[a..b] {
-                    if self.point_in_poly_xy(pid, pos_raw[0], pos_raw[1]) {
-                        let pz = self.poly_z_at_xy(pid, pos_raw[0], pos_raw[1]);
-                        let dz = (pz - pos_raw[2]).abs();
-                        if best_inside.is_none_or(|(_, bd)| dz < bd) {
-                            best_inside = Some((pid, dz));
+                    let mut dup = false;
+                    let mut si = 0usize;
+                    while si < seen_len {
+                        if seen[si] == pid {
+                            dup = true;
+                            break;
+                        }
+                        si += 1;
+                    }
+                    if dup {
+                        continue;
+                    }
+                    if seen_len < seen.len() {
+                        seen[seen_len] = pid;
+                        seen_len += 1;
+                    }
+
+                    let Ok(tag) = SurfaceTag::from_u8(self.poly_meta[pid as usize].surface_tag)
+                    else {
+                        continue;
+                    };
+                    let (raw_pt, d2_xy, inside) =
+                        self.closest_point_on_poly_un_nudged(pid, pos_raw, detail);
+                    let dz = (raw_pt[2] - pos_raw[2]).abs();
+                    if dz > half_z {
+                        continue;
+                    }
+                    if inside {
+                        if best_inside.is_none_or(|(_, _, bd)| dz < bd)
+                            && allow_poly(pid, raw_pt, tag)
+                        {
+                            best_inside = Some((pid, raw_pt, dz));
                         }
                     } else if best_inside.is_none() {
-                        let c = self.poly_centroid(pid);
-                        let dxy = (c[0] - pos_raw[0]).hypot(c[1] - pos_raw[1]);
-                        if dxy <= max_snap_xy {
-                            let score = dxy + (c[2] - pos_raw[2]).abs() * 2.0;
-                            if best_near.is_none_or(|(_, bd)| score < bd) {
-                                best_near = Some((pid, score));
+                        let dxy = d2_xy.sqrt();
+                        if dxy <= half_xy {
+                            let score = dxy + dz * 2.0;
+                            if best_near.is_none_or(|(_, _, bd)| score < bd) {
+                                let pt = self.nudge_inside_poly(pid, raw_pt, detail);
+                                if allow_poly(pid, pt, tag) {
+                                    best_near = Some((pid, pt, score));
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        best_inside.or(best_near).map(|(p, _)| p)
+        best_inside
+            .map(|(p, pt, _)| (p, pt))
+            .or_else(|| best_near.map(|(p, pt, _)| (p, pt)))
     }
 
     /// Viewer helper: picks the closest polygon within `radius` UE2 units of `pos_raw`.
@@ -686,13 +1130,43 @@ impl NavMeshData {
     }
 
     /// Computes the closest interior point on polygon `pid` to `pos_raw`.
+    #[inline]
     pub fn closest_point_on_poly(&self, pid: u32, pos_raw: [f32; 3]) -> [f32; 3] {
+        self.closest_point_on_poly_with_detail(pid, pos_raw, None)
+    }
+
+    /// Computes the closest interior point on polygon `pid` to `pos_raw`, evaluating Z from
+    /// `detail` when present.
+    pub fn closest_point_on_poly_with_detail(
+        &self,
+        pid: u32,
+        pos_raw: [f32; 3],
+        detail: Option<&NavMeshDetail>,
+    ) -> [f32; 3] {
+        let (pt, _, inside) = self.closest_point_on_poly_un_nudged(pid, pos_raw, detail);
+        if inside {
+            pt
+        } else {
+            self.nudge_inside_poly(pid, pt, detail)
+        }
+    }
+
+    fn closest_point_on_poly_un_nudged(
+        &self,
+        pid: u32,
+        pos_raw: [f32; 3],
+        detail: Option<&NavMeshDetail>,
+    ) -> ([f32; 3], f32, bool) {
         if self.point_in_poly_xy(pid, pos_raw[0], pos_raw[1]) {
-            return [
-                pos_raw[0],
-                pos_raw[1],
-                self.poly_z_at_xy(pid, pos_raw[0], pos_raw[1]),
-            ];
+            return (
+                [
+                    pos_raw[0],
+                    pos_raw[1],
+                    self.poly_surface_z_at_xy(pid, pos_raw[0], pos_raw[1], detail),
+                ],
+                0.0,
+                true,
+            );
         }
         let a = self.poly_vert_offsets[pid as usize] as usize;
         let b = self.poly_vert_offsets[pid as usize + 1] as usize;
@@ -721,24 +1195,78 @@ impl NavMeshData {
                 best_pt = q;
             }
         }
-        // Nudge slightly toward the centroid so the returned point sits strictly inside the polygon.
-        let c = self.poly_centroid(pid);
-        [
-            best_pt[0] + (c[0] - best_pt[0]) * 0.05,
-            best_pt[1] + (c[1] - best_pt[1]) * 0.05,
-            best_pt[2] + (c[2] - best_pt[2]) * 0.05,
-        ]
+        (best_pt, best_d2, false)
     }
 
-    /// Runs A* + SSFA funnel pathfinding with optional polygon and directed-edge filters and node cap.
-    pub fn find_path_with_filters<FP, FE>(
+    #[inline]
+    fn nudge_inside_poly(
+        &self,
+        pid: u32,
+        edge_pt: [f32; 3],
+        detail: Option<&NavMeshDetail>,
+    ) -> [f32; 3] {
+        // Nudge slightly toward the centroid (capped at ~1u or 5%) so the returned point
+        // sits strictly inside the polygon without jumping far inward on huge quads.
+        let c = self.poly_centroid(pid);
+        let dist_c = (c[0] - edge_pt[0]).hypot(c[1] - edge_pt[1]);
+        let nudge = if dist_c > 1e-4 {
+            (1.0 / dist_c).min(0.05)
+        } else {
+            0.0
+        };
+        let nx = edge_pt[0] + (c[0] - edge_pt[0]) * nudge;
+        let ny = edge_pt[1] + (c[1] - edge_pt[1]) * nudge;
+        let nz = if let Some(d) = detail
+            && let Some(z) = d.sample_poly_z_at_xy(pid, nx, ny)
+        {
+            z
+        } else {
+            edge_pt[2] + (c[2] - edge_pt[2]) * nudge
+        };
+        [nx, ny, nz]
+    }
+
+    /// Runs generation-stamped A* (edge-midpoint cost) + SSFA funnel pathfinding into
+    /// reusable `scratch` buffers (zero heap allocations in steady state).
+    #[inline]
+    pub fn find_path_with_scratch<FP, FE>(
         &self,
         from_raw: [f32; 3],
         to_raw: [f32; 3],
         max_nodes: usize,
+        scratch: &mut QueryScratch,
+        allow_poly: FP,
+        allow_edge: FE,
+    ) -> Option<NavPathSummary>
+    where
+        FP: FnMut(u32) -> bool,
+        FE: FnMut([f32; 3], [f32; 3]) -> bool,
+    {
+        self.find_path_with_scratch_and_detail(
+            from_raw,
+            to_raw,
+            max_nodes,
+            None,
+            scratch,
+            allow_poly,
+            allow_edge,
+        )
+    }
+
+    /// Runs generation-stamped A* (edge-midpoint cost) + SSFA funnel pathfinding into
+    /// reusable `scratch` buffers using `detail` for start/goal polygon matching
+    /// (zero heap allocations in steady state).
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_path_with_scratch_and_detail<FP, FE>(
+        &self,
+        from_raw: [f32; 3],
+        to_raw: [f32; 3],
+        max_nodes: usize,
+        detail: Option<&NavMeshDetail>,
+        scratch: &mut QueryScratch,
         mut allow_poly: FP,
         mut allow_edge: FE,
-    ) -> Option<NavPathResult>
+    ) -> Option<NavPathSummary>
     where
         FP: FnMut(u32) -> bool,
         FE: FnMut([f32; 3], [f32; 3]) -> bool,
@@ -746,44 +1274,49 @@ impl NavMeshData {
         if max_nodes == 0 {
             return None;
         }
-        let start = self.find_nearest_poly(from_raw, 256.0)?;
-        let goal = self.find_nearest_poly(to_raw, 256.0)?;
+        let start = self.find_nearest_poly_with_detail(from_raw, 256.0, detail)?;
+        let goal = self.find_nearest_poly_with_detail(to_raw, 256.0, detail)?;
         if !allow_poly(start) || !allow_poly(goal) {
             return None;
         }
 
+        let epoch = scratch.begin(self.poly_meta.len());
         if start == goal {
             if !allow_edge(from_raw, to_raw) {
                 return None;
             }
             let len = dist3(from_raw, to_raw);
-            return Some(NavPathResult {
-                waypoints: vec![from_raw, to_raw],
-                poly_path: vec![start],
+            scratch.poly_path.push(start);
+            scratch.waypoints.push(from_raw);
+            scratch.waypoints.push(to_raw);
+            return Some(NavPathSummary {
                 expanded_nodes: 1,
                 raw_poly_len: len,
                 smoothed_len: len,
             });
         }
 
-        let goal_c = self.poly_centroid(goal);
-        let mut g_score: HashMap<u32, f32> = HashMap::new();
-        let mut came_from: HashMap<u32, (u32, Option<usize>)> = HashMap::new();
-        let mut heap: BinaryHeap<AStarNode> = BinaryHeap::new();
         let mut expanded_nodes = 0usize;
-
-        g_score.insert(start, 0.0);
-        heap.push(AStarNode {
+        scratch.node_gen[start as usize] = epoch;
+        scratch.g_score[start as usize] = 0.0;
+        scratch.open.push(AStarNode {
             poly: start,
-            f: dist3(self.poly_centroid(start), goal_c),
+            f: dist3(from_raw, to_raw),
             g: 0.0,
+            entry: from_raw,
         });
 
         let (ox, oy) = self.region_origin();
         let cs_f = f32::from(self.cs);
         let mut found = false;
-        while let Some(cur) = heap.pop() {
-            if cur.g > *g_score.get(&cur.poly).unwrap_or(&f32::INFINITY) + 1e-4 {
+        while let Some(cur) = scratch.open.pop() {
+            let cur_idx = cur.poly as usize;
+            let best_g = if scratch.node_gen[cur_idx] == epoch {
+                scratch.g_score[cur_idx]
+            } else {
+                f32::INFINITY
+            };
+            if cur.g > best_g + 1e-4 {
                 continue;
             }
             if expanded_nodes >= max_nodes {
@@ -797,10 +1330,12 @@ impl NavMeshData {
             let cc = self.poly_centroid(cur.poly);
             let cur_pt = if cur.poly == start { from_raw } else { cc };
 
-            // 1. Direct shared-edge polygon neighbors.
-            let a = self.poly_vert_offsets[cur.poly as usize] as usize;
-            let b = self.poly_vert_offsets[cur.poly as usize + 1] as usize;
-            for &nbr in &self.poly_neighbors[a..b] {
+            // 1. Direct shared-edge polygon neighbors using shared-edge midpoint cost.
+            let a = self.poly_vert_offsets[cur_idx] as usize;
+            let b = self.poly_vert_offsets[cur_idx + 1] as usize;
+            let n = b - a;
+            for i in 0..n {
+                let nbr = self.poly_neighbors[a + i];
                 if nbr == NO_POLY_NEIGHBOR || !allow_poly(nbr) {
                     continue;
                 }
@@ -809,14 +1344,31 @@ impl NavMeshData {
                 if !allow_edge(cur_pt, nbr_pt) {
                     continue;
                 }
-                let tent_g = cur.g + dist3(cc, nc);
-                if tent_g + 1e-4 < *g_score.get(&nbr).unwrap_or(&f32::INFINITY) {
-                    g_score.insert(nbr, tent_g);
-                    came_from.insert(nbr, (cur.poly, None));
-                    heap.push(AStarNode {
+                let v0 = self.vertex_world(self.poly_verts[a + i]);
+                let v1 = self.vertex_world(self.poly_verts[a + (i + 1) % n]);
+                let mid = midpoint3(v0, v1);
+                let step = dist3(cur.entry, mid);
+                let (tent_g, h, next_entry) = if nbr == goal {
+                    (cur.g + step + dist3(mid, to_raw), 0.0, to_raw)
+                } else {
+                    (cur.g + step, dist3(mid, to_raw), mid)
+                };
+                let nbr_idx = nbr as usize;
+                let prev_g = if scratch.node_gen[nbr_idx] == epoch {
+                    scratch.g_score[nbr_idx]
+                } else {
+                    f32::INFINITY
+                };
+                if tent_g + 1e-4 < prev_g {
+                    scratch.node_gen[nbr_idx] = epoch;
+                    scratch.g_score[nbr_idx] = tent_g;
+                    scratch.came_from_poly[nbr_idx] = cur.poly;
+                    scratch.came_from_portal[nbr_idx] = u32::MAX;
+                    scratch.open.push(AStarNode {
                         poly: nbr,
-                        f: tent_g + dist3(nc, goal_c),
+                        f: tent_g + h,
                         g: tent_g,
+                        entry: next_entry,
                     });
                 }
             }
@@ -841,14 +1393,28 @@ impl NavMeshData {
                         pi += 1;
                         continue;
                     }
-                    let tent_g = cur.g + dist3(cc, anchor) + dist3(anchor, nc);
-                    if tent_g + 1e-4 < *g_score.get(&p.to_poly).unwrap_or(&f32::INFINITY) {
-                        g_score.insert(p.to_poly, tent_g);
-                        came_from.insert(p.to_poly, (cur.poly, Some(pi)));
-                        heap.push(AStarNode {
+                    let step = dist3(cur.entry, anchor);
+                    let (tent_g, h, next_entry) = if p.to_poly == goal {
+                        (cur.g + step + dist3(anchor, to_raw), 0.0, to_raw)
+                    } else {
+                        (cur.g + step, dist3(anchor, to_raw), anchor)
+                    };
+                    let nbr_idx = p.to_poly as usize;
+                    let prev_g = if scratch.node_gen[nbr_idx] == epoch {
+                        scratch.g_score[nbr_idx]
+                    } else {
+                        f32::INFINITY
+                    };
+                    if tent_g + 1e-4 < prev_g {
+                        scratch.node_gen[nbr_idx] = epoch;
+                        scratch.g_score[nbr_idx] = tent_g;
+                        scratch.came_from_poly[nbr_idx] = cur.poly;
+                        scratch.came_from_portal[nbr_idx] = pi as u32;
+                        scratch.open.push(AStarNode {
                             poly: p.to_poly,
-                            f: tent_g + dist3(nc, goal_c),
+                            f: tent_g + h,
                             g: tent_g,
+                            entry: next_entry,
                         });
                     }
                     pi += 1;
@@ -860,64 +1426,123 @@ impl NavMeshData {
             return None;
         }
 
-        let mut rev_polys = vec![goal];
-        let mut rev_portals: Vec<Option<usize>> = Vec::new();
+        scratch.rev_polys.push(goal);
         let mut cur = goal;
         while cur != start {
-            let &(prev, p_opt) = came_from.get(&cur)?;
-            rev_portals.push(p_opt);
-            rev_polys.push(prev);
+            let cur_idx = cur as usize;
+            if scratch.node_gen[cur_idx] != epoch {
+                return None;
+            }
+            let prev = scratch.came_from_poly[cur_idx];
+            let p_idx = scratch.came_from_portal[cur_idx];
+            scratch.rev_portals.push(p_idx);
+            scratch.rev_polys.push(prev);
             cur = prev;
         }
-        rev_polys.reverse();
-        rev_portals.reverse();
-
-        let mut raw_poly_len = 0.0f32;
-        let mut prev_pt = from_raw;
-        for &pid in &rev_polys[1..rev_polys.len() - 1] {
-            let c = self.poly_centroid(pid);
-            raw_poly_len += dist3(prev_pt, c);
-            prev_pt = c;
+        let rev_len = scratch.rev_polys.len();
+        let mut i = rev_len;
+        while i > 0 {
+            i -= 1;
+            scratch.poly_path.push(scratch.rev_polys[i]);
         }
-        raw_poly_len += dist3(prev_pt, to_raw);
+        scratch.rev_portals.reverse();
 
-        let mut waypoints = self.funnel_smooth(&rev_polys, &rev_portals, from_raw, to_raw);
-        if !waypoints.windows(2).all(|w| allow_edge(w[0], w[1])) {
+        let raw_poly_len = scratch.g_score[goal as usize];
+        self.funnel_smooth_into(scratch, from_raw, to_raw);
+        if !scratch.waypoints.windows(2).all(|w| allow_edge(w[0], w[1])) {
             // Funnel smoothing cut across a dynamic barrier; fall back to the
-            // exact A*-validated centerline/portal polyline.
-            let mut safe_pts = Vec::with_capacity(rev_polys.len() + rev_portals.len());
-            safe_pts.push(from_raw);
-            for i in 0..rev_polys.len() - 1 {
-                if let Some(pi) = rev_portals[i] {
-                    let p = self.portals[pi];
-                    safe_pts.push([
+            // exact A*-validated centerline/portal polyline without heap alloc.
+            scratch.waypoints.clear();
+            scratch.waypoints.push(from_raw);
+            let poly_len = scratch.poly_path.len();
+            for i in 0..poly_len - 1 {
+                let p_idx = scratch.rev_portals[i];
+                if p_idx != u32::MAX {
+                    let p = self.portals[p_idx as usize];
+                    scratch.waypoints.push([
                         ox + f32::from(p.x_cell) * cs_f,
                         oy + f32::from(p.y_cell) * cs_f,
                         f32::from(p.z_mid),
                     ]);
                 }
-                if i + 1 < rev_polys.len() - 1 {
-                    safe_pts.push(self.poly_centroid(rev_polys[i + 1]));
+                if i + 1 < poly_len - 1 {
+                    scratch
+                        .waypoints
+                        .push(self.poly_centroid(scratch.poly_path[i + 1]));
                 }
             }
-            safe_pts.push(to_raw);
-            safe_pts.dedup_by(|a, b| dist3(*a, *b) < 1e-3);
-            if !safe_pts.windows(2).all(|w| allow_edge(w[0], w[1])) {
+            scratch.waypoints.push(to_raw);
+            scratch.waypoints.dedup_by(|a, b| dist3(*a, *b) < 1e-3);
+            if !scratch.waypoints.windows(2).all(|w| allow_edge(w[0], w[1])) {
                 return None;
             }
-            waypoints = safe_pts;
         }
         let mut smoothed_len = 0.0f32;
-        for w in waypoints.windows(2) {
+        for w in scratch.waypoints.windows(2) {
             smoothed_len += dist3(w[0], w[1]);
         }
 
-        Some(NavPathResult {
-            waypoints,
-            poly_path: rev_polys,
+        Some(NavPathSummary {
             expanded_nodes,
             raw_poly_len,
             smoothed_len,
+        })
+    }
+
+    /// Runs A* + SSFA funnel pathfinding with optional polygon and directed-edge filters and node cap.
+    #[inline]
+    pub fn find_path_with_filters<FP, FE>(
+        &self,
+        from_raw: [f32; 3],
+        to_raw: [f32; 3],
+        max_nodes: usize,
+        allow_poly: FP,
+        allow_edge: FE,
+    ) -> Option<NavPathResult>
+    where
+        FP: FnMut(u32) -> bool,
+        FE: FnMut([f32; 3], [f32; 3]) -> bool,
+    {
+        self.find_path_with_filters_and_detail(
+            from_raw,
+            to_raw,
+            max_nodes,
+            None,
+            allow_poly,
+            allow_edge,
+        )
+    }
+
+    /// Runs A* + SSFA funnel pathfinding using `detail` for start/goal polygon matching.
+    pub fn find_path_with_filters_and_detail<FP, FE>(
+        &self,
+        from_raw: [f32; 3],
+        to_raw: [f32; 3],
+        max_nodes: usize,
+        detail: Option<&NavMeshDetail>,
+        allow_poly: FP,
+        allow_edge: FE,
+    ) -> Option<NavPathResult>
+    where
+        FP: FnMut(u32) -> bool,
+        FE: FnMut([f32; 3], [f32; 3]) -> bool,
+    {
+        let mut scratch = QueryScratch::new();
+        let summary = self.find_path_with_scratch_and_detail(
+            from_raw,
+            to_raw,
+            max_nodes,
+            detail,
+            &mut scratch,
+            allow_poly,
+            allow_edge,
+        )?;
+        Some(NavPathResult {
+            waypoints: scratch.waypoints,
+            poly_path: scratch.poly_path,
+            expanded_nodes: summary.expanded_nodes,
+            raw_poly_len: summary.raw_poly_len,
+            smoothed_len: summary.smoothed_len,
         })
     }
 
@@ -1044,7 +1669,23 @@ impl NavMeshData {
     }
 
     /// Collects candidate polygons inside the spatial grid cells intersecting `[pos - radius, pos + radius]`.
-    pub fn collect_polys_in_radius(&self, pos_raw: [f32; 3], radius: f32) -> Vec<(u32, [f32; 3], SurfaceTag, f32)> {
+    #[inline]
+    pub fn collect_polys_in_radius(
+        &self,
+        pos_raw: [f32; 3],
+        radius: f32,
+    ) -> Vec<(u32, [f32; 3], SurfaceTag, f32)> {
+        self.collect_polys_in_radius_with_detail(pos_raw, radius, None)
+    }
+
+    /// Collects candidate polygons inside the spatial grid cells intersecting `[pos - radius, pos + radius]`,
+    /// evaluating returned surface Z from `detail` when present.
+    pub fn collect_polys_in_radius_with_detail(
+        &self,
+        pos_raw: [f32; 3],
+        radius: f32,
+        detail: Option<&NavMeshDetail>,
+    ) -> Vec<(u32, [f32; 3], SurfaceTag, f32)> {
         let mut out = Vec::new();
         if self.poly_meta.is_empty() || radius < 0.0 {
             return out;
@@ -1071,7 +1712,7 @@ impl NavMeshData {
                     else {
                         continue;
                     };
-                    let pt = self.closest_point_on_poly(pid, pos_raw);
+                    let pt = self.closest_point_on_poly_with_detail(pid, pos_raw, detail);
                     let dx = pt[0] - pos_raw[0];
                     let dy = pt[1] - pos_raw[1];
                     let d2 = dx * dx + dy * dy;
@@ -1148,23 +1789,24 @@ impl NavMeshData {
         false
     }
 
-    fn funnel_smooth(
+    fn funnel_smooth_into(
         &self,
-        poly_path: &[u32],
-        portals_between: &[Option<usize>],
+        scratch: &mut QueryScratch,
         start_pt: [f32; 3],
         goal_pt: [f32; 3],
-    ) -> Vec<[f32; 3]> {
+    ) {
         let (ox, oy) = self.region_origin();
         let cs_f = f32::from(self.cs);
-        let mut segs: Vec<([f32; 3], [f32; 3], bool)> = Vec::with_capacity(poly_path.len() + 1);
-        for i in 0..poly_path.len() - 1 {
-            let pa = poly_path[i];
-            let pb = poly_path[i + 1];
+        scratch.funnel_segs.clear();
+        let poly_len = scratch.poly_path.len();
+        for i in 0..poly_len - 1 {
+            let pa = scratch.poly_path[i];
+            let pb = scratch.poly_path[i + 1];
             let ca = self.poly_centroid(pa);
             let cb = self.poly_centroid(pb);
-            if let Some(pi) = portals_between[i] {
-                let p = self.portals[pi];
+            let p_idx = scratch.rev_portals[i];
+            if p_idx != u32::MAX {
+                let p = self.portals[p_idx as usize];
                 let anchor = [
                     ox + f32::from(p.x_cell) * cs_f,
                     oy + f32::from(p.y_cell) * cs_f,
@@ -1172,16 +1814,16 @@ impl NavMeshData {
                 ];
                 let is_vert = (p.flags & PORTAL_FLAG_VERTICAL) != 0;
                 if is_vert {
-                    segs.push((anchor, anchor, true));
+                    scratch.funnel_segs.push((anchor, anchor, true));
                 } else if let Some((p0, p1)) = self.find_seam_overlap_segment(pa, pb, p) {
                     let (left, right) = if triarea2(ca, cb, p0) >= triarea2(ca, cb, p1) {
                         (p0, p1)
                     } else {
                         (p1, p0)
                     };
-                    segs.push((left, right, false));
+                    scratch.funnel_segs.push((left, right, false));
                 } else {
-                    segs.push((anchor, anchor, false));
+                    scratch.funnel_segs.push((anchor, anchor, false));
                 }
             } else if let Some((v0, v1)) = self.find_shared_edge(pa, pb) {
                 let p0 = self.vertex_world(v0);
@@ -1191,34 +1833,41 @@ impl NavMeshData {
                 } else {
                     (p1, p0)
                 };
-                segs.push((left, right, false));
+                scratch.funnel_segs.push((left, right, false));
             } else {
-                let mid = [
-                    (ca[0] + cb[0]) * 0.5,
-                    (ca[1] + cb[1]) * 0.5,
-                    (ca[2] + cb[2]) * 0.5,
-                ];
-                segs.push((mid, mid, false));
+                let mid = midpoint3(ca, cb);
+                scratch.funnel_segs.push((mid, mid, false));
             }
         }
 
-        let mut out = vec![start_pt];
+        scratch.waypoints.clear();
+        scratch.waypoints.push(start_pt);
         let mut cur_start = start_pt;
         let mut seg_begin = 0usize;
-        for i in 0..=segs.len() {
-            let at_end = i == segs.len();
-            let is_pin = !at_end && segs[i].2;
+        let segs_len = scratch.funnel_segs.len();
+        for i in 0..=segs_len {
+            let at_end = i == segs_len;
+            let is_pin = !at_end && scratch.funnel_segs[i].2;
             if !at_end && !is_pin {
                 continue;
             }
-            let cur_goal = if at_end { goal_pt } else { segs[i].0 };
-            let slice = &segs[seg_begin..i];
-            ssfa_pull(slice, cur_start, cur_goal, &mut out);
+            let cur_goal = if at_end {
+                goal_pt
+            } else {
+                scratch.funnel_segs[i].0
+            };
+            let slice = &scratch.funnel_segs[seg_begin..i];
+            ssfa_pull_into(
+                slice,
+                cur_start,
+                cur_goal,
+                &mut scratch.ssfa_portals,
+                &mut scratch.waypoints,
+            );
             cur_start = cur_goal;
             seg_begin = i + 1;
         }
-        out.dedup_by(|a, b| dist3(*a, *b) < 1e-3);
-        out
+        scratch.waypoints.dedup_by(|a, b| dist3(*a, *b) < 1e-3);
     }
 
     fn find_shared_edge(&self, pa: u32, pb: u32) -> Option<(u32, u32)> {
@@ -1300,22 +1949,24 @@ impl NavMeshData {
     }
 }
 
-/// Simple Stupid Funnel Algorithm using UE2 right-handed XY winding (`left = CCW+`, `right = CW-`).
-pub fn ssfa_pull(
+/// Simple Stupid Funnel Algorithm reusing `portals_scratch` for zero steady-state
+/// heap allocations (UE2 right-handed XY winding: `left = CCW+`, `right = CW-`).
+pub fn ssfa_pull_into(
     portals_in: &[([f32; 3], [f32; 3], bool)],
     start_pt: [f32; 3],
     goal_pt: [f32; 3],
+    portals_scratch: &mut Vec<([f32; 3], [f32; 3])>,
     out: &mut Vec<[f32; 3]>,
 ) {
     if portals_in.is_empty() {
         out.push(goal_pt);
         return;
     }
-    let mut portals: Vec<([f32; 3], [f32; 3])> = Vec::with_capacity(portals_in.len() + 1);
+    portals_scratch.clear();
     for &(l, r, _) in portals_in {
-        portals.push((l, r));
+        portals_scratch.push((l, r));
     }
-    portals.push((goal_pt, goal_pt));
+    portals_scratch.push((goal_pt, goal_pt));
 
     let mut apex = start_pt;
     let mut left = start_pt;
@@ -1324,8 +1975,8 @@ pub fn ssfa_pull(
     let mut right_i = 0usize;
 
     let mut i = 0usize;
-    while i < portals.len() {
-        let (p_left, p_right) = portals[i];
+    while i < portals_scratch.len() {
+        let (p_left, p_right) = portals_scratch[i];
 
         // Update right vertex (in UE2 XY plane, left is CCW+ and right is CW-).
         if triarea2(apex, right, p_right) >= 0.0 {
@@ -1367,6 +2018,22 @@ pub fn ssfa_pull(
     out.push(goal_pt);
 }
 
+/// Simple Stupid Funnel Algorithm using UE2 right-handed XY winding (`left = CCW+`, `right = CW-`).
+pub fn ssfa_pull(
+    portals_in: &[([f32; 3], [f32; 3], bool)],
+    start_pt: [f32; 3],
+    goal_pt: [f32; 3],
+    out: &mut Vec<[f32; 3]>,
+) {
+    let mut scratch = Vec::with_capacity(portals_in.len() + 1);
+    ssfa_pull_into(portals_in, start_pt, goal_pt, &mut scratch, out);
+}
+
+#[inline]
+fn midpoint3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]
+}
+
 #[inline]
 pub fn triarea2(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
     (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
@@ -1385,10 +2052,12 @@ pub fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
+#[derive(Clone, Copy, Debug)]
 struct AStarNode {
     poly: u32,
     f: f32,
     g: f32,
+    entry: [f32; 3],
 }
 
 impl PartialEq for AStarNode {
