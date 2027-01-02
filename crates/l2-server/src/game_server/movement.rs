@@ -14,6 +14,10 @@ const BREATH_GAUGE_COLOR: i32 = 2;
 /// slopes, while staying below `46u` standing clearance and
 /// `FALL_THROUGH_TOLERANCE = 100`).
 const L2G2_RAW_Z_SNAP_MAX_UP: i64 = 36;
+/// Maximum vertical offset between `reply_z` and walkable `floor_z` treated as
+/// grounded (reuses `L2G2_RAW_Z_SNAP_MAX_UP = 36u` so raw `-26u` reports and
+/// shoreline slope quantization stay grounded and never accumulate fall distance).
+const GROUNDED_FLOOR_TOLERANCE_U: i64 = L2G2_RAW_Z_SNAP_MAX_UP;
 
 #[inline]
 fn surface_to_i32(sh: f64) -> i32 {
@@ -24,13 +28,9 @@ fn surface_to_i32(sh: f64) -> i32 {
 }
 
 /// Queries water surface height at `(x, y, z)` in server coordinates across
-/// `.l2g2` `RWV1` volumes and `.l2j` `c4_water_zones`, returning the true surface
-/// (never expanded by `surface_band`).
-///
-/// The `26u` `SERVER_Z_OFFSET` bridge between `RWV1` and `c4_water_zones.json`
-/// is enabled only when `allow_hybrid_bridge && geo.uses_l2g2_format()` and the
-/// loaded `.l2j` floor is not strictly above `zone.max_z`, preserving dry ground
-/// and pure `.l2j` semantics.
+/// `.l2g2` `RWV1` volumes and server-frame `water_zones` (shifted `+26u` from
+/// `c4_water_zones.json` once in `data_loader::load_water_zones`), returning
+/// the true surface (never expanded by `surface_band`).
 #[inline]
 pub(super) fn query_water_surface_height(
     geo: &super::geodata::NativeGeodata,
@@ -39,36 +39,13 @@ pub(super) fn query_water_surface_height(
     y: i32,
     z: i32,
     surface_band: i32,
-    allow_hybrid_bridge: bool,
 ) -> Option<f64> {
     let band = surface_band.max(0);
     if geo.has_l2g2_water_volumes(x, y) {
         return geo.l2g2_water_surface_height_with_band(x, y, z, band as f32);
     }
-    if !allow_hybrid_bridge || !geo.uses_l2g2_format() {
-        return l2_world_data::zones::water_zone_surface_with_band(water_zones, x, y, z, band)
-            .map(f64::from);
-    }
-    // Bridge the 26u SERVER_Z_OFFSET between `.l2g2` RWV1 (-3754) and `.l2j`
-    // `c4_water_zones.json` (-3780) strictly when crossing from RWV1 into a
-    // non-RWV1 region, keeping `c4_water_zones.json` untouched.
-    let bridge = l2_geodata_core::SERVER_Z_OFFSET.round() as i32;
-    let shifted_z = z.saturating_sub(bridge);
-    let loaded_floor = geo.loaded_l2j_floor_z(x, y, z);
-    water_zones
-        .iter()
-        .filter(|zone| {
-            if l2_world_data::zones::water_zone_contains_with_band(zone, x, y, z, band) {
-                return true;
-            }
-            if loaded_floor.is_some_and(|fz| fz > zone.max_z) {
-                return false;
-            }
-            z <= zone.max_z.saturating_add(bridge).saturating_add(band)
-                && l2_world_data::zones::water_zone_contains_with_band(zone, x, y, shifted_z, band)
-        })
-        .map(|zone| f64::from(zone.max_z))
-        .reduce(f64::max)
+    l2_world_data::zones::water_zone_surface_with_band(water_zones, x, y, z, band)
+        .map(f64::from)
 }
 
 /// Returns `true` when loaded geodata places a solid floor strictly above
@@ -137,7 +114,6 @@ pub(super) fn is_point_in_water(
     x: i32,
     y: i32,
     z: i32,
-    allow_hybrid_bridge: bool,
 ) -> bool {
     geo.ensure_water_region_for(x, y);
     if geo.has_l2g2_water_volumes(x, y) {
@@ -146,44 +122,33 @@ pub(super) fn is_point_in_water(
         };
         return !is_dry_ground_above_water(geo, x, y, z, sh);
     }
-    if let Some(sh) = query_water_surface_height(geo, water_zones, x, y, z, 0, allow_hybrid_bridge)
-    {
+    if let Some(sh) = query_water_surface_height(geo, water_zones, x, y, z, 0) {
         return !is_dry_ground_above_water(geo, x, y, z, sh);
     }
     geo.is_in_static_water(x, y, z)
 }
 
-/// Classifies an actor's [`l2_geodata_core::LiquidStatus`] at `(x, y, z)` using
-/// hysteresis from `prev` and `eye_height` (`head_height_for_size(actor.size)`).
-///
-/// Uses `.l2g2` `RWV1` water columns (`max_probe_up = 0.0`) exclusively on `RWV1`
-/// regions while guarding dry shorelines/piers/raw `-26u` reports strictly above
-/// `surface_server` (within [`l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z`]).
-/// Falls back to `query_water_surface_height(..., 0)` + `geo.floor_z` + stamped
-/// static water on non-`RWV1`/`.l2j` regions before feeding
-/// [`l2_geodata_core::classify_liquid_status`].
-#[allow(clippy::too_many_arguments)]
-pub(super) fn liquid_status_at(
+/// Samples the authoritative server-frame [`l2_geodata_core::WaterColumn`] at
+/// `(x, y, z)` across `.l2g2` `RWV1` volumes (exclusive when present),
+/// server-frame `water_zones`, and stamped static water, while excluding dry
+/// shorelines/piers strictly above `surface_server` (within
+/// [`l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z`]).
+fn water_column_at(
     geo: &mut super::geodata::NativeGeodata,
     water_zones: &[l2_world_data::zones::WaterZone],
-    prev: l2_geodata_core::LiquidStatus,
     x: i32,
     y: i32,
     z: i32,
-    eye_height: f32,
-    allow_hybrid_bridge: bool,
-) -> l2_geodata_core::LiquidStatus {
+) -> Option<l2_geodata_core::WaterColumn> {
     geo.ensure_water_region_for(x, y);
-    let column = if geo.has_l2g2_water_volumes(x, y) {
+    if geo.has_l2g2_water_volumes(x, y) {
         match geo.water_column(x, y, z) {
             Some(col) if !is_dry_ground_above_water(geo, x, y, z, f64::from(col.surface_server)) => {
                 Some(col)
             }
             _ => None,
         }
-    } else if let Some(sh) =
-        query_water_surface_height(geo, water_zones, x, y, z, 0, allow_hybrid_bridge)
-    {
+    } else if let Some(sh) = query_water_surface_height(geo, water_zones, x, y, z, 0) {
         if is_dry_ground_above_water(geo, x, y, z, sh) {
             None
         } else {
@@ -195,25 +160,10 @@ pub(super) fn liquid_status_at(
             } else {
                 None
             };
-            let bridge = l2_geodata_core::SERVER_Z_OFFSET.round() as i32;
-            let bridge_active = allow_hybrid_bridge && geo.uses_l2g2_format();
             let bottom_server = water_zones
                 .iter()
-                .filter(|zone| {
-                    zone.max_z == sh_i
-                        || (bridge_active && zone.max_z.saturating_add(bridge) == sh_i)
-                })
-                .filter(|zone| {
-                    l2_world_data::zones::water_zone_contains_with_band(zone, x, y, z, 0)
-                        || (bridge_active
-                            && l2_world_data::zones::water_zone_contains_with_band(
-                                zone,
-                                x,
-                                y,
-                                z.saturating_sub(bridge),
-                                0,
-                            ))
-                })
+                .filter(|zone| zone.max_z == sh_i)
+                .filter(|zone| l2_world_data::zones::water_zone_contains_with_band(zone, x, y, z, 0))
                 .map(|zone| zone.min_z as f32)
                 .reduce(f32::min)
                 .unwrap_or_else(|| bed_z_server.unwrap_or(z as f32));
@@ -242,7 +192,21 @@ pub(super) fn liquid_status_at(
         })
     } else {
         None
-    };
+    }
+}
+
+/// Classifies an actor's [`l2_geodata_core::LiquidStatus`] at `(x, y, z)` using
+/// hysteresis from `prev` and `eye_height` (`head_height_for_size(actor.size)`).
+pub(super) fn liquid_status_at(
+    geo: &mut super::geodata::NativeGeodata,
+    water_zones: &[l2_world_data::zones::WaterZone],
+    prev: l2_geodata_core::LiquidStatus,
+    x: i32,
+    y: i32,
+    z: i32,
+    eye_height: f32,
+) -> l2_geodata_core::LiquidStatus {
+    let column = water_column_at(geo, water_zones, x, y, z);
     l2_geodata_core::classify_liquid_status(prev, z as f32, eye_height, column)
 }
 
@@ -260,7 +224,6 @@ fn resolve_move_water_surface(
     z: i32,
     is_flying: bool,
     allow_band: bool,
-    allow_hybrid_bridge: bool,
     floor_z: Option<i32>,
 ) -> Option<f64> {
     if is_flying {
@@ -272,15 +235,14 @@ fn resolve_move_water_surface(
             fz_f > sh && fz_f - sh <= l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z
         })
     };
-    if let Some(sh) = query_water_surface_height(geo, water_zones, x, y, z, 0, allow_hybrid_bridge)
-    {
+    if let Some(sh) = query_water_surface_height(geo, water_zones, x, y, z, 0) {
         return (!on_dry_ground_above(sh)).then_some(sh);
     }
     if !allow_band {
         return None;
     }
     let band = l2_world_data::zones::WATER_SURFACE_BAND_Z;
-    let sh = query_water_surface_height(geo, water_zones, x, y, z, band, allow_hybrid_bridge)?;
+    let sh = query_water_surface_height(geo, water_zones, x, y, z, band)?;
     if on_dry_ground_above(sh) {
         return None;
     }
@@ -375,8 +337,6 @@ pub(super) fn sync_water_state(
         return;
     }
 
-    let allow_hybrid_bridge =
-        (was_swimming || prev_status.is_wet()) && state.geodata.uses_l2g2_format();
     let status = if is_flying {
         l2_geodata_core::LiquidStatus::Dry
     } else {
@@ -388,7 +348,6 @@ pub(super) fn sync_water_state(
             y,
             z,
             eye_height,
-            allow_hybrid_bridge,
         )
     };
     let swimming = status.is_swimming();
@@ -396,6 +355,9 @@ pub(super) fn sync_water_state(
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.liquid_status = status;
         session.in_water = swimming;
+        if swimming {
+            session.fall_start_z = None;
+        }
     }
     if submerged && !was_submerged {
         let params = l2_world_data::zones::compute_drowning_params(
@@ -1405,18 +1367,9 @@ fn is_shore_sample_wet(
     mx: i32,
     my: i32,
     z_hint: i32,
-    allow_bridge: bool,
     check_floor: bool,
 ) -> bool {
-    let Some(sh) = query_water_surface_height(
-        geo,
-        water_zones,
-        mx,
-        my,
-        z_hint,
-        0,
-        allow_bridge,
-    ) else {
+    let Some(sh) = query_water_surface_height(geo, water_zones, mx, my, z_hint, 0) else {
         return false;
     };
     if !check_floor {
@@ -1451,7 +1404,6 @@ fn trace_partial_water_move(
     end_cell_z: i32,
     start_surface: Option<f64>,
     end_surface: Option<f64>,
-    allow_bridge_to_end: bool,
     has_geo_from: bool,
     has_geo_to: bool,
 ) -> PartialWaterTrace {
@@ -1472,15 +1424,7 @@ fn trace_partial_water_move(
             for _ in 0..14 {
                 let mid = (lo + hi) * 0.5;
                 let (mx, my) = lerp_xy(mid);
-                if is_shore_sample_wet(
-                    geo,
-                    water_zones,
-                    mx,
-                    my,
-                    wet_dst_z,
-                    allow_bridge_to_end,
-                    check_floor,
-                ) {
+                if is_shore_sample_wet(geo, water_zones, mx, my, wet_dst_z, check_floor) {
                     hi = mid;
                 } else {
                     lo = mid;
@@ -1515,7 +1459,6 @@ fn trace_partial_water_move(
                 edge_wet_y,
                 wet_dst_z,
                 0,
-                allow_bridge_to_end,
             )
             .unwrap_or(end_sh);
             let entry_sh_i = surface_to_i32(entry_sh);
@@ -1588,21 +1531,12 @@ fn trace_partial_water_move(
         (Some(start_sh), None) => {
             let start_sh_i = surface_to_i32(start_sh);
             let start_eff_z = cur.2.min(start_sh_i);
-            let bridge_ok = geo.uses_l2g2_format();
             let mut lo = 0.0_f64;
             let mut hi = 1.0_f64;
             for _ in 0..14 {
                 let mid = (lo + hi) * 0.5;
                 let (mx, my) = lerp_xy(mid);
-                if is_shore_sample_wet(
-                    geo,
-                    water_zones,
-                    mx,
-                    my,
-                    start_sh_i,
-                    bridge_ok,
-                    check_floor,
-                ) {
+                if is_shore_sample_wet(geo, water_zones, mx, my, start_sh_i, check_floor) {
                     lo = mid;
                 } else {
                     hi = mid;
@@ -1617,7 +1551,6 @@ fn trace_partial_water_move(
                 last_wet_y,
                 start_sh_i,
                 0,
-                bridge_ok,
             )
             .unwrap_or(start_sh);
             let wet_exit_z = surface_to_i32(wet_exit_sh);
@@ -1900,13 +1833,12 @@ pub(super) fn start_player_move_to(
         cur_z,
         false,
         start_wet_prev || has_geo_from,
-        start_wet_prev && state.geodata.uses_l2g2_format(),
         start_floor_z,
     );
     let start_uses_l2g2_water =
         start_water_surface.is_some() && state.geodata.has_l2g2_water_volumes(cur_x, cur_y);
     let end_uses_l2g2_water = state.geodata.has_l2g2_water_volumes(dst_x, dst_y);
-    let allow_bridge_to_end = start_uses_l2g2_water && !end_uses_l2g2_water;
+    let clamp_to_end_l2j_flag = start_uses_l2g2_water && !end_uses_l2g2_water;
     let end_water_surface = resolve_move_water_surface(
         &state.geodata,
         water_zones,
@@ -1915,13 +1847,12 @@ pub(super) fn start_player_move_to(
         dst_z,
         false,
         true,
-        allow_bridge_to_end,
         end_floor_z,
     );
     let start_in_water_zone = start_water_surface.is_some();
     let in_water_zone = end_water_surface.is_some();
     let both_in_water = start_in_water_zone && in_water_zone;
-    let clamp_to_end_l2j_surface = allow_bridge_to_end && both_in_water;
+    let clamp_to_end_l2j_surface = clamp_to_end_l2j_flag && both_in_water;
     let ez = end_water_surface.map_or(dst_z, |end_sh| dst_z.min(surface_to_i32(end_sh)));
     let effective_dst_z = if end_uses_l2g2_water
         && let Some(end_sh) = end_water_surface
@@ -1935,7 +1866,6 @@ pub(super) fn start_player_move_to(
     };
     let start_effective_z =
         start_water_surface.map_or(cur_z, |start_sh| cur_z.min(surface_to_i32(start_sh)));
-    let start_allow_bridge = start_wet_prev && state.geodata.uses_l2g2_format();
     let start_liquid = if start_in_water_zone {
         liquid_status_at(
             &mut state.geodata,
@@ -1945,7 +1875,6 @@ pub(super) fn start_player_move_to(
             cur_y,
             start_effective_z,
             eye_height,
-            start_allow_bridge,
         )
     } else {
         l2_geodata_core::LiquidStatus::Dry
@@ -1959,7 +1888,6 @@ pub(super) fn start_player_move_to(
             dst_y,
             effective_dst_z,
             eye_height,
-            allow_bridge_to_end,
         )
     } else {
         l2_geodata_core::LiquidStatus::Dry
@@ -1998,7 +1926,6 @@ pub(super) fn start_player_move_to(
             end_cell_z,
             start_water_surface,
             end_water_surface,
-            allow_bridge_to_end,
             has_geo_from,
             has_geo_to,
         ) {
@@ -2109,8 +2036,6 @@ pub(super) fn start_player_move_to(
                 None
             };
             let pcz = probe_floor_z.unwrap_or(cur_z);
-            let probe_uses_l2g2_water = state.geodata.has_l2g2_water_volumes(probe_x, probe_y);
-            let probe_bridge = start_uses_l2g2_water && !probe_uses_l2g2_water;
             let probe_water_surface = resolve_move_water_surface(
                 &state.geodata,
                 water_zones,
@@ -2119,7 +2044,6 @@ pub(super) fn start_player_move_to(
                 probe_z,
                 false,
                 true,
-                probe_bridge,
                 probe_floor_z,
             );
             let scz = state.geodata.floor_z(cur_x, cur_y, cur_z).unwrap_or(cur_z);
@@ -2162,7 +2086,6 @@ pub(super) fn start_player_move_to(
                     pcz,
                     start_water_surface,
                     probe_water_surface,
-                    probe_bridge,
                     true,
                     probe_has_geo,
                 ) {
@@ -2510,14 +2433,12 @@ impl GameRuntime {
                 } else {
                     let has_to_geo = state.geodata.has_region_for(loc_x, loc_y);
                     let has_from_geo = state.geodata.has_region_for(cur_x, cur_y);
-                    let allow_hybrid_bridge = state_water && state.geodata.uses_l2g2_format();
                     let in_water_zone = is_point_in_water(
                         &mut state.geodata,
                         &self.world_data.water_zones,
                         loc_x,
                         loc_y,
                         loc_z,
-                        allow_hybrid_bridge,
                     );
                     if has_to_geo && !in_water_zone {
                         if let Some(floor_z) = state.geodata.floor_z(loc_x, loc_y, loc_z) {
@@ -2823,14 +2744,12 @@ impl GameRuntime {
                 }
                 let has_geodata = state.geodata.has_region_for(loc_x, loc_y);
                 let state_water = state.sessions.get(&conn_id).is_some_and(|s| s.in_water);
-                let allow_hybrid_bridge = state_water && state.geodata.uses_l2g2_format();
                 let in_water_zone = is_point_in_water(
                     &mut state.geodata,
                     &self.world_data.water_zones,
                     loc_x,
                     loc_y,
                     loc_z,
-                    allow_hybrid_bridge,
                 );
                 // Authoritative boat passengers returned early via `validate_position_in_vehicle`;
                 // never trust client-supplied `vehicle_id` to skip underground validation.
@@ -2940,108 +2859,8 @@ impl GameRuntime {
             (cur_x, cur_y, cur_z)
         };
 
-        if within_tol {
-            let fall_params = state.sessions.get(&conn_id).and_then(|s| {
-                let a = s.actor.as_ref()?;
-                let (area_mul, area_diff) = super::effects::player_area_damage_modifiers(s, now_ms);
-                let allow_hp =
-                    l2_hot_combat_core::can_change_hp(&super::effects::player_impairments(s, now_ms));
-                Some((
-                    a.combat.fall_add,
-                    a.combat.fall_mul,
-                    area_mul,
-                    area_diff,
-                    allow_hp,
-                    s.falling_until_ms,
-                ))
-            });
-            if let (Some((fall_add, fall_mul, area_mul, area_diff, allow_hp, falling_until_ms)), Some(cur_snap)) =
-                (fall_params, state.hot_world.get_entity(entity_id))
-            {
-                match l2_world_data::movement::evaluate_fall_with_area_damage(
-                    &l2_world_data::movement::FallInput {
-                        previous_z: cur_z,
-                        next_z: reply_z,
-                        max_hp: f64::from(cur_snap.max_hp),
-                        current_hp: f64::from(cur_snap.hp),
-                        fall_add,
-                        fall_mul,
-                        has_geodata,
-                        dead: (cur_snap.flags & FLAG_ALIVE) == 0,
-                        flying: is_flying,
-                        falling_until_ms,
-                        now_ms,
-                    },
-                    area_mul,
-                    area_diff,
-                ) {
-                    l2_world_data::movement::FallOutcome::Fall {
-                        damage,
-                        hp_after,
-                        system_message_296,
-                        cooldown_until_ms,
-                    } => {
-                        if let Some(session) = state.sessions.get_mut(&conn_id) {
-                            session.falling_until_ms = cooldown_until_ms;
-                        }
-                        if !allow_hp {
-                            // `p_block_getdamage` (`block_hp`) prevents fall HP loss and hit notice.
-                        } else {
-                            let new_hp = hp_after.max(0.0) as f32;
-                            if (new_hp - cur_snap.hp).abs() > f32::EPSILON {
-                                let _ = state.hot_world.set_vitals(
-                                    entity_id,
-                                    new_hp,
-                                    cur_snap.max_hp,
-                                    cur_snap.mp,
-                                    cur_snap.max_mp,
-                                    cur_snap.cp,
-                                    cur_snap.max_cp,
-                                );
-                                let status_pkt = build_vitals_status_update(
-                                    char_id as i32,
-                                    f64::from(new_hp),
-                                    f64::from(cur_snap.max_hp),
-                                    f64::from(cur_snap.mp),
-                                    f64::from(cur_snap.max_mp),
-                                    f64::from(cur_snap.cp),
-                                    f64::from(cur_snap.max_cp),
-                                );
-                                queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
-                                super::items::refresh_player_conditional_stats_after_hp_change(
-                                    &self.world_data,
-                                    &self.store,
-                                    state,
-                                    conn_id,
-                                    super::items::HpRefreshChange {
-                                        old_hp: f64::from(cur_snap.hp),
-                                        new_hp: f64::from(new_hp),
-                                        send_status_update: false,
-                                    },
-                                    outbound,
-                                );
-                            }
-                            if system_message_296 {
-                                let msg_pkt = encode_console_text(
-                                    CONSOLE_FALL_DAMAGE,
-                                    &[ConsoleParam::Int {
-                                        kind: 1,
-                                        value: damage.clamp(0, i64::from(i32::MAX)) as i32,
-                                    }],
-                                );
-                                queue_send(&mut state.sessions, conn_id, &msg_pkt, outbound);
-                            }
-                        }
-                    }
-                    l2_world_data::movement::FallOutcome::Inactive
-                    | l2_world_data::movement::FallOutcome::Cooldown => {}
-                }
-            }
-        }
-
-        let reply_head = if within_tol { head } else { current_head };
-        let pkt = encode_validate_location(char_id as i32, reply_x, reply_y, reply_z, reply_head);
-        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+        // Update liquid state BEFORE fall evaluation so plunging into deep water
+        // transitions into swim/submerge first and skips fall damage cleanly.
         sync_water_state(
             &self.world_data,
             state,
@@ -3052,6 +2871,202 @@ impl GameRuntime {
             now_ms,
             outbound,
         );
+
+        if within_tol {
+            if is_flying {
+                if let Some(session) = state.sessions.get_mut(&conn_id) {
+                    session.fall_start_z = None;
+                }
+            } else {
+                let landing_col = water_column_at(
+                    &mut state.geodata,
+                    &self.world_data.water_zones,
+                    reply_x,
+                    reply_y,
+                    reply_z,
+                );
+                let deep_water_immune = landing_col.is_some_and(|col| {
+                    (reply_z as f32) <= col.surface_server
+                        && col.depth_u() > l2_geodata_core::SWIM_DEPTH_ENTER_U
+                });
+                let floor_z = if has_geodata {
+                    state.geodata.floor_z(reply_x, reply_y, reply_z)
+                } else {
+                    None
+                };
+                let grounded_walkable = has_geodata
+                    && !deep_water_immune
+                    && floor_z.is_some_and(|fz| {
+                        (i64::from(reply_z) - i64::from(fz)).abs() <= GROUNDED_FLOOR_TOLERANCE_U
+                            && state.geodata.is_walkable_stand_point_with_z_diff(
+                                reply_x,
+                                reply_y,
+                                fz,
+                                u32::MAX,
+                            )
+                    });
+                let fall_params = state.sessions.get(&conn_id).and_then(|s| {
+                    let a = s.actor.as_ref()?;
+                    let (area_mul, area_diff) =
+                        super::effects::player_area_damage_modifiers(s, now_ms);
+                    let allow_hp = l2_hot_combat_core::can_change_hp(
+                        &super::effects::player_impairments(s, now_ms),
+                    );
+                    Some((
+                        a.combat.fall_add,
+                        a.combat.fall_mul,
+                        area_mul,
+                        area_diff,
+                        allow_hp,
+                        s.falling_until_ms,
+                        s.fall_start_z,
+                    ))
+                });
+                if let (
+                    Some((
+                        fall_add,
+                        fall_mul,
+                        area_mul,
+                        area_diff,
+                        allow_hp,
+                        falling_until_ms,
+                        fall_start_z,
+                    )),
+                    Some(cur_snap),
+                ) = (fall_params, state.hot_world.get_entity(entity_id))
+                {
+                    let is_dead = (cur_snap.flags & FLAG_ALIVE) == 0;
+                    if is_dead || deep_water_immune || !has_geodata {
+                        if let Some(session) = state.sessions.get_mut(&conn_id) {
+                            session.fall_start_z = None;
+                        }
+                    } else {
+                        let prev_fall_z = fall_start_z.unwrap_or(cur_z);
+                        let drop_exceeds_threshold =
+                            i64::from(prev_fall_z) - i64::from(reply_z)
+                                > i64::from(l2_world_data::movement::FALL_HEIGHT);
+                        let defer_for_deep_water_below = !grounded_walkable
+                            && has_geodata
+                            && drop_exceeds_threshold
+                            && floor_z.is_some_and(|fz| {
+                                fz < reply_z
+                                    && water_column_at(
+                                        &mut state.geodata,
+                                        &self.world_data.water_zones,
+                                        reply_x,
+                                        reply_y,
+                                        fz,
+                                    )
+                                    .is_some_and(|col| {
+                                        col.depth_u() > l2_geodata_core::SWIM_DEPTH_ENTER_U
+                                    })
+                            });
+                        let fall_outcome = if defer_for_deep_water_below {
+                            l2_world_data::movement::FallOutcome::Inactive
+                        } else {
+                            l2_world_data::movement::evaluate_fall_with_area_damage(
+                                &l2_world_data::movement::FallInput {
+                                    previous_z: prev_fall_z,
+                                    next_z: reply_z,
+                                    max_hp: f64::from(cur_snap.max_hp),
+                                    current_hp: f64::from(cur_snap.hp),
+                                    fall_add,
+                                    fall_mul,
+                                    has_geodata,
+                                    dead: false,
+                                    flying: false,
+                                    falling_until_ms,
+                                    now_ms,
+                                },
+                                area_mul,
+                                area_diff,
+                            )
+                        };
+                        match fall_outcome {
+                            l2_world_data::movement::FallOutcome::Fall {
+                                damage,
+                                hp_after,
+                                system_message_296,
+                                cooldown_until_ms,
+                            } => {
+                                if let Some(session) = state.sessions.get_mut(&conn_id) {
+                                    session.falling_until_ms = cooldown_until_ms;
+                                    session.fall_start_z = None;
+                                }
+                                if !allow_hp {
+                                    // `p_block_getdamage` (`block_hp`) prevents fall HP loss and hit notice.
+                                } else {
+                                    let new_hp = hp_after.max(0.0) as f32;
+                                    if (new_hp - cur_snap.hp).abs() > f32::EPSILON {
+                                        let _ = state.hot_world.set_vitals(
+                                            entity_id,
+                                            new_hp,
+                                            cur_snap.max_hp,
+                                            cur_snap.mp,
+                                            cur_snap.max_mp,
+                                            cur_snap.cp,
+                                            cur_snap.max_cp,
+                                        );
+                                        let status_pkt = build_vitals_status_update(
+                                            char_id as i32,
+                                            f64::from(new_hp),
+                                            f64::from(cur_snap.max_hp),
+                                            f64::from(cur_snap.mp),
+                                            f64::from(cur_snap.max_mp),
+                                            f64::from(cur_snap.cp),
+                                            f64::from(cur_snap.max_cp),
+                                        );
+                                        queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+                                        super::items::refresh_player_conditional_stats_after_hp_change(
+                                            &self.world_data,
+                                            &self.store,
+                                            state,
+                                            conn_id,
+                                            super::items::HpRefreshChange {
+                                                old_hp: f64::from(cur_snap.hp),
+                                                new_hp: f64::from(new_hp),
+                                                send_status_update: false,
+                                            },
+                                            outbound,
+                                        );
+                                    }
+                                    if system_message_296 {
+                                        let msg_pkt = encode_console_text(
+                                            CONSOLE_FALL_DAMAGE,
+                                            &[ConsoleParam::Int {
+                                                kind: 1,
+                                                value: damage.clamp(0, i64::from(i32::MAX)) as i32,
+                                            }],
+                                        );
+                                        queue_send(&mut state.sessions, conn_id, &msg_pkt, outbound);
+                                    }
+                                }
+                            }
+                            l2_world_data::movement::FallOutcome::Cooldown => {
+                                if grounded_walkable
+                                    && let Some(session) = state.sessions.get_mut(&conn_id)
+                                {
+                                    session.fall_start_z = None;
+                                }
+                            }
+                            l2_world_data::movement::FallOutcome::Inactive => {
+                                if let Some(session) = state.sessions.get_mut(&conn_id) {
+                                    if grounded_walkable {
+                                        session.fall_start_z = None;
+                                    } else if reply_z < cur_z {
+                                        session.fall_start_z = Some(prev_fall_z);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let reply_head = if within_tol { head } else { current_head };
+        let pkt = encode_validate_location(char_id as i32, reply_x, reply_y, reply_z, reply_head);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
         sync_environmental_zones(
             &self.world_data,
             &self.store,
@@ -5076,7 +5091,8 @@ mod tests {
             Arc::new(super::geodata::L2g2Region::from_bytes(&reg_bytes).expect("decode rwv1 l2g2"));
         state.geodata.register_test_l2g2_region(20, 18, reg_l2g2);
 
-        // Neighbor (21, 18) (`x=32768..65536`) as `.l2j` seabed `-4656` + `c4_water_zones` `-4780..-3780`.
+        // Neighbor (21, 18) (`x=32768..65536`) as `.l2j` seabed `-4656` + server-frame water zone `-4754..-3754`
+        // (shifted +26u by data_loader::load_water_zones from raw c4_water_zones `-4780..-3780`).
         let l2j_idx = vec![0i32; 65_536];
         let zb = (-4_656i16).to_le_bytes();
         state
@@ -5090,8 +5106,8 @@ mod tests {
             max_x: 65_536,
             min_y: 0,
             max_y: 32_768,
-            min_z: -4_780,
-            max_z: -3_780,
+            min_z: -4_754,
+            max_z: -3_754,
         }];
         let move_dest = |cmds: &[OutboundCmd]| -> Option<(i32, i32, i32)> {
             cmds.iter().find_map(|cmd| {
@@ -5107,18 +5123,18 @@ mod tests {
             })
         };
         let mut out = Vec::new();
-        // Forward: RWV1 (-3754) at z=-3765 -> .l2j (-3780) at z=-3765 must pass and clamp to -3780!
+        // Forward: RWV1 (-3754) at z=-3765 -> .l2j (-3754) at z=-3765 passes cleanly without double-shift!
         assert!(start_player_move_to(&mut state, 1, 33_100, 500, -3_765, &l2j_zone, &mut out));
         let fwd_dest = move_dest(&out).expect("MoveToLocation emitted");
-        assert_eq!(fwd_dest, (33_100, 500, -3_780), "must clamp onto .l2j water surface -3780");
-        // Verify sync_water_state keeps in_water=true at clamped destination (zero flicker!).
-        let _ = state.hot_world.set_position(pid, 33_100.0, 500.0, -3_780.0);
+        assert_eq!(fwd_dest, (33_100, 500, -3_765), "must preserve z=-3765 under aligned -3754 .l2j surface");
+        // Verify surface click at -3754 stays aligned at -3754 and sync_water_state keeps in_water=true.
+        let _ = state.hot_world.set_position(pid, 33_100.0, 500.0, -3_754.0);
         let mut wd_zones = LoadedWorldData::minimal_builtin();
         wd_zones.water_zones = l2j_zone.to_vec();
-        sync_water_state(&wd_zones, &mut state, 1, 33_100, 500, -3_780, 2_000, &mut out);
-        assert!(state.sessions[&1].in_water, "swimmer must remain wet after crossing into .l2j");
+        sync_water_state(&wd_zones, &mut state, 1, 33_100, 500, -3_754, 2_000, &mut out);
+        assert!(state.sessions[&1].in_water, "swimmer must remain wet at server-frame surface -3754");
 
-        // Reverse: .l2j at z=-3780 -> RWV1 at z=-3765 must pass cleanly!
+        // Reverse: .l2j at z=-3754 -> RWV1 at z=-3765 must pass cleanly!
         out.clear();
         assert!(start_player_move_to(&mut state, 1, 32_500, 500, -3_765, &l2j_zone, &mut out));
         assert_eq!(move_dest(&out), Some((32_500, 500, -3_765)));
@@ -7079,7 +7095,6 @@ mod tests {
             -3_790,
             None,
             Some(-3_754.0),
-            false,
             true,
             true,
         ) {
@@ -7440,7 +7455,6 @@ mod tests {
                     -84_800,
                     y,
                     -3_754,
-                    false,
                     true,
                 ),
                 "{label} under-pier sample must stay wet via Stage 1 seabed hit"
@@ -7497,7 +7511,6 @@ mod tests {
                     x,
                     240_200,
                     -3_754,
-                    false,
                     true,
                 ),
                 "dune {label} must stay dry via Stage 2 fallback"
@@ -7514,7 +7527,6 @@ mod tests {
             -4_656,
             None,
             Some(-3_754.0),
-            false,
             true,
             true,
         ) {
@@ -7540,7 +7552,6 @@ mod tests {
             -3_674,
             Some(-3_754.0),
             None,
-            false,
             true,
             true,
         ) {
@@ -7591,7 +7602,6 @@ mod tests {
                 -85_000,
                 240_200,
                 -3_754,
-                false,
                 true,
             ),
             "setup precondition: x=-85000 must read wet under Stage 1 so lo==0 and lerp_xy(lo)==lerp_xy(hi)"
@@ -7606,7 +7616,6 @@ mod tests {
                 -4_656,
                 None,
                 Some(-3_754.0),
-                false,
                 true,
                 true,
             ),
@@ -7623,7 +7632,6 @@ mod tests {
                 -4_656,
                 None,
                 Some(-3_754.0),
-                false,
                 true,
                 true,
             ),
@@ -7644,7 +7652,6 @@ mod tests {
                 -4_656,
                 None,
                 Some(-3_754.0),
-                false,
                 true,
                 true,
             ),
@@ -7660,7 +7667,6 @@ mod tests {
                 -4_656,
                 None,
                 Some(-3_754.0),
-                false,
                 true,
                 true,
             ),
@@ -7745,11 +7751,11 @@ mod tests {
                 (-84_960.0, 240_600.0, -84_600.0, 241_000.0, -3_880.0),
             ],
             &walls,
-            -4_779.993_164_062_5,
-            -3_779.993_164_062_5,
+            -4_779.993,
+            -3_779.993_2,
         );
         state.geodata.register_test_l2g2_region(17, 25, region);
-        let sea_sh = -3_753.993_164_062_5_f64;
+        let sea_sh = -3_753.993_2_f64;
 
         // Precondition: shelf rounds to -3754 so is_shore_sample_wet reads wet=true.
         assert_eq!(state.geodata.floor_z(-85_020, 240_200, -3_754), Some(-3_754));
@@ -7759,7 +7765,6 @@ mod tests {
             -85_020,
             240_200,
             -3_754,
-            false,
             true,
         ));
 
@@ -7773,7 +7778,6 @@ mod tests {
             -3_740,
             Some(sea_sh),
             None,
-            false,
             true,
             true,
         ) {
@@ -7797,7 +7801,6 @@ mod tests {
             -3_854,
             None,
             Some(sea_sh),
-            false,
             true,
             true,
         ) {
@@ -7821,7 +7824,6 @@ mod tests {
             -3_740,
             Some(sea_sh),
             None,
-            false,
             true,
             true,
         ) {
@@ -7839,7 +7841,6 @@ mod tests {
             -3_854,
             None,
             Some(sea_sh),
-            false,
             true,
             true,
         ) {
@@ -7848,5 +7849,407 @@ mod tests {
             }
             other => panic!("expected dry->wet clamp at railing, got {}", matches!(other, PartialWaterTrace::Reached(..))),
         }
+    }
+
+    fn console_int_messages_in(cmds: &[OutboundCmd], conn_id: u64) -> Vec<(i32, Vec<i32>)> {
+        cmds.iter()
+            .filter_map(|cmd| {
+                let OutboundCmd::Send(cid, frame) = cmd else { return None };
+                if *cid != conn_id { return None; }
+                let body = unframe_body(frame).ok()?;
+                if body.first() != Some(&0x64) || body.len() < 9 { return None; }
+                let text_id = i32::from_le_bytes(body[1..5].try_into().ok()?);
+                let count = i32::from_le_bytes(body[5..9].try_into().ok()?) as usize;
+                let mut pos = 9;
+                let mut vals = Vec::with_capacity(count);
+                for _ in 0..count {
+                    if pos + 8 > body.len() { break; }
+                    pos += 4;
+                    vals.push(i32::from_le_bytes(body[pos..pos + 4].try_into().ok()?));
+                    pos += 4;
+                }
+                Some((text_id, vals))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn non_ti_l2j_water_zones_align_with_server_z_without_double_shift() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !data_dir.join("Geodata/22_23.l2j").exists() || !data_dir.join("Geodata/18_23.l2j").exists() {
+            return;
+        }
+        let (_tmp, base_rt) = super::super::clan::tests::setup_clan_runtime("non_ti_l2j_water_align");
+        let wd = Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load data"));
+        let mut state = base_rt.state.into_inner().unwrap();
+        state.geodata = geodata::NativeGeodata::new_with_format(
+            data_dir.join("Geodata"),
+            geodata::GeodataFormat::L2j,
+        );
+        let _ = state.geodata.stamp_water_zone_static_fields(&wd.water_zones);
+        let runtime = GameRuntime {
+            opts: base_rt.opts,
+            world_data: wd,
+            store: base_rt.store,
+            admissions: base_rt.admissions,
+            state: Mutex::new(state),
+            tcp: base_rt.tcp,
+            tick_stop: base_rt.tick_stop,
+            perf: base_rt.perf,
+        };
+        let mut state = runtime.state.lock().unwrap();
+        let p1 = super::super::clan::tests::spawn_clan_player(
+            &runtime,
+            &mut state,
+            1,
+            "headless-non-ti",
+            "HeadlessNonTi",
+            20,
+        );
+        let pid = p1 as u32;
+        for (label, dry, shallow, deep) in [
+            (
+                "22_23",
+                (95_744, 177_280, -3_736),
+                (95_744, 177_424, -3_808),
+                (95_744, 177_616, -3_896),
+            ),
+            (
+                "18_23",
+                (-56_336, 194_048, -3_736),
+                (-56_560, 194_048, -3_808),
+                (-56_768, 194_048, -3_896),
+            ),
+        ] {
+            assert_eq!(
+                query_water_surface_height(&state.geodata, &runtime.world_data.water_zones, deep.0, deep.1, -3_754, 0),
+                Some(-3_754.0),
+                "{label} deep server_z surface must resolve to -3754 without double-shift"
+            );
+            assert_eq!(
+                query_water_surface_height(&state.geodata, &runtime.world_data.water_zones, deep.0, deep.1, -3_753, 0),
+                None,
+                "{label} +1u above server_z surface must stay dry at 0-band (no +26 double-shift)"
+            );
+            assert!(!is_point_in_water(&mut state.geodata, &runtime.world_data.water_zones, dry.0, dry.1, dry.2), "{label} dry shore");
+            assert!(is_point_in_water(&mut state.geodata, &runtime.world_data.water_zones, deep.0, deep.1, -3_754), "{label} deep surface");
+            let shallow_col = water_column_at(&mut state.geodata, &runtime.world_data.water_zones, shallow.0, shallow.1, shallow.2)
+                .expect("shallow water column");
+            assert_eq!(shallow_col.surface_server, -3_754.0, "{label} shallow surface");
+            assert_eq!(shallow_col.depth_u(), 54.0, "{label} shallow depth (-3754 - -3808)");
+
+            // dry -> deep server_z_surface (-3754) and shallow -> deep server_z_surface (-3754) must both succeed.
+            for (step_label, start, start_swim) in [
+                ("dry_to_deep", dry, false),
+                ("shallow_to_deep", shallow, true),
+            ] {
+                let _ = state.hot_world.set_position(pid, start.0 as f32, start.1 as f32, start.2 as f32);
+                if let Some(s) = state.sessions.get_mut(&1) {
+                    s.in_water = start_swim;
+                    s.liquid_status = if start_swim {
+                        l2_geodata_core::LiquidStatus::Submerged
+                    } else {
+                        l2_geodata_core::LiquidStatus::Dry
+                    };
+                }
+                let mut out = Vec::new();
+                assert!(
+                    start_player_move_to(
+                        &mut state,
+                        1,
+                        deep.0,
+                        deep.1,
+                        -3_754,
+                        &runtime.world_data.water_zones,
+                        &mut out,
+                    ),
+                    "{label} {step_label} server_z_surface (-3754) must be accepted"
+                );
+                assert_eq!(
+                    first_move_dest(&out),
+                    Some((deep.0, deep.1, -3_754)),
+                    "{label} {step_label} destination mismatch"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn validate_position_water_fall_immunity_ordering_and_airborne_fall_start_z() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("fall_water_and_start_z");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        let max_hp = 1_000.0_f32;
+        let _ = state
+            .hot_world
+            .set_vitals(pid, max_hp, max_hp, 100.0, 100.0, 0.0, 0.0);
+        // Region (17, 25): RWV1 surface raw -3780 -> server -3754.
+        // - x in [-85400, -85100]: dry shore srv -3740 (raw -3766)
+        // - x in [-85100, -84900]: shallow wading shelf depth 48u (srv -3802, raw -3828)
+        // - x in [-84900, -84700]: deep shelf depth 49u (srv -3803, raw -3829)
+        // - x in [-84700, -84400]: deep ocean depth 902u (srv -4656, raw -4682)
+        // Region (20, 18): flat dry terrain stepped downhill for airborne fall_start_z tests.
+        let region = build_test_l2g2_rwv1_region(
+            17,
+            25,
+            -4_682,
+            &[
+                (-85_400.0, 240_000.0, -85_100.0, 240_400.0, -3_766.0),
+                (-85_100.0, 240_000.0, -84_900.0, 240_400.0, -3_828.0),
+                (-84_900.0, 240_000.0, -84_700.0, 240_400.0, -3_829.0),
+                (-84_700.0, 240_000.0, -84_400.0, 240_400.0, -4_682.0),
+            ],
+            -4_780.0,
+            -3_780.0,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+        let reset_actor = |st: &mut WorldState, x: i32, y: i32, z: i32| {
+            let _ = st.hot_world.set_vitals(pid, max_hp, max_hp, 100.0, 100.0, 0.0, 0.0);
+            let _ = st.hot_world.set_position(pid, x as f32, y as f32, z as f32);
+            if let Some(s) = st.sessions.get_mut(&1) {
+                s.pending_appear = None;
+                s.teleport_pending_until_ms = 0;
+                s.falling_until_ms = 0;
+                s.fall_start_z = None;
+                s.in_water = false;
+                s.liquid_status = l2_geodata_core::LiquidStatus::Dry;
+                s.drown_at_ms = None;
+                s.next_drown_tick_ms = None;
+                s.mount_npc_id = 0;
+            }
+        };
+
+        // 1. Deep water (depth=49u > 48u): 449u plunge deals 0 damage, no msg 296, no cooldown,
+        //    and sync_water_state runs BEFORE fall evaluation (Submerged + SetupGauge 0x6d emitted).
+        reset_actor(&mut state, -84_800, 240_200, -3_354);
+        let mut out = Vec::new();
+        runtime.on_validate_position(&mut state, 1, -84_800, 240_200, -3_803, 0, 0, &mut out);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp);
+        assert!(console_int_messages_in(&out, 1).is_empty());
+        assert_eq!(state.sessions[&1].falling_until_ms, 0);
+        assert_eq!(state.sessions[&1].fall_start_z, None);
+        assert!(state.sessions[&1].in_water);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Submerged);
+        assert_eq!(setup_gauges_in(&out, 1), vec![(2, 60_000, 60_000)]);
+        let gauge_idx = out.iter().position(|cmd| {
+            matches!(cmd, OutboundCmd::Send(1, frame) if unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x6d))
+        });
+        let val_idx = out.iter().position(|cmd| {
+            matches!(cmd, OutboundCmd::Send(1, frame) if unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x61))
+        });
+        assert!(
+            matches!((gauge_idx, val_idx), (Some(g), Some(v)) if g < v),
+            "sync_water_state SetupGauge (0x6d) must precede ValidateLocation (0x61), got gauge={gauge_idx:?} val={val_idx:?}"
+        );
+
+        // 2. Multi-packet airborne plunge over deep ocean (depth=902u): mid-air drop > 333u
+        //    defers damage, and splashing onto surface -3754 yields 0 dmg and SurfaceSwim.
+        reset_actor(&mut state, -84_550, 240_200, -3_350);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -84_550, 240_200, -3_550, 0, 0, &mut out);
+        assert_eq!(state.sessions[&1].fall_start_z, Some(-3_350));
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -84_550, 240_200, -3_700, 0, 0, &mut out);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp);
+        assert_eq!(state.sessions[&1].fall_start_z, Some(-3_350));
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -84_550, 240_200, -3_754, 0, 0, &mut out);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp);
+        assert!(console_int_messages_in(&out, 1).is_empty());
+        assert_eq!(state.sessions[&1].falling_until_ms, 0);
+        assert_eq!(state.sessions[&1].fall_start_z, None);
+        assert!(state.sessions[&1].in_water);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::SurfaceSwim);
+
+        // 3. Shallow wading boundary (depth=48u <= 48u): 448u drop STILL deals fall damage!
+        reset_actor(&mut state, -85_000, 240_200, -3_354);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -85_000, 240_200, -3_802, 0, 0, &mut out);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp - 448.0);
+        assert_eq!(console_int_messages_in(&out, 1), vec![(296, vec![448])]);
+        assert!(state.sessions[&1].falling_until_ms > 0);
+        assert_eq!(state.sessions[&1].fall_start_z, None);
+        assert!(!state.sessions[&1].in_water);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Wading);
+
+        // 4. Deep water fall immunity on pure `.l2j` region (`water_zones` shifted +26u).
+        let zb = (-3_900i16).to_le_bytes();
+        state
+            .geodata
+            .register_test_region(20, 18, vec![0i32; 65_536], vec![0u8, zb[0], zb[1]])
+            .unwrap();
+        let mut wd_l2j = LoadedWorldData::minimal_builtin();
+        wd_l2j.water_zones.push(l2_world_data::zones::WaterZone {
+            id: 99_999,
+            shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+            min_x: 0,
+            max_x: 1_000,
+            min_y: 0,
+            max_y: 1_000,
+            min_z: -4_000,
+            max_z: -3_754,
+        });
+        let l2j_rt = GameRuntime {
+            opts: runtime.opts.clone(),
+            world_data: Arc::new(wd_l2j),
+            store: Arc::clone(&runtime.store),
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(WorldState {
+                sim: WorldSim::default(),
+                sessions: HashMap::new(),
+                char_to_conn: HashMap::new(),
+                hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+                aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+                npc_world: NpcWorld::new(0),
+                ground_items: GroundItemWorld::new(),
+                geodata: geodata::NativeGeodata::new_with_format(
+                    std::path::PathBuf::new(),
+                    geodata::GeodataFormat::L2j,
+                ),
+                arena_duel: None,
+                clock: MultiRateClock::new(0),
+                wall_clock: WallClock::new(),
+                tick_count: 0,
+                last_committed_pos: HashMap::new(),
+                last_checkpoint_ms: 0,
+                closing: false,
+                scratch_combat_conns: Vec::new(),
+                aoi_online_scratch: Vec::new(),
+                aoi_scratch_ids: Vec::new(),
+                aoi_desired_actors: HashSet::new(),
+                aoi_desired_npcs: HashSet::new(),
+                aoi_desired_ground_items: HashSet::new(),
+                aoi_arrived_actors: Vec::new(),
+                aoi_departed_actors: Vec::new(),
+                aoi_arrived_npcs: Vec::new(),
+                aoi_departed_npcs: Vec::new(),
+                aoi_arrived_ground_items: Vec::new(),
+                aoi_departed_ground_items: Vec::new(),
+            }),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+        let mut l2j_st = l2j_rt.state.lock().unwrap();
+        l2j_st
+            .geodata
+            .register_test_region(20, 18, vec![0i32; 65_536], vec![0u8, zb[0], zb[1]])
+            .unwrap();
+        let l2j_cid = super::super::clan::tests::spawn_clan_player(
+            &l2j_rt,
+            &mut l2j_st,
+            1,
+            "headless-l2j-fall",
+            "HeadlessL2jF",
+            20,
+        ) as u32;
+        let _ = l2j_st
+            .hot_world
+            .set_vitals(l2j_cid, max_hp, max_hp, 100.0, 100.0, 0.0, 0.0);
+        let _ = l2j_st.hot_world.set_position(l2j_cid, 500.0, 500.0, -3_300.0);
+        if let Some(s) = l2j_st.sessions.get_mut(&1) {
+            s.pending_appear = None;
+            s.teleport_pending_until_ms = 0;
+            s.falling_until_ms = 0;
+            s.fall_start_z = None;
+        }
+        out.clear();
+        l2j_rt.on_validate_position(&mut l2j_st, 1, 500, 500, -3_754, 0, 0, &mut out);
+        assert_eq!(l2j_st.hot_world.get_entity(l2j_cid).unwrap().hp, max_hp);
+        assert!(console_int_messages_in(&out, 1).is_empty());
+        assert_eq!(l2j_st.sessions[&1].falling_until_ms, 0);
+        assert!(l2j_st.sessions[&1].in_water);
+        drop(l2j_st);
+
+        // 5. Dry multi-packet airborne cliff fall accumulates apex -> landing (0 -> -150 -> -300 -> -400).
+        let region_dry = build_test_l2g2_rwv1_region(
+            20,
+            18,
+            -400,
+            &[
+                (0.0, 0.0, 200.0, 200.0, -26.0),        // srv 0
+                (200.0, 0.0, 400.0, 200.0, -126.0),     // srv -100
+                (400.0, 0.0, 600.0, 200.0, -226.0),     // srv -200
+                (600.0, 0.0, 800.0, 200.0, -326.0),     // srv -300
+                (800.0, 0.0, 1_000.0, 200.0, -426.0),   // srv -400
+                (0.0, 500.0, 1_000.0, 1_000.0, -426.0),      // srv -400 cliff bottom
+                (32_500.0, 500.0, 32_768.0, 1_000.0, -426.0), // srv -400 border edge next to unloaded (21, 18)
+            ],
+            -4_780.0,
+            -4_680.0,
+        );
+        state.geodata.register_test_l2g2_region(20, 18, region_dry);
+        // 5a. Downhill walking across grounded steps (0 -> -100 -> -200 -> -300 -> -400) never accumulates fall distance.
+        reset_actor(&mut state, 100, 100, 0);
+        for (x, z) in [(300, -100), (500, -200), (700, -300), (900, -400)] {
+            out.clear();
+            runtime.on_validate_position(&mut state, 1, x, 100, z, 0, 0, &mut out);
+            assert_eq!(state.sessions[&1].fall_start_z, None);
+            assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp);
+            assert!(console_int_messages_in(&out, 1).is_empty());
+        }
+        // 5b. Airborne drop across 3 packets (0 -> -150 -> -300 -> -400) fires 400 damage on landing.
+        reset_actor(&mut state, 500, 750, 0);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 500, 750, -150, 0, 0, &mut out);
+        assert_eq!(state.sessions[&1].fall_start_z, Some(0));
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 500, 750, -300, 0, 0, &mut out);
+        assert_eq!(state.sessions[&1].fall_start_z, Some(0));
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 500, 750, -400, 0, 0, &mut out);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp - 400.0);
+        assert_eq!(console_int_messages_in(&out, 1), vec![(296, vec![400])]);
+        assert_eq!(state.sessions[&1].fall_start_z, None);
+
+        // 5c. Walking downhill across unloaded region (21, 18) must not accumulate fall_start_z
+        //     or trigger spurious fall damage when entering loaded walkable ground in (20, 18).
+        reset_actor(&mut state, 33_000, 750, 0);
+        for (x, z) in [(32_900, -200), (32_800, -400)] {
+            out.clear();
+            runtime.on_validate_position(&mut state, 1, x, 750, z, 0, 0, &mut out);
+            assert_eq!(state.sessions[&1].fall_start_z, None);
+            assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp);
+            assert!(console_int_messages_in(&out, 1).is_empty());
+        }
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 32_700, 750, -400, 0, 0, &mut out);
+        assert_eq!(state.sessions[&1].fall_start_z, None);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, max_hp);
+        assert!(console_int_messages_in(&out, 1).is_empty());
+        assert_eq!(state.sessions[&1].falling_until_ms, 0);
+
+        // 5d. Reset hooks: flying, teleport, and logout clear fall_start_z.
+        reset_actor(&mut state, 500, 750, 0);
+        state.sessions.get_mut(&1).unwrap().fall_start_z = Some(0);
+        state.sessions.get_mut(&1).unwrap().mount_npc_id = l2_siege_core::rules::WYVERN_NPC_ID;
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, 500, 750, -150, 0, 0, &mut out);
+        assert_eq!(state.sessions[&1].fall_start_z, None);
+
+        state.sessions.get_mut(&1).unwrap().mount_npc_id = 0;
+        state.sessions.get_mut(&1).unwrap().fall_start_z = Some(0);
+        out.clear();
+        assert!(teleport::teleport_to_with_deps(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            1,
+            500,
+            750,
+            -400,
+            0,
+            false,
+            runtime.opts.aoi_radius,
+            runtime.opts.show_monster_level,
+            &mut out,
+        ));
+        assert_eq!(state.sessions[&1].fall_start_z, None);
+
+        state.sessions.get_mut(&1).unwrap().fall_start_z = Some(0);
+        out.clear();
+        super::session::despawn_session_actor(&mut state, &runtime.store, 1, &mut out);
+        assert_eq!(state.sessions[&1].fall_start_z, None);
     }
 }

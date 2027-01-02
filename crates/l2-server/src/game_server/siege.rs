@@ -4627,7 +4627,6 @@ fn validate_siege_skill_target_with_seal_range(
             px.round() as i32,
             py.round() as i32,
             pz.round() as i32,
-            false,
         );
         let (in_hq_field, in_no_hq_area) = match castle_hq_zones(castle_id) {
             Some((hq_field, no_hq)) => (
@@ -4805,7 +4804,6 @@ pub(super) fn apply_siege_skill_landing(
             psnap.x.round() as i32,
             psnap.y.round() as i32,
             psnap.z.round() as i32,
-            false,
         );
         place_siege_hq(
             world_data,
@@ -7286,6 +7284,7 @@ pub(super) fn chamberlain_bypass(
             }
             if let Some(session) = state.sessions.get_mut(&conn_id) {
                 session.mount_npc_id = WYVERN_NPC_ID;
+                session.fall_start_z = None;
                 if let Some(actor) = session.actor.as_mut() {
                     actor.mount_npc_id = WYVERN_NPC_ID;
                 }

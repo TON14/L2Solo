@@ -496,6 +496,11 @@ struct ConnSession {
     /// `ValidatePosition` fall cooldown deadline (`actor.fallingUntil`). Like JS
     /// `actor.fallingUntil` it is not reset by restart.
     falling_until_ms: u64,
+    /// Airborne-only fall start Z tracked across consecutive ungrounded
+    /// `ValidatePosition` reports. Reset on grounded walkable landing, deep
+    /// water, flight, teleport, death, restart, boarding a boat, and login/logout
+    /// so downhill walking never accumulates fall distance across pauses.
+    fall_start_z: Option<i32>,
     /// Deadline (ms) while a post-teleport `Appeared` (`0x30`) is awaited;
     /// suppresses stale pre-teleport `ValidatePosition` / `StopMove` packets.
     teleport_pending_until_ms: u64,
@@ -629,6 +634,7 @@ impl ConnSession {
             pvp_flag_wire: 0,
             weight_penalty: 0,
             falling_until_ms: 0,
+            fall_start_z: None,
             teleport_pending_until_ms: 0,
             pending_appear: None,
             awaiting_initial_appear: false,

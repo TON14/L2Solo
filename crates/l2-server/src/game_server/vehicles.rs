@@ -948,6 +948,9 @@ impl GameRuntime {
         super::combat::cancel_player_attack_and_approach(state, conn_id);
         let _ = state.hot_world.stop_movement(char_entity_id(char_id));
         super::movement::clear_water_state(state, conn_id, outbound);
+        if let Some(session) = state.sessions.get_mut(&conn_id) {
+            session.fall_start_z = None;
+        }
         if let Some(boat) = state.sim.vehicles.boats.get_mut(&vehicle_id) {
             boat.viewers.insert(conn_id);
             boat.passengers.insert(

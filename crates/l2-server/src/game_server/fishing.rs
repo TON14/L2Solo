@@ -67,7 +67,6 @@ fn maybe_spawn_fishing_monster(
     let (mut sx, mut sy, mut sz) = (x.saturating_add(40), y, z);
     if state.geodata.is_in_virtual_obstacle(sx, sy) || state.geodata.has_region_for(sx, sy) {
         let gz = state.geodata.floor_z(sx, sy, sz).unwrap_or(sz);
-        let allow_hybrid_bridge = state.geodata.uses_l2g2_format();
         if state.geodata.is_in_virtual_obstacle(sx, sy)
             || super::movement::is_point_in_water(
                 &mut state.geodata,
@@ -75,7 +74,6 @@ fn maybe_spawn_fishing_monster(
                 sx,
                 sy,
                 gz,
-                allow_hybrid_bridge,
             )
             || !state.geodata.is_walkable_stand_point(sx, sy, gz)
         {
@@ -305,9 +303,7 @@ fn resolve_fishing_cast_point(
 ) -> Option<(i32, i32, i32)> {
     let zones = &world_data.water_zones;
     let origin_loaded = geo.has_region_for(x, y);
-    let allow_hybrid_bridge = geo.uses_l2g2_format();
-    let caster_submerged =
-        super::movement::is_point_in_water(geo, zones, x, y, z, allow_hybrid_bridge);
+    let caster_submerged = super::movement::is_point_in_water(geo, zones, x, y, z);
     if caster_submerged {
         return None;
     }
@@ -322,15 +318,9 @@ fn resolve_fishing_cast_point(
             let mut found_surface: Option<i32> = None;
             for dz in [0, -64, -96, -128, -160] {
                 let zp = z.saturating_add(dz);
-                if let Some(sh) = super::movement::query_water_surface_height(
-                    geo,
-                    zones,
-                    px,
-                    py,
-                    zp,
-                    0,
-                    geo.uses_l2g2_format(),
-                ) {
+                if let Some(sh) =
+                    super::movement::query_water_surface_height(geo, zones, px, py, zp, 0)
+                {
                     found_surface = Some(sh.floor() as i32);
                     break;
                 }
@@ -2727,7 +2717,8 @@ mod tests {
                 min_z: -4_780,
                 max_z: -3_700,
             },
-            // Adjacent `.l2j` sea region (18, 25) with unshifted c4_water_zones max_z = -3780.
+            // Adjacent `.l2j` sea region (18, 25) with server-frame water zone max_z = -3754
+            // (shifted +26u by data_loader::load_water_zones from raw -3780).
             l2_world_data::zones::WaterZone {
                 id: 2,
                 shape: l2_world_data::zones::WaterZoneShape::Cuboid,
@@ -2735,8 +2726,8 @@ mod tests {
                 max_x: -32_768,
                 min_y: 229_376,
                 max_y: 262_144,
-                min_z: -4_780,
-                max_z: -3_780,
+                min_z: -4_754,
+                max_z: -3_754,
             },
             // Adjacent `.l2g2` RWV1 region (19, 25) with RWV1 surface raw -3780 (server -3754).
             l2_world_data::zones::WaterZone {
@@ -2773,11 +2764,11 @@ mod tests {
 
         // 1. Standing on dry pier in (17, 25) at x=-65580 facing +X across hybrid seam into (18, 25):
         //    Even with raw client Z (-3755, below raw zone max_z -3700), dry pier floor (-3730) keeps
-        //    caster fishable, and forward probe bridges the +26u seam (zp=-3755 -> shifted -3781 <= -3780).
+        //    caster fishable, and forward probe resolves the aligned server-frame .l2j surface (-3754).
         let seam_cast = resolve_fishing_cast_point(&wd, &mut geo, -65_580, 240_000, -3_755, 0)
-            .expect("dry pier facing hybrid .l2j sea must bridge +26u seam and resolve cast point");
+            .expect("dry pier facing hybrid .l2j sea must resolve server-frame cast point");
         assert!(seam_cast.0 > -65_536, "cast must cross seam into .l2j sea region");
-        assert_eq!(seam_cast.2, -3_780, ".l2j zone surface must be returned cleanly");
+        assert_eq!(seam_cast.2, -3_754, ".l2j server-frame zone surface must be returned cleanly without double-shift");
 
         // 2. Dry pier over RWV1 (17, 25) facing RWV1 sea (19, 25) uses RWV1 surface (-3754),
         //    ignoring raw WaterZone id=3 max_z (-3700).

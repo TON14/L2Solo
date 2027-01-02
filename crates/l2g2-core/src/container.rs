@@ -31,6 +31,9 @@ const NAVMESH_SURFACE_Z_TOL_UE2: f32 = 20.0;
 const BOWED_TERRAIN_MAX_GAP_UE2: f32 = 64.0;
 /// Minimum upward normal Z required for sole-upward bowed-terrain fallback (rejects cliffs/walls).
 const BOWED_TERRAIN_MIN_NORMAL_Z: f32 = 0.70;
+/// Maximum consecutive non-upward (`!(normal[2] > 0.0)`) hits skipped while probing
+/// downward in [`L2g2Region::floor_z_raw`].
+const FLOOR_RAY_MAX_SKIP_HITS: usize = 32;
 /// Expanding `(half_xy, half_z)` tiers for [`L2g2Region::recover_off_mesh_raw`].
 pub const OFF_MESH_RECOVERY_TIERS: [(f32, f32); 3] =
     [(32.0, 48.0), (128.0, 96.0), (384.0, 192.0)];
@@ -992,10 +995,56 @@ impl L2g2Region {
         !self.has_ceiling_within_raw([pt_raw[0], pt_raw[1], base_z], min_clearance)
     }
 
+    /// Casts straight down from `[x, y, start_z]` up to `max_drop`, skipping
+    /// non-upward hits (`!(normal[2] > 0.0)`) such as pier undersides or vertical walls.
+    /// Keeps the ray origin fixed and advances `t_min` by a small bounded epsilon so
+    /// previously skipped triangles compute bit-identical `t` and cannot re-hit.
+    fn raycast_upward_floor_raw(
+        &self,
+        x: f32,
+        y: f32,
+        start_z: f32,
+        max_drop: f32,
+    ) -> Option<RayHit> {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !start_z.is_finite()
+            || !max_drop.is_finite()
+            || max_drop <= 0.0
+        {
+            return None;
+        }
+        let origin = [x, y, start_z];
+        let mut t_min = 0.0f32;
+        for _ in 0..FLOOR_RAY_MAX_SKIP_HITS {
+            if t_min > max_drop {
+                return None;
+            }
+            let hit = self.bvh.raycast(origin, [0.0, 0.0, -1.0], t_min, max_drop)?;
+            if !hit.t.is_finite() || !hit.point[2].is_finite() {
+                return None;
+            }
+            if hit.normal[2].is_finite() && hit.normal[2] > 0.0 {
+                return Some(hit);
+            }
+            let eps = (1e-3_f32).max(hit.t.abs() * 1e-6);
+            let next_t = hit.t + eps;
+            if !next_t.is_finite() || next_t <= t_min {
+                return None;
+            }
+            t_min = next_t;
+        }
+        None
+    }
+
     /// Finds floor Z and [`SurfaceTag`] at `(x, y)` probing downward from `hint_raw_z + max_probe_up`.
     ///
+    /// Skips non-upward BVH hits (`normal[2] <= 0.0` or non-finite, e.g. under-pier
+    /// undersides and vertical walls) in a bounded loop so the probe resolves the actual
+    /// upward-facing floor beneath them while keeping `bvh.raycast` two-sided for LOS.
+    ///
     /// Falls back to a containing walkable `NavMesh` polygon near `hint_raw_z` when:
-    /// - the first BVH hit is a non-walkable overhead surface (`Roof` / `DetachedFlat`)
+    /// - the first upward BVH hit is a non-walkable overhead surface (`Roof` / `DetachedFlat`)
     ///   well above `hint_raw_z` (`> +12u`), preventing low lintels from masking the floor, or
     /// - the point vertical BVH ray slips through a narrow seam (e.g. bridge deck edge)
     ///   and strikes terrain far below (`< nm_z - tol`, where `tol` is per-poly: tight
@@ -1008,11 +1057,18 @@ impl L2g2Region {
         hint_raw_z: f32,
         max_probe_up: f32,
     ) -> Option<(f32, SurfaceTag)> {
+        if !x.is_finite() || !y.is_finite() || !hint_raw_z.is_finite() || !max_probe_up.is_finite()
+        {
+            return None;
+        }
         let probe_up = max_probe_up.max(0.0);
         let top_z = hint_raw_z + probe_up;
+        if !top_z.is_finite() {
+            return None;
+        }
         let max_drop = (top_z - self.bvh.origin_min[2] + 32.0).max(2000.0);
         let detail = self.navmesh_detail.as_ref();
-        if let Some(hit) = self.bvh.raycast([x, y, top_z], [0.0, 0.0, -1.0], 0.0, max_drop) {
+        if let Some(hit) = self.raycast_upward_floor_raw(x, y, top_z, max_drop) {
             let tag = self.classify_hit_point(hit);
             if let Some(nm) = &self.navmesh
                 && let Some(pid) = nm.find_poly_containing_xy_near_z_with_detail(
@@ -1031,10 +1087,10 @@ impl L2g2Region {
                 {
                     let sub_top = (nm_z + 12.0).min(hit.point[2] - 0.5);
                     if sub_top > self.bvh.origin_min[2]
-                        && let Some(sub_hit) = self.bvh.raycast(
-                            [x, y, sub_top],
-                            [0.0, 0.0, -1.0],
-                            0.0,
+                        && let Some(sub_hit) = self.raycast_upward_floor_raw(
+                            x,
+                            y,
+                            sub_top,
                             (sub_top - self.bvh.origin_min[2] + 32.0).max(128.0),
                         )
                         && (sub_hit.point[2] - nm_z).abs() <= surface_tol

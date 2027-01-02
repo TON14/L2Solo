@@ -1250,7 +1250,6 @@ pub(super) fn teleport_to_with_deps(
             loc_x,
             loc_y,
             loc_z,
-            false,
         );
         if !in_water {
             let in_virtual = state.geodata.is_in_virtual_obstacle(loc_x, loc_y);
@@ -1310,6 +1309,7 @@ pub(super) fn teleport_to_with_deps(
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.target_id = None;
         session.pickup_approach = None;
+        session.fall_start_z = None;
         session.combat.reset();
         session.active_npc_talk = None;
         session.active_npc_shop = None;

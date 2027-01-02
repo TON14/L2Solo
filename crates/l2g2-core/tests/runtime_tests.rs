@@ -2864,3 +2864,343 @@ fn water_kind_v2_extension_roundtrip_validation_and_legacy_compat() {
         None
     );
 }
+
+#[test]
+fn floor_z_raw_skips_underside_and_non_upward_hits_while_preserving_los() {
+    // Helper to build a single-node F32 BVH from explicit vertices and triangle indices.
+    let make_f32_bvh = |origin_min: [f32; 3], aabb_max: [f32; 3], verts: Vec<[f32; 3]>, indices: Vec<[u32; 3]>| {
+        let (scale, inv_scale) = BvhData::compute_region_scaling(origin_min, aabb_max);
+        let raw_vertex_count = indices.len() * 3;
+        BvhData {
+            origin_min,
+            aabb_max,
+            scale,
+            inv_scale,
+            max_quant_error_ue2: 0.0,
+            max_depth: 0,
+            nodes: BvhNodes::F32(vec![BvhNodeF32 {
+                min: origin_min,
+                max: aabb_max,
+                first_or_right: 0,
+                count: indices.len() as u32,
+            }]),
+            vertices: BvhVertices::F32(verts),
+            indices,
+            tri_meta: None,
+            raw_vertex_count,
+        }
+    };
+
+    // Case 1: Under-pier tilted underside (nz ≈ -0.995) above flat upward seabed floor (z = -3848),
+    // with NO NavMesh (mimicking underwater seabed beneath Talking Island pier p4280).
+    let tilt_dz = 256.0 * (0.099875_f32 / 0.995_f32); // unit normal z ≈ -0.995
+    let pier_verts = vec![
+        // Seabed floor at z = -3848 (CCW upward, normal = [0, 0, +1])
+        [0.0, 0.0, -3848.0],
+        [256.0, 0.0, -3848.0],
+        [256.0, 256.0, -3848.0],
+        [0.0, 256.0, -3848.0],
+        // Pier underside around z = -3785 (CW downward, normal ≈ [0, -0.1, -0.995])
+        [0.0, 0.0, -3785.0 - tilt_dz * 0.5],
+        [256.0, 0.0, -3785.0 - tilt_dz * 0.5],
+        [256.0, 256.0, -3785.0 + tilt_dz * 0.5],
+        [0.0, 256.0, -3785.0 + tilt_dz * 0.5],
+        // Second decorative underside truss at z = -3810 (pure -Z)
+        [0.0, 0.0, -3810.0],
+        [256.0, 0.0, -3810.0],
+        [256.0, 256.0, -3810.0],
+        [0.0, 256.0, -3810.0],
+        // Slightly overhanging near-vertical wall (normal[2] ≈ -0.001, hit by two-sided ray_triangle)
+        // at x = [127.95..128.05], z = [-3848..-3750]
+        [127.95, 0.0, -3848.0],
+        [127.95, 256.0, -3848.0],
+        [128.05, 256.0, -3750.0],
+        [128.05, 0.0, -3750.0],
+    ];
+    let pier_indices = vec![
+        [0, 1, 2], [0, 2, 3], // seabed +Z
+        [4, 6, 5], [4, 7, 6], // underside nz ≈ -0.995
+        [8, 10, 9], [8, 11, 10], // truss underside nz = -1.0
+        [12, 13, 14], [12, 14, 15], // near-vertical overhanging wall nz ≈ -0.001
+    ];
+    let pier_bvh = make_f32_bvh([0.0, 0.0, -3900.0], [256.0, 256.0, -3700.0], pier_verts, pier_indices);
+    let pier_region =
+        L2g2Region::from_bytes(&encode_runtime_pack(&pier_bvh, None, ZFrame::RawUe2)).unwrap();
+
+    // Two-sided raw BVH raycast MUST still hit the underside first (LOS preserved).
+    let raw_hit = pier_region
+        .raycast_raw([128.0, 128.0, -3760.0], [128.0, 128.0, -3900.0])
+        .expect("raw two-sided raycast must still hit underside");
+    assert!(
+        raw_hit.normal[2] < -0.99 && raw_hit.normal[2] > -0.999,
+        "expected underside normal nz ≈ -0.995, got {:?}",
+        raw_hit.normal
+    );
+    assert!((raw_hit.point[2] - (-3785.0)).abs() < 0.5);
+    assert!(
+        !pier_region.has_line_of_sight_raw([128.0, 128.0, -3760.0], [128.0, 128.0, -3840.0], 0.0),
+        "two-sided LOS must remain blocked by underside face"
+    );
+
+    // floor_z_raw skips both undersides and near-vertical wall, resolving seabed at -3848.
+    let (fz, tag) = pier_region
+        .floor_z_raw(128.0, 128.0, -3780.0, 0.0)
+        .expect("floor_z_raw must resolve seabed under pier undersides");
+    assert!((fz - (-3848.0)).abs() < 1e-3, "got fz={fz}");
+    assert_eq!(tag, SurfaceTag::DetachedFlat);
+
+    // Verify near-vertical wall hit directly (starting below the undersides): raw ray hits wall
+    // with |normal[2]| < 0.01 and normal[2] <= 0.0, while floor_z_raw skips it to seabed.
+    let wall_raw = pier_region
+        .raycast_raw([127.97, 128.0, -3815.0], [127.97, 128.0, -3850.0])
+        .expect("raw downward ray must hit slightly overhanging wall");
+    assert!(
+        wall_raw.normal[2] <= 0.0 && wall_raw.normal[2].abs() < 0.01,
+        "expected near-vertical wall normal, got {:?}",
+        wall_raw.normal
+    );
+    let (fz_wall, _) = pier_region
+        .floor_z_raw(127.97, 128.0, -3815.0, 0.0)
+        .expect("floor_z_raw must skip near-vertical wall");
+    assert!((fz_wall - (-3848.0)).abs() < 1e-3, "got fz_wall={fz_wall}");
+
+    // Underside sitting right at start_z (t == 0.0) still advances cleanly.
+    let (fz_at_t0, _) = pier_region
+        .floor_z_raw(128.0, 128.0, -3785.0, 0.0)
+        .expect("floor_z_raw starting exactly on underside");
+    assert!((fz_at_t0 - (-3848.0)).abs() < 1e-3, "got fz_at_t0={fz_at_t0}");
+
+    // Non-finite inputs return None cleanly.
+    assert!(pier_region.floor_z_raw(f32::NAN, 128.0, -3780.0, 0.0).is_none());
+    assert!(pier_region.floor_z_raw(128.0, f32::INFINITY, -3780.0, 0.0).is_none());
+    assert!(pier_region.floor_z_raw(128.0, 128.0, f32::NAN, 0.0).is_none());
+    assert!(pier_region.floor_z_raw(128.0, 128.0, -3780.0, f32::INFINITY).is_none());
+
+    // Case 2: Only undersides (no upward floor below) -> None without NavMesh.
+    let void_bvh = make_f32_bvh(
+        [0.0, 0.0, -100.0],
+        [256.0, 256.0, 100.0],
+        vec![
+            [0.0, 0.0, 0.0],
+            [256.0, 0.0, 0.0],
+            [256.0, 256.0, 0.0],
+            [0.0, 256.0, 0.0],
+        ],
+        vec![[0, 2, 1], [0, 3, 2]],
+    );
+    let void_region =
+        L2g2Region::from_bytes(&encode_runtime_pack(&void_bvh, None, ZFrame::RawUe2)).unwrap();
+    assert_eq!(void_region.floor_z_raw(128.0, 128.0, 20.0, 0.0), None);
+
+    // Case 3: More than FLOOR_RAY_MAX_SKIP_HITS (32) stacked undersides above a floor
+    // terminates cleanly and returns None (bounded retry loop guard).
+    let mut stack_verts = Vec::new();
+    let mut stack_indices = Vec::new();
+    for i in 0..35 {
+        let z = -f32::from(i as i16) * 2.0;
+        let b = stack_verts.len() as u32;
+        stack_verts.extend([[0.0, 0.0, z], [256.0, 0.0, z], [256.0, 256.0, z], [0.0, 256.0, z]]);
+        stack_indices.extend([[b, b + 2, b + 1], [b, b + 3, b + 2]]); // CW downward
+    }
+    let fb = stack_verts.len() as u32;
+    stack_verts.extend([
+        [0.0, 0.0, -100.0],
+        [256.0, 0.0, -100.0],
+        [256.0, 256.0, -100.0],
+        [0.0, 256.0, -100.0],
+    ]);
+    stack_indices.extend([[fb, fb + 1, fb + 2], [fb, fb + 2, fb + 3]]); // CCW upward
+    let stack_bvh = make_f32_bvh([0.0, 0.0, -120.0], [256.0, 256.0, 20.0], stack_verts, stack_indices);
+    let stack_region =
+        L2g2Region::from_bytes(&encode_runtime_pack(&stack_bvh, None, ZFrame::RawUe2)).unwrap();
+    assert_eq!(stack_region.floor_z_raw(128.0, 128.0, 10.0, 0.0), None);
+
+    // Case 4: Overhead non-walkable lintel (nz = +1 at z = 60) with a low underside (nz = -0.995
+    // at z = 14) inside sub_top = nm_z + 12 = 20 above actual floor z = 8 (NavMesh at z = 8).
+    // sub_hit MUST skip the underside at z = 14 and resolve z = 8.
+    let sub_verts = vec![
+        // Real floor at z = 8 (+Z)
+        [0.0, 0.0, 8.0],
+        [256.0, 0.0, 8.0],
+        [256.0, 256.0, 8.0],
+        [0.0, 256.0, 8.0],
+        // Low underside inside sub_top at z = 14 (-Z)
+        [0.0, 0.0, 14.0],
+        [256.0, 0.0, 14.0],
+        [256.0, 256.0, 14.0],
+        [0.0, 256.0, 14.0],
+        // Overhead lintel top at z = 60 (+Z, non-walkable DetachedFlat)
+        [0.0, 0.0, 60.0],
+        [256.0, 0.0, 60.0],
+        [256.0, 256.0, 60.0],
+        [0.0, 256.0, 60.0],
+    ];
+    let sub_indices = vec![
+        [0, 1, 2], [0, 2, 3], // floor z = 8
+        [4, 6, 5], [4, 7, 6], // underside z = 14
+        [8, 9, 10], [8, 10, 11], // lintel top z = 60
+    ];
+    let sub_bvh = make_f32_bvh([0.0, 0.0, -32.0], [256.0, 256.0, 128.0], sub_verts, sub_indices);
+    let sub_nm = NavMeshData {
+        rx: 20,
+        ry: 18,
+        cs: 16,
+        ch: 4,
+        flags: 0,
+        max_climb: 20,
+        min_clearance: 46,
+        spatial_grid_side: 1,
+        vertices: vec![
+            NavVertex { x_cell: 0, y_cell: 0, z: 8 },
+            NavVertex { x_cell: 16, y_cell: 0, z: 8 },
+            NavVertex { x_cell: 16, y_cell: 16, z: 8 },
+            NavVertex { x_cell: 0, y_cell: 16, z: 8 },
+        ],
+        poly_vert_offsets: vec![0, 4],
+        poly_verts: vec![0, 1, 2, 3],
+        poly_neighbors: vec![NO_POLY_NEIGHBOR; 4],
+        poly_meta: vec![PolyMeta {
+            surface_tag: SurfaceTag::Walkable as u8,
+            flags: 0,
+            band_id: 0,
+        }],
+        portals: Vec::new(),
+        spatial_offsets: vec![0, 1],
+        spatial_polys: vec![0],
+        band_count: 1,
+        max_layers_observed: 1,
+        max_raw_layers_in_section: 1,
+        layers_dropped: 0,
+        neighbor_links: 0,
+        vertical_portals: 0,
+        seam_portals: 0,
+    };
+    let sub_region =
+        L2g2Region::from_bytes(&encode_runtime_pack(&sub_bvh, Some(&sub_nm), ZFrame::RawUe2))
+            .unwrap();
+    let (sub_fz, sub_tag) = sub_region
+        .floor_z_raw(128.0, 128.0, 8.0, 64.0)
+        .expect("sub_hit under lintel skips underside");
+    assert_eq!(sub_tag, SurfaceTag::Walkable);
+    assert!((sub_fz - 8.0).abs() < 1e-3, "got sub_fz={sub_fz}");
+
+    // Also verify sub_hit fallback when only an underside exists below the lintel.
+    let sub_only_bvh = make_f32_bvh(
+        [0.0, 0.0, -32.0],
+        [256.0, 256.0, 128.0],
+        vec![
+            [0.0, 0.0, 14.0],
+            [256.0, 0.0, 14.0],
+            [256.0, 256.0, 14.0],
+            [0.0, 256.0, 14.0],
+            [0.0, 0.0, 60.0],
+            [256.0, 0.0, 60.0],
+            [256.0, 256.0, 60.0],
+            [0.0, 256.0, 60.0],
+        ],
+        vec![[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7]],
+    );
+    let sub_only_region =
+        L2g2Region::from_bytes(&encode_runtime_pack(&sub_only_bvh, Some(&sub_nm), ZFrame::RawUe2))
+            .unwrap();
+    let (fb_z, fb_tag) = sub_only_region
+        .floor_z_raw(128.0, 128.0, 8.0, 64.0)
+        .expect("lintel fallback to nm_z when sub_hit skips underside");
+    assert_eq!(fb_tag, SurfaceTag::Walkable);
+    assert!((fb_z - 8.0).abs() < 1e-3, "got fb_z={fb_z}");
+
+    // Case 5: Real bridge seam-drop with an underside hanging inside the seam gap above -3000.
+    let bridge_verts = vec![
+        [0.0, 0.0, -3000.0],
+        [256.0, 0.0, -3000.0],
+        [256.0, 256.0, -3000.0],
+        [0.0, 256.0, -3000.0],
+        [0.0, 0.0, -40.0],
+        [256.0, 0.0, -40.0],
+        [256.0, 256.0, -40.0],
+        [0.0, 256.0, -40.0],
+    ];
+    let bridge_bvh = make_f32_bvh(
+        [0.0, 0.0, -3010.0],
+        [256.0, 256.0, 64.0],
+        bridge_verts,
+        vec![[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]],
+    );
+    let bridge_nm = NavMeshData {
+        rx: 20,
+        ry: 18,
+        cs: 16,
+        ch: 4,
+        flags: 0,
+        max_climb: 20,
+        min_clearance: 46,
+        spatial_grid_side: 1,
+        vertices: vec![
+            NavVertex { x_cell: 0, y_cell: 0, z: 0 },
+            NavVertex { x_cell: 16, y_cell: 0, z: 0 },
+            NavVertex { x_cell: 16, y_cell: 16, z: 0 },
+            NavVertex { x_cell: 0, y_cell: 16, z: 0 },
+        ],
+        poly_vert_offsets: vec![0, 4],
+        poly_verts: vec![0, 1, 2, 3],
+        poly_neighbors: vec![NO_POLY_NEIGHBOR; 4],
+        poly_meta: vec![PolyMeta {
+            surface_tag: SurfaceTag::Bridge.as_u8(),
+            flags: 0,
+            band_id: 0,
+        }],
+        portals: Vec::new(),
+        spatial_offsets: vec![0, 1],
+        spatial_polys: vec![0],
+        band_count: 1,
+        max_layers_observed: 1,
+        max_raw_layers_in_section: 1,
+        layers_dropped: 0,
+        neighbor_links: 0,
+        vertical_portals: 0,
+        seam_portals: 0,
+    };
+    let bridge_region =
+        L2g2Region::from_bytes(&encode_runtime_pack(&bridge_bvh, Some(&bridge_nm), ZFrame::RawUe2))
+            .unwrap();
+    let (br_z, br_tag) = bridge_region
+        .floor_z_raw(128.0, 128.0, 0.0, 32.0)
+        .expect("bridge seam drop still snaps back to nm_z");
+    assert_eq!(br_tag, SurfaceTag::Bridge);
+    assert!((br_z - 0.0).abs() < 1e-3, "got br_z={br_z}");
+}
+
+#[test]
+fn floor_z_raw_under_pier_p4280_on_real_17_25_l2g2() {
+    let Some(path) = std::env::var_os("L2G2_TEST_17_25_PATH") else {
+        eprintln!(
+            "skipping floor_z_raw_under_pier_p4280_on_real_17_25_l2g2 (L2G2_TEST_17_25_PATH unset)"
+        );
+        return;
+    };
+    let region = L2g2Region::from_file(&path).expect("load real 17_25.l2g2");
+    for (label, x, y, raw_z) in [
+        ("p4280", -91_725.0_f32, 250_285.0_f32, -3_780.0_f32),
+        ("p4246", -91_723.0_f32, 250_093.0_f32, -3_780.0_f32),
+    ] {
+        let raw_hit = region.raycast_raw([x, y, raw_z], [x, y, raw_z - 500.0]);
+        let (fz, tag) = region
+            .floor_z_raw(x, y, raw_z, 0.0)
+            .unwrap_or_else(|| panic!("{label}: floor_z_raw returned None"));
+        let up_hit = region.raycast_raw([x, y, fz + 0.5], [x, y, fz - 1.0]);
+        eprintln!(
+            "{label} ({x}, {y}, raw={raw_z}): raw_hit={raw_hit:?} -> floor_z_raw=({fz}, {tag:?}), verify_hit={up_hit:?}"
+        );
+        assert!(
+            fz.is_finite() && fz < raw_z,
+            "{label}: expected seabed below raw water surface {raw_z}, got {fz}"
+        );
+        if let Some(h) = up_hit {
+            assert!(
+                h.normal[2] > 0.0,
+                "{label}: floor_z_raw landed on non-upward triangle {:?}",
+                h.normal
+            );
+        }
+    }
+}

@@ -1343,8 +1343,46 @@ fn c4_itemdata_bulk_sync_regressions() {
 #[test]
 fn c4_water_zone_surfaces_and_shaft_bounds_match_c4() {
     use l2_world_data::zones::{point_in_water_zones, WaterZoneShape};
+    let raw_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/World/c4_water_zones.json");
+    let raw_doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&raw_path).expect("read raw c4_water_zones.json"))
+            .expect("parse raw c4_water_zones.json");
+    let raw_rows = raw_doc["zones"].as_array().expect("raw zones array");
     let world = load_world();
+    assert_eq!(raw_rows.len(), 193);
     assert_eq!(world.water_zones.len(), 193);
+    let offset = l2_geodata_core::SERVER_Z_OFFSET.round() as i32;
+    assert_eq!(offset, 26);
+
+    // Every single loaded zone must equal its untouched RawUe2 JSON entry shifted by exactly +26u Z
+    // (preserving id, shape, minX/maxX/minY/maxY, with zero overflow and zero double-shift).
+    for (raw, loaded) in raw_rows.iter().zip(world.water_zones.iter()) {
+        let raw_id = raw["id"].as_i64().unwrap() as i32;
+        let raw_shape = match raw["shape"].as_str().unwrap() {
+            "NPoly" => WaterZoneShape::NPoly,
+            "Cuboid" => WaterZoneShape::Cuboid,
+            other => panic!("unexpected shape {other}"),
+        };
+        let raw_min_x = raw["minX"].as_i64().unwrap() as i32;
+        let raw_max_x = raw["maxX"].as_i64().unwrap() as i32;
+        let raw_min_y = raw["minY"].as_i64().unwrap() as i32;
+        let raw_max_y = raw["maxY"].as_i64().unwrap() as i32;
+        let raw_min_z = raw["minZ"].as_i64().unwrap() as i32;
+        let raw_max_z = raw["maxZ"].as_i64().unwrap() as i32;
+        assert_eq!(loaded.id, raw_id);
+        assert_eq!(loaded.shape, raw_shape);
+        assert_eq!(
+            (loaded.min_x, loaded.max_x, loaded.min_y, loaded.max_y),
+            (raw_min_x, raw_max_x, raw_min_y, raw_max_y)
+        );
+        assert_eq!(
+            (loaded.min_z, loaded.max_z),
+            (raw_min_z + offset, raw_max_z + offset),
+            "zone {} Z frame mismatch",
+            raw_id
+        );
+    }
+
     let npoly_count = world
         .water_zones
         .iter()
@@ -1356,44 +1394,45 @@ fn c4_water_zone_surfaces_and_shaft_bounds_match_c4() {
         .filter(|z| z.shape == WaterZoneShape::Cuboid)
         .count();
     assert_eq!((npoly_count, cuboid_count), (165, 28));
-    // Added 17_26 open ocean and 16_25 north ocean strip (dry land excluded).
-    assert!(point_in_water_zones(&world.water_zones, -81_920, 278_000, -3_780));
-    assert!(point_in_water_zones(&world.water_zones, -126_107, 234_499, -3_780));
-    assert!(!point_in_water_zones(&world.water_zones, -115_744, 235_924, -4_032));
+    // Added 17_26 open ocean and 16_25 north ocean strip (dry land excluded; server Z = -3780 + 26 = -3754).
+    assert!(point_in_water_zones(&world.water_zones, -81_920, 278_000, -3_754));
+    assert!(!point_in_water_zones(&world.water_zones, -81_920, 278_000, -3_753));
+    assert!(point_in_water_zones(&world.water_zones, -126_107, 234_499, -3_754));
+    assert!(!point_in_water_zones(&world.water_zones, -115_744, 235_924, -4_006));
 
-    // Open ocean surface (zone 15000): C4 surface is -3780 (was shifted -30u to -3810).
+    // Open ocean surface (zone 15000): raw JSON stays (-4780, -3780); loaded server Z is (-4754, -3754).
     let z15000 = world.water_zones.iter().find(|z| z.id == 15000).expect("zone 15000");
-    assert_eq!((z15000.min_z, z15000.max_z), (-4780, -3780));
-    assert!(point_in_water_zones(&world.water_zones, -110_000, 110_000, -4780));
-    assert!(!point_in_water_zones(&world.water_zones, -110_000, 110_000, -4781));
-    assert!(point_in_water_zones(&world.water_zones, -110_000, 110_000, -3780));
-    assert!(!point_in_water_zones(&world.water_zones, -110_000, 110_000, -3779));
+    assert_eq!((z15000.min_z, z15000.max_z), (-4754, -3754));
+    assert!(point_in_water_zones(&world.water_zones, -110_000, 110_000, -4754));
+    assert!(!point_in_water_zones(&world.water_zones, -110_000, 110_000, -4755));
+    assert!(point_in_water_zones(&world.water_zones, -110_000, 110_000, -3754));
+    assert!(!point_in_water_zones(&world.water_zones, -110_000, 110_000, -3753));
 
-    // Catacomb entrance water shaft (zone 15024): submerged pool at -3088, dry rim at -3008.
+    // Catacomb entrance water shaft (zone 15024): raw (-5408, -3088) -> server (-5382, -3062).
     let z15024 = world.water_zones.iter().find(|z| z.id == 15024).expect("zone 15024");
-    assert_eq!((z15024.min_z, z15024.max_z), (-5408, -3088));
-    assert!(point_in_water_zones(&world.water_zones, -55_600, 79_100, -5408));
-    assert!(!point_in_water_zones(&world.water_zones, -55_600, 79_100, -5409));
-    assert!(point_in_water_zones(&world.water_zones, -55_600, 79_100, -3088));
-    assert!(!point_in_water_zones(&world.water_zones, -55_600, 79_100, -3087));
-    assert!(!point_in_water_zones(&world.water_zones, -55_600, 79_100, -3008));
+    assert_eq!((z15024.min_z, z15024.max_z), (-5382, -3062));
+    assert!(point_in_water_zones(&world.water_zones, -55_600, 79_100, -5382));
+    assert!(!point_in_water_zones(&world.water_zones, -55_600, 79_100, -5383));
+    assert!(point_in_water_zones(&world.water_zones, -55_600, 79_100, -3062));
+    assert!(!point_in_water_zones(&world.water_zones, -55_600, 79_100, -3061));
+    assert!(!point_in_water_zones(&world.water_zones, -55_600, 79_100, -2982));
 
-    // Catacomb entrance water shaft (zone 15079): submerged pool at -3728, dry rim at -3648.
+    // Catacomb entrance water shaft (zone 15079): raw (-6048, -3728) -> server (-6022, -3702).
     let z15079 = world.water_zones.iter().find(|z| z.id == 15079).expect("zone 15079");
-    assert_eq!((z15079.min_z, z15079.max_z), (-6048, -3728));
-    assert!(point_in_water_zones(&world.water_zones, 39_600, 143_900, -6048));
-    assert!(!point_in_water_zones(&world.water_zones, 39_600, 143_900, -6049));
-    assert!(point_in_water_zones(&world.water_zones, 39_600, 143_900, -3728));
-    assert!(!point_in_water_zones(&world.water_zones, 39_600, 143_900, -3727));
-    assert!(!point_in_water_zones(&world.water_zones, 39_600, 143_900, -3648));
+    assert_eq!((z15079.min_z, z15079.max_z), (-6022, -3702));
+    assert!(point_in_water_zones(&world.water_zones, 39_600, 143_900, -6022));
+    assert!(!point_in_water_zones(&world.water_zones, 39_600, 143_900, -6023));
+    assert!(point_in_water_zones(&world.water_zones, 39_600, 143_900, -3702));
+    assert!(!point_in_water_zones(&world.water_zones, 39_600, 143_900, -3701));
+    assert!(!point_in_water_zones(&world.water_zones, 39_600, 143_900, -3622));
 
-    // Deep shaft floor (zone 15040): covers geodata floor -5664 (old -5660 clipped 4u short).
+    // Deep shaft floor (zone 15040): raw (-5754, -3434) -> server (-5728, -3408).
     let z15040 = world.water_zones.iter().find(|z| z.id == 15040).expect("zone 15040");
-    assert_eq!((z15040.min_z, z15040.max_z), (-5754, -3434));
-    assert!(point_in_water_zones(&world.water_zones, -41_500, 206_300, -5754));
-    assert!(!point_in_water_zones(&world.water_zones, -41_500, 206_300, -5755));
-    assert!(point_in_water_zones(&world.water_zones, -41_500, 206_300, -5664));
-    assert!(point_in_water_zones(&world.water_zones, -41_500, 206_300, -3434));
-    assert!(!point_in_water_zones(&world.water_zones, -41_500, 206_300, -3433));
-    assert!(!point_in_water_zones(&world.water_zones, -41_500, 206_300, -3400));
+    assert_eq!((z15040.min_z, z15040.max_z), (-5728, -3408));
+    assert!(point_in_water_zones(&world.water_zones, -41_500, 206_300, -5728));
+    assert!(!point_in_water_zones(&world.water_zones, -41_500, 206_300, -5729));
+    assert!(point_in_water_zones(&world.water_zones, -41_500, 206_300, -5638));
+    assert!(point_in_water_zones(&world.water_zones, -41_500, 206_300, -3408));
+    assert!(!point_in_water_zones(&world.water_zones, -41_500, 206_300, -3407));
+    assert!(!point_in_water_zones(&world.water_zones, -41_500, 206_300, -3374));
 }

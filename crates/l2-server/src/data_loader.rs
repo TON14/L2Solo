@@ -968,7 +968,10 @@ pub struct LoadedWorldData {
     pub dynamic_world_extra_triggers: HashMap<String, String>,
     /// C4 town and peace-zone polygons (`data/World/c4_town_zones.json`).
     pub zones: l2_world_data::zones::ZoneIndex,
-    /// C4 water zone volumes (`data/World/c4_water_zones.json`).
+    /// C4 water zone volumes loaded from `data/World/c4_water_zones.json` and
+    /// converted from `RawUe2` Z to server standing space (`+26u`, `SERVER_Z_OFFSET`)
+    /// so `.l2j` water comparisons align with `RWV1` and `.l2j` floor Z without
+    /// modifying the raw JSON dataset.
     pub water_zones: Vec<l2_world_data::zones::WaterZone>,
     /// C4 explicit fishing place polygons (`data/World/c4_fishing_places.json`).
     pub fishing_places: Vec<FishingPlace>,
@@ -5497,6 +5500,10 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
     })
 }
 
+/// Loads C4 water-zone volumes from `data/World/c4_water_zones.json` and shifts
+/// `minZ`/`maxZ` from `RawUe2` into server standing space (`+SERVER_Z_OFFSET = +26u`).
+/// The JSON file itself remains untouched in `RawUe2` frame for client/viewer and
+/// conformance oracle parity.
 fn load_water_zones(
     data_dir: &Path,
 ) -> Result<Vec<l2_world_data::zones::WaterZone>, DataLoadError> {
@@ -5509,6 +5516,7 @@ fn load_water_zones(
     let Some(rows) = root.get("zones").and_then(JsonValue::as_array) else {
         return Ok(Vec::new());
     };
+    let server_z_offset = l2_geodata_core::SERVER_Z_OFFSET.round() as i32;
     let mut zones = Vec::with_capacity(rows.len());
     for raw in rows {
         let shape = match raw.get("shape").and_then(JsonValue::as_str) {
@@ -5539,8 +5547,8 @@ fn load_water_zones(
             max_x,
             min_y,
             max_y,
-            min_z,
-            max_z,
+            min_z: min_z.saturating_add(server_z_offset),
+            max_z: max_z.saturating_add(server_z_offset),
         });
     }
     Ok(zones)

@@ -1636,6 +1636,7 @@ pub(super) fn apply_damage_to_player(
                 session.next_drown_tick_ms = None;
             }
             session.liquid_status = l2_geodata_core::LiquidStatus::Dry;
+            session.fall_start_z = None;
             let had_env_mods = (session.env_swamp_move_mul - 1.0).abs() > 1e-6
                 || session.env_mother_tree.is_some();
             session.env_swamp_move_mul = 1.0;

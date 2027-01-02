@@ -18,11 +18,12 @@
 //!   below the previous Z, after the flying/water/boat/vehicle/geodata/water-zone
 //!   guard.
 //!
-//! Native hot-server integration: the immobile + cooldown gates are wired in
-//! `movement.rs`; fall damage and underground snap need a hot-path geodata and
-//! water-zone model (the hot server currently has neither, so `has_geodata` is
-//! false and JS also skips the fall). The exact rational fall model is proved in
-//! `C4Spec.Movement`; f64 rounding and the runtime stat plumbing stay
+//! Native hot-server integration: the immobile + cooldown gates, geodata
+//! floor/wall checks, water-zone/`RWV1` liquid classification, underground snap,
+//! airborne-only `fall_start_z` tracking, and deep-water (`depth >
+//! SWIM_DEPTH_THRESHOLD`, 48.0u) fall-damage immunity are wired live in
+//! `l2-server/src/game_server/movement.rs`. The exact rational fall model is
+//! proved in `C4Spec.Movement`; f64 rounding and the runtime stat plumbing stay
 //! oracle-tested (`oracle-vectors/movement-validate-fall.json`).
 //!
 //! Non-finite fall inputs are sanitized rather than propagated as JavaScript

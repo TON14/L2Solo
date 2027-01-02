@@ -300,7 +300,6 @@ impl GameRuntime {
                 ch.loc_x,
                 ch.loc_y,
                 ch.loc_z,
-                false,
             );
         if !is_dead && !on_boat && !in_water {
             let in_virtual = state.geodata.is_in_virtual_obstacle(ch.loc_x, ch.loc_y);
@@ -353,7 +352,6 @@ impl GameRuntime {
                                 ch.loc_x,
                                 ch.loc_y,
                                 ray_z,
-                                false,
                             ) {
                                 ch.loc_z = super::movement::query_water_surface_height(
                                     &state.geodata,
@@ -362,7 +360,6 @@ impl GameRuntime {
                                     ch.loc_y,
                                     ray_z,
                                     0,
-                                    state.geodata.uses_l2g2_format(),
                                 )
                                 .map_or(ray_z, |sh| sh.floor() as i32);
                             } else if state.geodata.is_walkable_stand_point(ch.loc_x, ch.loc_y, ray_z)
@@ -404,7 +401,6 @@ impl GameRuntime {
                         ch.loc_x,
                         ch.loc_y,
                         ray_z,
-                        false,
                     ) {
                         ch.loc_z = super::movement::query_water_surface_height(
                             &state.geodata,
@@ -413,7 +409,6 @@ impl GameRuntime {
                             ch.loc_y,
                             ray_z,
                             0,
-                            state.geodata.uses_l2g2_format(),
                         )
                         .map_or(ray_z, |sh| sh.floor() as i32);
                     } else if state.geodata.is_walkable_stand_point(ch.loc_x, ch.loc_y, ray_z) {
@@ -567,6 +562,7 @@ impl GameRuntime {
             session.walking = false;
             session.in_water = false;
             session.liquid_status = l2_geodata_core::LiquidStatus::Dry;
+            session.fall_start_z = None;
             session.drown_at_ms = None;
             session.next_drown_tick_ms = None;
             for (self_id, level, passive) in skills {
