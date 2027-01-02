@@ -628,9 +628,11 @@ impl L2g2Region {
 
     /// Finds floor Z and [`SurfaceTag`] at `(x, y)` probing downward from `hint_raw_z + max_probe_up`.
     ///
-    /// If the first BVH hit is a non-walkable overhead surface (`Roof` / `DetachedFlat`)
-    /// well above `hint_raw_z` (`> +12u`), prefers a closer walkable `NavMesh` polygon
-    /// directly beneath it so low doorway lintels/ceilings never mask the real floor.
+    /// Falls back to a containing walkable `NavMesh` polygon near `hint_raw_z` when:
+    /// - the first BVH hit is a non-walkable overhead surface (`Roof` / `DetachedFlat`)
+    ///   well above `hint_raw_z` (`> +12u`), preventing low lintels from masking the floor, or
+    /// - the point vertical BVH ray slips through a narrow seam (e.g. bridge deck edge)
+    ///   and strikes terrain far below (`< nm_z - NAVMESH_SURFACE_Z_TOL_UE2`).
     pub fn floor_z_raw(
         &self,
         x: f32,
@@ -643,16 +645,17 @@ impl L2g2Region {
         let max_drop = (top_z - self.bvh.origin_min[2] + 32.0).max(2000.0);
         if let Some(hit) = self.bvh.raycast([x, y, top_z], [0.0, 0.0, -1.0], 0.0, max_drop) {
             let tag = self.classify_hit_point(hit);
-            if !tag.is_walkable()
-                && hit.point[2] > hint_raw_z + 12.0
-                && let Some(nm) = &self.navmesh
+            if let Some(nm) = &self.navmesh
                 && let Some(pid) =
                     nm.find_poly_containing_xy_near_z([x, y, hint_raw_z], probe_up.max(32.0))
                 && let Ok(nm_tag) = SurfaceTag::from_u8(nm.poly_meta[pid as usize].surface_tag)
                 && nm_tag.is_walkable()
             {
                 let nm_z = nm.poly_z_at_xy(pid, x, y);
-                if (nm_z - hint_raw_z).abs() < (hit.point[2] - hint_raw_z).abs() {
+                if !tag.is_walkable()
+                    && hit.point[2] > hint_raw_z + 12.0
+                    && (nm_z - hint_raw_z).abs() < (hit.point[2] - hint_raw_z).abs()
+                {
                     let sub_top = (nm_z + 12.0).min(hit.point[2] - 0.5);
                     if sub_top > self.bvh.origin_min[2]
                         && let Some(sub_hit) = self.bvh.raycast(
@@ -665,6 +668,9 @@ impl L2g2Region {
                     {
                         return Some((sub_hit.point[2], nm_tag));
                     }
+                    return Some((nm_z, nm_tag));
+                }
+                if hit.point[2] < nm_z - NAVMESH_SURFACE_Z_TOL_UE2 {
                     return Some((nm_z, nm_tag));
                 }
             }

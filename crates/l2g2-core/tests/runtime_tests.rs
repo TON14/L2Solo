@@ -873,6 +873,118 @@ fn floor_z_skips_overhead_lintel_and_walk_ignores_own_step_floor() {
 }
 
 #[test]
+fn floor_z_raw_does_not_drop_through_bridge_bvh_seam() {
+    // Deep valley floor at z=-3000 plus a narrow split bridge deck at z=0 leaving
+    // a BVH ray gap around x=128 (mimicking Aden bridge seam drop over deep terrain).
+    let origin_min = [0.0f32, 0.0, -3000.0];
+    let aabb_max = [256.0f32, 256.0, 128.0];
+    let (scale, inv_scale) = BvhData::compute_region_scaling(origin_min, aabb_max);
+    let verts = vec![
+        // Deep floor (-3000)
+        [0.0, 0.0, -3000.0],
+        [256.0, 0.0, -3000.0],
+        [256.0, 256.0, -3000.0],
+        [0.0, 256.0, -3000.0],
+        // Bridge left slab x=[0..124]
+        [0.0, 0.0, 0.0],
+        [124.0, 0.0, 0.0],
+        [124.0, 256.0, 0.0],
+        [0.0, 256.0, 0.0],
+        // Bridge right slab x=[132..256] (8u seam gap around x=128)
+        [132.0, 0.0, 0.0],
+        [256.0, 0.0, 0.0],
+        [256.0, 256.0, 0.0],
+        [132.0, 256.0, 0.0],
+    ];
+    let indices = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7], [8, 9, 10], [8, 10, 11]];
+    let bvh = BvhData {
+        origin_min,
+        aabb_max,
+        scale,
+        inv_scale,
+        max_quant_error_ue2: 0.0,
+        max_depth: 0,
+        nodes: BvhNodes::F32(vec![BvhNodeF32 {
+            min: origin_min,
+            max: aabb_max,
+            first_or_right: 0,
+            count: indices.len() as u32,
+        }]),
+        vertices: BvhVertices::F32(verts),
+        indices,
+        tri_meta: None,
+        raw_vertex_count: 18,
+    };
+    let nm = NavMeshData {
+        rx: 20,
+        ry: 18,
+        cs: 16,
+        ch: 4,
+        flags: 0,
+        max_climb: 20,
+        min_clearance: 46,
+        spatial_grid_side: 1,
+        vertices: vec![
+            // Poly 0: continuous Bridge deck covering [0..256] at z=0
+            NavVertex { x_cell: 0, y_cell: 0, z: 0 },
+            NavVertex { x_cell: 16, y_cell: 0, z: 0 },
+            NavVertex { x_cell: 16, y_cell: 16, z: 0 },
+            NavVertex { x_cell: 0, y_cell: 16, z: 0 },
+            // Poly 1: deep valley floor at z=-3000
+            NavVertex { x_cell: 0, y_cell: 0, z: -3000 },
+            NavVertex { x_cell: 16, y_cell: 0, z: -3000 },
+            NavVertex { x_cell: 16, y_cell: 16, z: -3000 },
+            NavVertex { x_cell: 0, y_cell: 16, z: -3000 },
+        ],
+        poly_vert_offsets: vec![0, 4, 8],
+        poly_verts: vec![0, 1, 2, 3, 4, 5, 6, 7],
+        poly_neighbors: vec![NO_POLY_NEIGHBOR; 8],
+        poly_meta: vec![
+            PolyMeta {
+                surface_tag: SurfaceTag::Bridge.as_u8(),
+                flags: 0,
+                band_id: 0,
+            },
+            PolyMeta {
+                surface_tag: SurfaceTag::Walkable.as_u8(),
+                flags: 0,
+                band_id: 1,
+            },
+        ],
+        portals: Vec::new(),
+        spatial_offsets: vec![0, 2],
+        spatial_polys: vec![0, 1],
+        band_count: 2,
+        max_layers_observed: 2,
+        max_raw_layers_in_section: 2,
+        layers_dropped: 0,
+        neighbor_links: 0,
+        vertical_portals: 0,
+        seam_portals: 0,
+    };
+    let region =
+        L2g2Region::from_bytes(&encode_runtime_pack(&bvh, Some(&nm), ZFrame::RawUe2)).unwrap();
+
+    // At the bridge seam x=128, raw BVH ray hits -3000, yet floor_z_raw stays on the Bridge at z=0.
+    let raw_hit = region
+        .raycast_raw([128.0, 128.0, 32.0], [128.0, 128.0, -3100.0])
+        .expect("raw ray hits deep floor through seam");
+    assert!((raw_hit.point[2] - (-3000.0)).abs() < 1.0);
+    let (fz, tag) = region
+        .floor_z_raw(128.0, 128.0, 0.0, 32.0)
+        .expect("bridge floor");
+    assert_eq!(tag, SurfaceTag::Bridge);
+    assert!((fz - 0.0).abs() < 1.0, "must not drop through bridge seam, got {fz}");
+
+    // Negative control: querying near the deep valley floor still returns z=-3000.
+    let (low_z, low_tag) = region
+        .floor_z_raw(128.0, 128.0, -3000.0, 32.0)
+        .expect("deep floor");
+    assert_eq!(low_tag, SurfaceTag::Walkable);
+    assert!((low_z - (-3000.0)).abs() < 1.0, "deep query got {low_z}");
+}
+
+#[test]
 fn hot_bvh_traversal_is_zero_alloc_by_construction() {
     // Under `#![forbid(unsafe_code)]`, `#[global_allocator]` is disallowed; verify the
     // hot BVH traversal implementation directly contains zero heap-allocating constructs.

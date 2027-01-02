@@ -770,6 +770,42 @@ fn l2g2_find_path_detours_around_closed_dynamic_door_and_blocks_when_sealed() {
         "sealed room with both doors closed must return None"
     );
 
+    // 4b. Stale-barrier / re-open: clearing door mask restores path immediately (no stale cache).
+    let p_reopened = backend
+        .find_path(start, goal, 512, &world, open)
+        .expect("re-opening previously sealed doors must restore valid path");
+    assert_eq!(p_reopened.first().copied(), Some(start));
+    assert_eq!(p_reopened.last().copied(), Some(goal));
+    assert_no_blocked_segment(&world, &p_reopened, open);
+
+    // 4c. Mixed multi-door corridor: Garden of Eva door seals south while clan-hall door seals north.
+    world
+        .set_garden_of_eva_doors(vec![[380.0, 512.0, -200.0, 388.0, 768.0, 200.0]])
+        .expect("register GoE south door");
+    let mixed_sealed = DynamicBarriers {
+        garden_closed: true,
+        siege_masks: &[],
+        clan_hall_closed_mask: 1u128 << 0,
+    };
+    assert_eq!(
+        backend.find_path(start, goal, 512, &world, mixed_sealed),
+        None,
+        "mixed clan-hall north + GoE south closed must seal both corridors"
+    );
+    let goe_only = DynamicBarriers {
+        garden_closed: true,
+        siege_masks: &[],
+        clan_hall_closed_mask: 0,
+    };
+    let p_mixed_detour = backend
+        .find_path(start, goal, 512, &world, goe_only)
+        .expect("GoE closed south must detour via open north corridor");
+    assert!(
+        p_mixed_detour.iter().any(|p| p.1 <= 256),
+        "expected north detour when GoE seals south, got {p_mixed_detour:?}"
+    );
+    assert_no_blocked_segment(&world, &p_mixed_detour, goe_only);
+
     // 5. Virtual obstacle blocking north corridor while both doors are open -> detours south.
     world
         .set_region_obstacles(
@@ -787,6 +823,84 @@ fn l2g2_find_path_detours_around_closed_dynamic_door_and_blocks_when_sealed() {
         .expect("virtual obstacle on north corridor must detour south");
     assert!(p_obs.iter().any(|p| p.1 >= 512), "expected south detour, got {p_obs:?}");
     assert_no_blocked_segment(&world, &p_obs, open);
+    world.clear_obstacles();
+}
+
+#[test]
+fn l2g2_find_path_avoids_static_border_wall_at_seam() {
+    let build_with_optional_border_wall = |rx: u8, ry: u8, wall_at_max_x: bool| -> Arc<L2g2Region> {
+        let ox = ((i32::from(rx) - 20) * 32_768) as f32;
+        let oy = ((i32::from(ry) - 18) * 32_768) as f32;
+        let mut tris = quad_tris(ox, oy, ox + 32_768.0, oy + 32_768.0, 0.0).to_vec();
+        if wall_at_max_x {
+            // Solid static wall right along the shared border x=32768 blocking y=12000..20000.
+            let wx = ox + 32_768.0;
+            tris.push([[wx, 12_000.0, -50.0], [wx, 20_000.0, -50.0], [wx, 20_000.0, 200.0]]);
+            tris.push([[wx, 12_000.0, -50.0], [wx, 20_000.0, 200.0], [wx, 12_000.0, 200.0]]);
+        }
+        let mut quads = Vec::new();
+        let mut pid_map = [[0u32; 2]; 2];
+        for (cx, col) in pid_map.iter_mut().enumerate() {
+            for (cy, slot) in col.iter_mut().enumerate() {
+                *slot = quads.len() as u32;
+                let x0 = cx as u16 * 1024;
+                let y0 = cy as u16 * 1024;
+                quads.push((x0, y0, x0 + 1024, y0 + 1024, 0i16, SurfaceTag::Walkable));
+            }
+        }
+        let mut nm = build_navmesh_with_quads(rx, ry, &quads);
+        let mut links = 0usize;
+        for cx in 0..2 {
+            for cy in 0..2 {
+                let pid = pid_map[cx][cy];
+                let base = nm.poly_vert_offsets[pid as usize] as usize;
+                if cy > 0 {
+                    nm.poly_neighbors[base] = pid_map[cx][cy - 1];
+                    links += 1;
+                }
+                if cx + 1 < 2 {
+                    nm.poly_neighbors[base + 1] = pid_map[cx + 1][cy];
+                    links += 1;
+                }
+                if cy + 1 < 2 {
+                    nm.poly_neighbors[base + 2] = pid_map[cx][cy + 1];
+                    links += 1;
+                }
+                if cx > 0 {
+                    nm.poly_neighbors[base + 3] = pid_map[cx - 1][cy];
+                    links += 1;
+                }
+            }
+        }
+        nm.neighbor_links = links;
+        Arc::new(L2g2Region::from_bytes(&build_region_bytes(rx, ry, tris, Some(nm))).unwrap())
+    };
+
+    let mut backend = L2g2Backend::new();
+    backend.register_shared_region(20, 18, build_with_optional_border_wall(20, 18, true));
+    backend.register_shared_region(21, 18, build_with_optional_border_wall(21, 18, false));
+    let world = GeodataWorld::new();
+    let z = SERVER_Z_OFFSET.round() as i32;
+    let path = backend
+        .find_path((16_384, 16_384, z), (49_152, 16_384, z), 2_048, &world, empty_barriers())
+        .expect("must detour around static border wall via open seam section");
+    assert_eq!(path.first().copied(), Some((16_384, 16_384, z)));
+    assert_eq!(path.last().copied(), Some((49_152, 16_384, z)));
+    // Every segment crossing x=32768 must avoid the static wall span y=12000..20000.
+    let mut crossed_seam = false;
+    for w in path.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if (a.0 < 32_768 && b.0 >= 32_768) || (b.0 < 32_768 && a.0 >= 32_768) {
+            crossed_seam = true;
+            let t = f64::from(32_768 - a.0) / f64::from(b.0 - a.0);
+            let y_cross = f64::from(a.1) + f64::from(b.1 - a.1) * t;
+            assert!(
+                !(12_000.0..=20_000.0).contains(&y_cross),
+                "seam crossing y={y_cross} penetrated static border wall: {a:?}->{b:?}"
+            );
+        }
+    }
+    assert!(crossed_seam, "expected path to cross x=32768 seam: {path:?}");
 }
 
 #[test]

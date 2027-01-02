@@ -5549,6 +5549,13 @@ mod barrier_zone_audit_tests {
         bad_qerr["regions"][0]["maxQuantErr"] = json!(0.75);
         let mut missing_metrics = make_v2();
         missing_metrics.as_object_mut().unwrap().remove("metrics");
+        let mut bad_disk_size = make_v2();
+        let wrong_len = sample_bytes.len() as u64 + 7;
+        bad_disk_size["totalBytes"] = json!(wrong_len);
+        bad_disk_size["regions"][0]["bytes"] = json!(wrong_len);
+        let mut missing_disk_file = make_v2();
+        missing_disk_file["regions"][0]["region"] = json!("21_22");
+        missing_disk_file["regions"][0]["file"] = json!("21_22.l2g2");
         for (label, doc) in [
             ("bad_format", bad_format),
             ("bad_version", bad_version),
@@ -5563,6 +5570,8 @@ mod barrier_zone_audit_tests {
             ("bad_file", bad_file),
             ("bad_qerr", bad_qerr),
             ("missing_metrics", missing_metrics),
+            ("bad_disk_size", bad_disk_size),
+            ("missing_disk_file", missing_disk_file),
         ] {
             let res = l2g2_manifest(&json!({
                 "inputs": { "manifest": doc, "verifyDir": tmp_dir.to_string_lossy() },
@@ -5570,6 +5579,52 @@ mod barrier_zone_audit_tests {
             }));
             assert!(matches!(res, Outcome::Fail(_)), "expected Fail for {label}, got {res:?}");
         }
+        let size_err = l2g2_manifest(&json!({
+            "inputs": {
+                "manifest": {
+                    "schemaVersion": 2,
+                    "format": "L2G2",
+                    "profile": "c4-l2g2-hybrid-v1.0",
+                    "regionCount": 1,
+                    "totalBytes": wrong_len,
+                    "hasSpanGrid": false,
+                    "excludedRegions": ["15_21"],
+                    "metrics": {
+                        "spanGridCount": 0,
+                        "maxQuantErr": 0.49,
+                        "totalLayersDropped": 0,
+                        "totalPolys": 120,
+                        "totalVerts": 240,
+                        "totalRuntimeRamBytes": 4096,
+                        "buildWallSeconds": 1.25,
+                        "peakVmHwmKib": 65536,
+                        "bvhVertexModeCounts": { "global_u16": 1 },
+                        "bvhNodeModeCounts": { "u16": 1 },
+                        "tileLocalFallbackRegions": []
+                    },
+                    "regions": [{
+                        "region": "20_22",
+                        "file": "20_22.l2g2",
+                        "bytes": wrong_len,
+                        "sha256": sample_sha,
+                        "hasSpanGrid": false,
+                        "polyCount": 120,
+                        "vertCount": 240,
+                        "maxQuantErr": 0.49,
+                        "bvhEncoding": "global_u16+u16",
+                        "bvhVertexMode": "global_u16",
+                        "bvhNodeMode": "u16",
+                        "layersDropped": 0
+                    }]
+                },
+                "verifyDir": tmp_dir.to_string_lossy()
+            },
+            "expected": { "schemaVersion": 2 }
+        }));
+        assert!(
+            matches!(&size_err, Outcome::Fail(msg) if msg.contains("byte size mismatch")),
+            "expected byte size mismatch message, got {size_err:?}"
+        );
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -980,15 +980,29 @@ impl NativeGeodata {
         to: (i32, i32, i32),
     ) -> bool {
         let mut all_loaded = true;
+        let mut prev: Option<(i32, i32)> = None;
         for (rx, ry, _, _) in collect_crossed_regions(
             f64::from(from.0),
             f64::from(from.1),
             f64::from(to.0),
             f64::from(to.1),
         ) {
+            if let Some((prx, pry)) = prev
+                && rx != prx
+                && ry != pry
+            {
+                // Ensure both cardinal corner neighbors so cardinal-only
+                // multi-region stitching can bridge exact diagonal corner crossings.
+                let a = self.ensure_l2g2_region_inner(prx, ry, false);
+                let b = self.ensure_l2g2_region_inner(rx, pry, false);
+                if !a && !b {
+                    all_loaded = false;
+                }
+            }
             if !self.ensure_l2g2_region_inner(rx, ry, false) {
                 all_loaded = false;
             }
+            prev = Some((rx, ry));
         }
         all_loaded
     }
@@ -2838,5 +2852,180 @@ mod tests {
         }
         done.store(true, Ordering::Relaxed);
         reader.join().expect("reader thread");
+    }
+
+    #[test]
+    fn ensure_l2g2_regions_along_loads_diagonal_corner_neighbors_for_stitching() {
+        let dir = std::env::temp_dir().join(format!(
+            "l2_geo_diag_corner_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::create_dir_all(&dir);
+
+        let crc32 = |bytes: &[u8]| -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        };
+        let write_flat_l2g2 = |rx: u8, ry: u8| {
+            let ox = ((i32::from(rx) - 20) * 32_768) as f32;
+            let oy = ((i32::from(ry) - 18) * 32_768) as f32;
+            let tris = [
+                [[ox, oy, 0.0f32], [ox + 32_768.0, oy, 0.0], [ox + 32_768.0, oy + 32_768.0, 0.0]],
+                [[ox, oy, 0.0f32], [ox + 32_768.0, oy + 32_768.0, 0.0], [ox, oy + 32_768.0, 0.0]],
+            ];
+            let min_b = [ox, oy, 0.0f32];
+            let max_b = [ox + 32_768.0, oy + 32_768.0, 0.0f32];
+            let mut bvh = Vec::new();
+            bvh.extend_from_slice(&6u32.to_le_bytes());
+            bvh.extend_from_slice(&2u32.to_le_bytes());
+            bvh.extend_from_slice(&1u32.to_le_bytes());
+            bvh.extend_from_slice(&(0x02u32 | 0x04u32).to_le_bytes());
+            for c in min_b {
+                bvh.extend_from_slice(&c.to_le_bytes());
+            }
+            for c in max_b {
+                bvh.extend_from_slice(&c.to_le_bytes());
+            }
+            bvh.extend_from_slice(&0.0f32.to_le_bytes());
+            bvh.extend_from_slice(&0u32.to_le_bytes());
+            for tri in tris {
+                for p in tri {
+                    for c in p {
+                        bvh.extend_from_slice(&c.to_le_bytes());
+                    }
+                }
+            }
+            for i in 0..6u32 {
+                bvh.extend_from_slice(&i.to_le_bytes());
+            }
+            for c in min_b {
+                bvh.extend_from_slice(&c.to_le_bytes());
+            }
+            for c in max_b {
+                bvh.extend_from_slice(&c.to_le_bytes());
+            }
+            bvh.extend_from_slice(&0u32.to_le_bytes());
+            bvh.extend_from_slice(&2u32.to_le_bytes());
+
+            let mut nm = Vec::new();
+            nm.extend_from_slice(b"RNM1");
+            nm.extend_from_slice(&[1, rx, ry, 16, 4, 0]);
+            nm.extend_from_slice(&20u16.to_le_bytes());
+            nm.extend_from_slice(&46u16.to_le_bytes());
+            nm.extend_from_slice(&1u16.to_le_bytes());
+            nm.extend_from_slice(&4u32.to_le_bytes());
+            nm.extend_from_slice(&1u32.to_le_bytes());
+            nm.extend_from_slice(&4u32.to_le_bytes());
+            nm.extend_from_slice(&0u32.to_le_bytes());
+            nm.extend_from_slice(&1u32.to_le_bytes());
+            nm.extend_from_slice(&1u32.to_le_bytes());
+            nm.extend_from_slice(&1u32.to_le_bytes());
+            nm.extend_from_slice(&0u32.to_le_bytes());
+            nm.extend_from_slice(&1u32.to_le_bytes());
+            for (vx, vy) in [(0u16, 0u16), (2048, 0), (2048, 2048), (0, 2048)] {
+                nm.extend_from_slice(&vx.to_le_bytes());
+                nm.extend_from_slice(&vy.to_le_bytes());
+                nm.extend_from_slice(&0i16.to_le_bytes());
+            }
+            nm.extend_from_slice(&0u32.to_le_bytes());
+            nm.extend_from_slice(&4u32.to_le_bytes());
+            for i in 0..4u32 {
+                nm.extend_from_slice(&i.to_le_bytes());
+            }
+            for _ in 0..4 {
+                nm.extend_from_slice(&u32::MAX.to_le_bytes());
+            }
+            nm.extend_from_slice(&[0u8, 0, 0, 0]);
+            nm.extend_from_slice(&0u32.to_le_bytes());
+            nm.extend_from_slice(&1u32.to_le_bytes());
+            nm.extend_from_slice(&0u32.to_le_bytes());
+
+            let sections = [(0x0002u16, 1u16, bvh), (0x0003u16, 1u16, nm)];
+            let dir_end = 64 + sections.len() * 24;
+            let mut cursor = dir_end;
+            let mut entries = Vec::new();
+            for (kind, flags, payload) in &sections {
+                let off = (cursor + 7) & !7;
+                entries.push((*kind, *flags, crc32(payload), off as u64, payload.len() as u32));
+                cursor = off + payload.len();
+            }
+            let mut out = vec![0u8; cursor];
+            for (e, (_, _, payload)) in entries.iter().zip(sections.iter()) {
+                let s = e.3 as usize;
+                out[s..s + payload.len()].copy_from_slice(payload);
+            }
+            let payload_crc = crc32(&out[dir_end..]);
+            for (i, e) in entries.iter().enumerate() {
+                let p = 64 + i * 24;
+                out[p..p + 2].copy_from_slice(&e.0.to_le_bytes());
+                out[p + 2..p + 4].copy_from_slice(&e.1.to_le_bytes());
+                out[p + 4..p + 8].copy_from_slice(&e.2.to_le_bytes());
+                out[p + 8..p + 16].copy_from_slice(&e.3.to_le_bytes());
+                out[p + 16..p + 20].copy_from_slice(&e.4.to_le_bytes());
+                out[p + 20..p + 24].copy_from_slice(&e.4.to_le_bytes());
+            }
+            out[0..4].copy_from_slice(b"L2G2");
+            out[4..6].copy_from_slice(&1u16.to_le_bytes());
+            out[6..8].copy_from_slice(&0u16.to_le_bytes());
+            out[10] = rx;
+            out[11] = ry;
+            out[14] = 16;
+            out[15] = 4;
+            out[16..18].copy_from_slice(&4500u16.to_le_bytes());
+            out[18..20].copy_from_slice(&46u16.to_le_bytes());
+            out[20..22].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+            out[28..32].copy_from_slice(&payload_crc.to_le_bytes());
+            let total_len = out.len() as u64;
+            out[32..40].copy_from_slice(&total_len.to_le_bytes());
+            let wx = (i32::from(rx) - 20) * 32_768;
+            let wy = (i32::from(ry) - 18) * 32_768;
+            out[40..44].copy_from_slice(&wx.to_le_bytes());
+            out[44..48].copy_from_slice(&wy.to_le_bytes());
+            out[48..52].copy_from_slice(&0i32.to_le_bytes());
+            out[52..56].copy_from_slice(&1u32.to_le_bytes());
+            let hcrc = crc32(&out[0..64]);
+            out[24..28].copy_from_slice(&hcrc.to_le_bytes());
+            fs::write(dir.join(format!("{rx}_{ry}.l2g2")), out).unwrap();
+        };
+
+        write_flat_l2g2(20, 18);
+        write_flat_l2g2(21, 18);
+        write_flat_l2g2(21, 19);
+
+        let mut geo = NativeGeodata::new_with_format(dir.clone(), GeodataFormat::L2g2);
+        // Seal the exact diagonal corner (32768, 32768) with an east-west door leaf
+        // perpendicular to the diagonal walk so cardinal corner neighbor (21, 18) must stitch.
+        geo.hydrate_garden_of_eva_barriers(
+            vec![[32_700.0, 32_764.0, -200.0, 32_836.0, 32_772.0, 200.0]],
+            true,
+        );
+        let crossed = collect_crossed_regions(16_384.0, 16_384.0, 49_152.0, 49_152.0);
+        assert_eq!(crossed.len(), 2, "sanity: exact corner diagonal yields only 2 entries");
+
+        let path = geo
+            .find_path((16_384, 16_384, 26), (49_152, 49_152, 26))
+            .expect("diagonal corner path must lazy-load (21,18) and stitch");
+        assert_eq!(path.first().copied(), Some((16_384, 16_384, 26)));
+        assert_eq!(path.last().copied(), Some((49_152, 49_152, 26)));
+        assert!(geo.l2g2_loaded.contains(&(21, 18)), "cardinal corner neighbor 21_18 must load");
+        assert!(
+            path.iter().any(|p| p.0 >= 32_768 && p.1 < 32_768),
+            "expected stitched detour through (21, 18), got {path:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -795,6 +795,46 @@ impl L2g2Backend {
             if !reached {
                 return (false, stop_i);
             }
+            // Bridge the `+-0.5u` tile-inset gap against `region`'s BVH so thin static
+            // walls sitting right on a region border cannot be slipped through.
+            if crossed.len() > 1 {
+                let probe_h = (self.min_walk_clearance * 0.5).clamp(4.0, 24.0);
+                let pad_t = (1.5 / seg_len).min(0.25);
+                if idx + 1 < crossed.len() {
+                    let s0 = (t1 - pad_t).max(0.0);
+                    let s1 = (t1 + pad_t).min(1.0);
+                    let a = [
+                        (fx + (tx - fx) * s0) as f32,
+                        (fy + (ty - fy) * s0) as f32,
+                        (fz + (tz - fz) * s0) as f32 + probe_h,
+                    ];
+                    let b = [
+                        (fx + (tx - fx) * s1) as f32,
+                        (fy + (ty - fy) * s1) as f32,
+                        (fz + (tz - fz) * s1) as f32 + probe_h,
+                    ];
+                    if region.raycast_server(a, b).is_some() {
+                        return (false, stop_i);
+                    }
+                }
+                if idx > 0 {
+                    let s0 = (t0 - pad_t).max(0.0);
+                    let s1 = (t0 + pad_t).min(1.0);
+                    let a = [
+                        (fx + (tx - fx) * s0) as f32,
+                        (fy + (ty - fy) * s0) as f32,
+                        (fz + (tz - fz) * s0) as f32 + probe_h,
+                    ];
+                    let b = [
+                        (fx + (tx - fx) * s1) as f32,
+                        (fy + (ty - fy) * s1) as f32,
+                        (fz + (tz - fz) * s1) as f32 + probe_h,
+                    ];
+                    if region.raycast_server(a, b).is_some() {
+                        return (false, last_ok);
+                    }
+                }
+            }
             last_ok = stop_i;
         }
         (true, to)
@@ -1264,6 +1304,32 @@ impl L2g2Backend {
             let p0 = [p0_x, p0_y, z0];
             let p1 = [p1_x, p1_y, z1];
             if edge_blocked(p0, p1) {
+                continue;
+            }
+            // Reject static border walls, thin seam lips, or unwalkable drops
+            // across the `32u` crossing between `p0` and `p1`.
+            let z_mid = (z0 + z1) * 0.5;
+            let d = if max_edge_0 { 0.5_f32 } else { -0.5_f32 };
+            let (edge0, edge1) = if axis == 0 {
+                ([border_w - d, along, z_mid], [border_w + d, along, z_mid])
+            } else {
+                ([along, border_w - d, z_mid], [along, border_w + d, z_mid])
+            };
+            if !r0
+                .walk_straight_end_server(p0, edge0, self.min_walk_clearance)
+                .0
+                || !r1
+                    .walk_straight_end_server(edge1, p1, self.min_walk_clearance)
+                    .0
+            {
+                continue;
+            }
+            let probe_h = (self.min_walk_clearance * 0.5).clamp(4.0, 24.0);
+            let ray_a = [p0[0], p0[1], p0[2] + probe_h];
+            let ray_b = [p1[0], p1[1], p1[2] + probe_h];
+            if r0.raycast_server(ray_a, ray_b).is_some()
+                || r1.raycast_server(ray_a, ray_b).is_some()
+            {
                 continue;
             }
             portals.push((along, p0, p1));
