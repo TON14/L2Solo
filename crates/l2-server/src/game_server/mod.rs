@@ -504,8 +504,11 @@ struct ConnSession {
     pending_appear: Option<teleport::PendingTeleportArrival>,
     /// True once `EnterWorld` finishes until the client sends its initial `Appearing` (`0x30`).
     awaiting_initial_appear: bool,
-    /// Whether the player is currently submerged inside a C4 water zone.
+    /// Whether the player is currently submerged/swimming inside a C4 water zone
+    /// (synchronized to `liquid_status.is_swimming()`).
     in_water: bool,
+    /// Current hysteresis-tracked liquid state (`Dry`/`Wading`/`SurfaceSwim`/`Submerged`).
+    liquid_status: l2_geodata_core::LiquidStatus,
     /// Wall-clock deadline when the current underwater breath gauge expires.
     drown_at_ms: Option<u64>,
     /// Wall-clock deadline for the next 1 Hz drowning damage tick.
@@ -630,6 +633,7 @@ impl ConnSession {
             pending_appear: None,
             awaiting_initial_appear: false,
             in_water: false,
+            liquid_status: l2_geodata_core::LiquidStatus::Dry,
             drown_at_ms: None,
             next_drown_tick_ms: None,
             env_swamp_move_mul: 1.0,

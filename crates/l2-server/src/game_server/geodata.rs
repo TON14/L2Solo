@@ -1097,12 +1097,6 @@ impl NativeGeodata {
         self.has_l2g2_water_volumes(x, y)
     }
 
-    /// Lazy-loading variant of [`Self::is_in_static_water`] for `&mut self` callers.
-    pub(super) fn is_in_static_water_lazy(&mut self, x: i32, y: i32, z: i32) -> bool {
-        self.ensure_water_region_for(x, y);
-        self.is_in_static_water(x, y, z)
-    }
-
     /// Returns `true` if the region covering `(x, y)` currently has a loaded `.l2g2`
     /// region with an `RWV1` water-volume section (`0x0004`).
     pub(super) fn has_l2g2_water_volumes(&self, x: i32, y: i32) -> bool {
@@ -1149,6 +1143,399 @@ impl NativeGeodata {
             .water_volumes()?
             .water_volume_at_with_band(x as f32, y as f32, z_raw, surface_band)?;
         Some(f64::from(surface_raw + l2_geodata_core::SERVER_Z_OFFSET))
+    }
+
+    /// Queries the `.l2g2` `RWV1` water column in server coordinates for region `(x, y, z)`.
+    /// Returns `None` on pure `.l2j` mode, `.l2j` fallback regions, or when no `RWV1` volume matches.
+    pub(super) fn water_column(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<l2_geodata_core::WaterColumn> {
+        if self.format != GeodataFormat::L2g2 {
+            return None;
+        }
+        self.ensure_water_region_for(x, y);
+        self.l2g2.water_column_server(x, y, z)
+    }
+
+    /// Probes a short forward step from water onto walkable dry ground/dock strictly
+    /// above the starting `RWV1` water surface (excluding virtual obstacles).
+    pub(super) fn forward_dock_probe(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        max_probe_dist: f32,
+    ) -> Option<(i32, i32, i32)> {
+        if self.format != GeodataFormat::L2g2 {
+            return None;
+        }
+        let _ = self.ensure_hybrid_regions_along(from, to);
+        let hit = self
+            .l2g2
+            .forward_dock_probe_server(from, to, max_probe_dist)?;
+        (!self.world.is_in_virtual_obstacle(hit.0, hit.1)).then_some(hit)
+    }
+
+    /// Traces a 3D wyvern flight step through `STATIC_LOS_BVH`, 3D dynamic barriers,
+    /// and `RWV1` water-skim clamping via `PM_SlideMove`.
+    ///
+    /// Returns `None` only in pure `.l2j`/`AbShadow` mode. In `L2g2` mode:
+    /// - When every crossed region is `.l2g2`, delegates directly to
+    ///   `L2g2Backend::slide_move_wyvern_server`.
+    /// - When the start region is truly missing (neither `.l2g2` nor `.l2j`), or any
+    ///   crossed region is missing while `fail_closed_missing_regions()` is enabled,
+    ///   fails closed with `WyvernDenyReason::MissingRegion`.
+    /// - Across hybrid `.l2g2 <-> .l2j` or loaded `.l2j` fallback regions, enforces
+    ///   3D dynamic barriers, sweeps every `.l2g2` sub-segment through
+    ///   `slide_move_wyvern_server` (preserving `.l2g2` walls/`RWV1` water-skim), and
+    ///   enforces `.l2j` ceiling and static-water skim checks on `.l2j` sub-segments.
+    pub(super) fn slide_move_wyvern(
+        &mut self,
+        start: (i32, i32, i32),
+        end: (i32, i32, i32),
+        radius: f32,
+    ) -> Option<l2_geodata_core::WyvernFlightResult> {
+        if self.format != GeodataFormat::L2g2 {
+            return None;
+        }
+        let t0 = self.perf_start();
+        let start_f = [start.0 as f32, start.1 as f32, start.2 as f32];
+        let fail_closed = self.world.fail_closed_missing_regions();
+        let (garden_closed, siege_masks, clan_hall_closed_mask) = self.barrier_snapshot();
+        let barriers = DynamicBarriers {
+            garden_closed,
+            siege_masks: &siege_masks,
+            clan_hall_closed_mask,
+        };
+        let crossed = collect_crossed_regions(
+            f64::from(start.0),
+            f64::from(start.1),
+            f64::from(end.0),
+            f64::from(end.1),
+        );
+        let mut modes: Vec<(i32, i32, f64, f64, Option<bool>)> = Vec::with_capacity(crossed.len());
+        let mut any_l2g2 = false;
+        let mut any_l2j = false;
+        let mut any_missing = false;
+        for (rx, ry, s0, s1) in crossed {
+            let mode = self.ensure_hybrid_region(rx, ry);
+            match mode {
+                Some(true) => any_l2g2 = true,
+                Some(false) => any_l2j = true,
+                None => any_missing = true,
+            }
+            modes.push((rx, ry, s0, s1, mode));
+        }
+        let start_mode = modes.first().and_then(|m| m.4);
+        let res = if any_l2g2 && !any_l2j && !any_missing {
+            self.l2g2
+                .slide_move_wyvern_server(start, end, radius, &self.world, barriers)
+        } else if start_mode.is_none() || (any_missing && fail_closed) {
+            l2_geodata_core::WyvernFlightResult {
+                end: start_f,
+                blocked: true,
+                bumped_planes: 0,
+                hit_water_skim: false,
+                denied_reason: Some(l2_geodata_core::WyvernDenyReason::MissingRegion),
+            }
+        } else {
+            self.hybrid_slide_move_wyvern_inner(start, end, radius, &modes, barriers)
+        };
+        self.record_perf_since(t0);
+        Some(res)
+    }
+
+    fn hybrid_slide_move_wyvern_inner(
+        &self,
+        start: (i32, i32, i32),
+        end: (i32, i32, i32),
+        radius: f32,
+        modes: &[(i32, i32, f64, f64, Option<bool>)],
+        barriers: DynamicBarriers<'_>,
+    ) -> l2_geodata_core::WyvernFlightResult {
+        let start_f = [start.0 as f32, start.1 as f32, start.2 as f32];
+        if !radius.is_finite() || radius < 0.0 {
+            return l2_geodata_core::WyvernFlightResult {
+                end: start_f,
+                blocked: true,
+                bumped_planes: 0,
+                hit_water_skim: false,
+                denied_reason: Some(l2_geodata_core::WyvernDenyReason::InvalidInput),
+            };
+        }
+        if self.world.dynamic_barriers_block_segment(
+            f64::from(start.0),
+            f64::from(start.1),
+            f64::from(start.2),
+            f64::from(end.0),
+            f64::from(end.1),
+            f64::from(end.2),
+            barriers,
+            false,
+        ) {
+            return l2_geodata_core::WyvernFlightResult {
+                end: start_f,
+                blocked: true,
+                bumped_planes: 0,
+                hit_water_skim: false,
+                denied_reason: Some(l2_geodata_core::WyvernDenyReason::DynamicBarrier),
+            };
+        }
+        let clamp_to_region = |pt: (i32, i32, i32), rx: i32, ry: i32| -> (i32, i32, i32) {
+            let rx_min = (rx - l2_geodata_core::REGION_OFFSET_X) * 32_768;
+            let ry_min = (ry - l2_geodata_core::REGION_OFFSET_Y) * 32_768;
+            (
+                pt.0.clamp(rx_min, rx_min + 32_767),
+                pt.1.clamp(ry_min, ry_min + 32_767),
+                pt.2,
+            )
+        };
+        let lerp_pt = |t: f64| -> (i32, i32, i32) {
+            (
+                (f64::from(start.0) + f64::from(end.0 - start.0) * t).round() as i32,
+                (f64::from(start.1) + f64::from(end.1 - start.1) * t).round() as i32,
+                (f64::from(start.2) + f64::from(end.2 - start.2) * t).round() as i32,
+            )
+        };
+        let skim_clearance = radius.max(l2_geodata_core::WYVERN_WATER_SKIM_CLEARANCE_U);
+        let ceil = l2_geodata_core::WYVERN_MIN_FLY_CEILING_U.round() as i32;
+        let mut last_safe = start;
+        let mut bumped_planes = 0u8;
+        let mut hit_water_skim = false;
+
+        for (i, &(rx, ry, t0, t1, mode)) in modes.iter().enumerate() {
+            let raw_s = if i == 0 { start } else { lerp_pt(t0) };
+            let raw_e = if i + 1 == modes.len() { end } else { lerp_pt(t1) };
+            let sub_start = clamp_to_region(raw_s, rx, ry);
+            let sub_end = clamp_to_region(raw_e, rx, ry);
+
+            match mode {
+                Some(true) => {
+                    let sub_res = self.l2g2.slide_move_wyvern_server(
+                        sub_start,
+                        sub_end,
+                        radius,
+                        &self.world,
+                        barriers,
+                    );
+                    bumped_planes = bumped_planes.saturating_add(sub_res.bumped_planes);
+                    hit_water_skim |= sub_res.hit_water_skim;
+                    if let Some(reason) = sub_res.denied_reason {
+                        let out_end = if i == 0 {
+                            sub_res.end
+                        } else {
+                            [last_safe.0 as f32, last_safe.1 as f32, last_safe.2 as f32]
+                        };
+                        return l2_geodata_core::WyvernFlightResult {
+                            end: out_end,
+                            blocked: true,
+                            bumped_planes,
+                            hit_water_skim,
+                            denied_reason: Some(reason),
+                        };
+                    }
+                    if sub_res.blocked {
+                        return l2_geodata_core::WyvernFlightResult {
+                            end: sub_res.end,
+                            blocked: true,
+                            bumped_planes,
+                            hit_water_skim,
+                            denied_reason: None,
+                        };
+                    }
+                    last_safe = sub_end;
+                }
+                Some(false) => {
+                    if let Some(res) =
+                        self.l2j_static_water_skim(sub_start, sub_end, skim_clearance, bumped_planes)
+                    {
+                        return res;
+                    }
+                    if i + 1 == modes.len()
+                        && self
+                            .world
+                            .has_ceiling_within(sub_end.0, sub_end.1, sub_end.2, ceil)
+                            == Some(true)
+                    {
+                        return l2_geodata_core::WyvernFlightResult {
+                            end: [last_safe.0 as f32, last_safe.1 as f32, last_safe.2 as f32],
+                            blocked: true,
+                            bumped_planes,
+                            hit_water_skim,
+                            denied_reason: Some(l2_geodata_core::WyvernDenyReason::SkyOccluded),
+                        };
+                    }
+                    last_safe = sub_end;
+                }
+                None => {
+                    last_safe = sub_end;
+                }
+            }
+        }
+        l2_geodata_core::WyvernFlightResult {
+            end: [end.0 as f32, end.1 as f32, end.2 as f32],
+            blocked: false,
+            bumped_planes,
+            hit_water_skim,
+            denied_reason: None,
+        }
+    }
+
+    fn l2j_static_water_skim(
+        &self,
+        sub_start: (i32, i32, i32),
+        sub_end: (i32, i32, i32),
+        skim_clearance: f32,
+        bumped_planes: u8,
+    ) -> Option<l2_geodata_core::WyvernFlightResult> {
+        let p0 = [sub_start.0 as f32, sub_start.1 as f32, sub_start.2 as f32];
+        let p1 = [sub_end.0 as f32, sub_end.1 as f32, sub_end.2 as f32];
+        let d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+        let seg_len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let steps = ((seg_len / 64.0).ceil() as usize).clamp(1, 256);
+        let dry_above = |x: i32, y: i32, z: i32, max_z: f32| {
+            self.world.floor_z(x, y, z).is_some_and(|fz| {
+                let fz_f = f64::from(fz);
+                let surf = f64::from(max_z);
+                fz_f > surf && fz_f - surf <= l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z
+            })
+        };
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let px = (p0[0] + d[0] * t).round() as i32;
+            let py = (p0[1] + d[1] * t).round() as i32;
+            let pz = (p0[2] + d[2] * t).round() as i32;
+            let Some((min_z, max_z)) = self.world.static_water_bounds_at(px, py) else {
+                continue;
+            };
+            let surf = f32::from(max_z);
+            if dry_above(px, py, pz, surf) {
+                continue;
+            }
+            let skim_z = surf + skim_clearance;
+            if s == 0 && p0[2] <= surf && pz >= i32::from(min_z) && !dry_above(px, py, pz, surf) {
+                return Some(l2_geodata_core::WyvernFlightResult {
+                    end: p0,
+                    blocked: true,
+                    bumped_planes,
+                    hit_water_skim: true,
+                    denied_reason: Some(l2_geodata_core::WyvernDenyReason::WaterSubmerged),
+                });
+            }
+            if p0[2] <= skim_z && d[2] < -1e-4 {
+                return Some(l2_geodata_core::WyvernFlightResult {
+                    end: p0,
+                    blocked: true,
+                    bumped_planes: bumped_planes.saturating_add(1),
+                    hit_water_skim: true,
+                    denied_reason: None,
+                });
+            }
+            if p0[2] > skim_z && p1[2] < skim_z {
+                let t_hit = ((p0[2] - skim_z) / (p0[2] - p1[2])).clamp(0.0, 1.0);
+                return Some(l2_geodata_core::WyvernFlightResult {
+                    end: [
+                        p0[0] + d[0] * t_hit,
+                        p0[1] + d[1] * t_hit,
+                        skim_z,
+                    ],
+                    blocked: true,
+                    bumped_planes: bumped_planes.saturating_add(1),
+                    hit_water_skim: true,
+                    denied_reason: None,
+                });
+            }
+        }
+        None
+    }
+
+    /// Queries honest `RNM1` `SkyOccluded` flag near `(x, y, z)` when available.
+    #[allow(dead_code)]
+    pub(super) fn is_sky_occluded(&mut self, x: i32, y: i32, z: i32) -> Option<bool> {
+        if self.format != GeodataFormat::L2g2 {
+            return None;
+        }
+        let rx = l2_geodata_core::region_x_of(x);
+        let ry = l2_geodata_core::region_y_of(y);
+        let _ = self.ensure_hybrid_region(rx, ry);
+        self.l2g2.is_sky_occluded_server(x, y, z)
+    }
+
+    /// Returns `true` when wyvern flight/mounting is permitted at `(x, y, z)`.
+    ///
+    /// In `L2g2` mode, delegates to `L2g2Backend::can_fly_at_server` for `.l2g2` and
+    /// missing regions (preserving `fail_closed_missing_regions`), and checks
+    /// `has_ceiling_within(WYVERN_MIN_FLY_CEILING_U)` on `.l2j` fallback regions.
+    /// In pure `.l2j` mode, checks ceiling on loaded regions and fails open when
+    /// no region file is loaded (matching legacy `.l2j` behavior).
+    pub(super) fn can_fly_at(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let rx = l2_geodata_core::region_x_of(x);
+        let ry = l2_geodata_core::region_y_of(y);
+        let ceil = l2_geodata_core::WYVERN_MIN_FLY_CEILING_U.round() as i32;
+        match self.format {
+            GeodataFormat::L2g2 => match self.ensure_hybrid_region(rx, ry) {
+                Some(true) | None => self.l2g2.can_fly_at_server(x, y, z),
+                Some(false) => !self.world.has_ceiling_within(x, y, z, ceil).unwrap_or(false),
+            },
+            GeodataFormat::L2j | GeodataFormat::AbShadow => {
+                if !self.ensure_region_inner(rx, ry, false) {
+                    return true;
+                }
+                !self.world.has_ceiling_within(x, y, z, ceil).unwrap_or(false)
+            }
+        }
+    }
+
+    /// Casts a downward ray from `(x, y, z)` up to `max_drop` units to locate an
+    /// upward-facing landing surface (`normal[2] > 0.5` on `.l2g2`; `floor_z <= z`
+    /// within `max_drop` on `.l2j`).
+    #[allow(dead_code)]
+    pub(super) fn ground_z_raycast(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        max_drop: f32,
+    ) -> Option<i32> {
+        if !max_drop.is_finite() || max_drop <= 0.0 {
+            return None;
+        }
+        let t0 = self.perf_start();
+        let rx = l2_geodata_core::region_x_of(x);
+        let ry = l2_geodata_core::region_y_of(y);
+        let out = match self.format {
+            GeodataFormat::L2g2 => match self.ensure_hybrid_region(rx, ry) {
+                Some(true) => self
+                    .l2g2
+                    .ground_z_raycast_server(x, y, z, max_drop)
+                    .and_then(|(gz, _)| {
+                        let gz_f = f64::from(gz);
+                        gz_f.is_finite().then(|| {
+                            gz_f.round()
+                                .clamp(f64::from(i32::MIN), f64::from(i32::MAX))
+                                as i32
+                        })
+                    }),
+                Some(false) => self
+                    .world
+                    .floor_z(x, y, z)
+                    .filter(|&fz| fz <= z && f64::from(z) - f64::from(fz) <= f64::from(max_drop)),
+                None => None,
+            },
+            GeodataFormat::L2j | GeodataFormat::AbShadow => {
+                if !self.ensure_region_inner(rx, ry, false) {
+                    None
+                } else {
+                    self.world
+                        .floor_z(x, y, z)
+                        .filter(|&fz| fz <= z && f64::from(z) - f64::from(fz) <= f64::from(max_drop))
+                }
+            }
+        };
+        self.record_perf_since(t0);
+        out
     }
 
     /// Returns the floor Z of an already-loaded `.l2j` region at `(x, y, z)`
@@ -3072,7 +3459,6 @@ impl NativeGeodata {
     }
 
     /// Returns static water zone bounds `(min_z, max_z)` stamped at exact `(x, y)`, if any.
-    #[cfg(test)]
     pub(super) fn static_water_bounds_at(&self, x: i32, y: i32) -> Option<(i16, i16)> {
         self.world.static_water_bounds_at(x, y)
     }
@@ -4908,5 +5294,175 @@ mod tests {
         assert!(!geo.loaded.contains(&(20, 18)));
         assert!(!geo.world.has_loaded_region(500, 500));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hybrid_slide_move_wyvern_handles_l2j_crossing_l2g2_wall_and_missing_region() {
+        let crc32 = |bytes: &[u8]| -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        };
+        // Build region (17, 25) [`x=-98304..-65537`, `y=229376..262143`] as `.l2g2`
+        // with a vertical wall at x=-98200, y in [240000..241000], raw z in [-4000..-3000].
+        let tris = [
+            [[-98_200.0f32, 240_000.0, -4_000.0], [-98_200.0, 241_000.0, -4_000.0], [-98_200.0, 241_000.0, -3_000.0]],
+            [[-98_200.0f32, 240_000.0, -4_000.0], [-98_200.0, 241_000.0, -3_000.0], [-98_200.0, 240_000.0, -3_000.0]],
+        ];
+        let min_b = [-98_200.0f32, 240_000.0, -4_000.0];
+        let max_b = [-98_200.0f32, 241_000.0, -3_000.0];
+        let mut bvh = Vec::new();
+        bvh.extend_from_slice(&6u32.to_le_bytes());
+        bvh.extend_from_slice(&2u32.to_le_bytes());
+        bvh.extend_from_slice(&1u32.to_le_bytes());
+        bvh.extend_from_slice(&(0x02u32 | 0x04u32).to_le_bytes());
+        for c in min_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in max_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0.0f32.to_le_bytes());
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        for tri in &tris {
+            for p in tri {
+                for c in p {
+                    bvh.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        for i in 0..6u32 {
+            bvh.extend_from_slice(&i.to_le_bytes());
+        }
+        for c in min_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in max_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        bvh.extend_from_slice(&2u32.to_le_bytes());
+        let dir_end = 64 + 24;
+        let off = (dir_end + 7) & !7;
+        let mut reg_bytes = vec![0u8; off + bvh.len()];
+        reg_bytes[off..off + bvh.len()].copy_from_slice(&bvh);
+        let payload_crc = crc32(&reg_bytes[dir_end..]);
+        reg_bytes[64..66].copy_from_slice(&0x0002u16.to_le_bytes());
+        reg_bytes[66..68].copy_from_slice(&1u16.to_le_bytes());
+        reg_bytes[68..72].copy_from_slice(&crc32(&bvh).to_le_bytes());
+        reg_bytes[72..80].copy_from_slice(&(off as u64).to_le_bytes());
+        reg_bytes[80..84].copy_from_slice(&(bvh.len() as u32).to_le_bytes());
+        reg_bytes[84..88].copy_from_slice(&(bvh.len() as u32).to_le_bytes());
+        reg_bytes[0..4].copy_from_slice(b"L2G2");
+        reg_bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+        reg_bytes[10] = 17;
+        reg_bytes[11] = 25;
+        reg_bytes[14] = 16;
+        reg_bytes[15] = 2;
+        reg_bytes[16..18].copy_from_slice(&4500u16.to_le_bytes());
+        reg_bytes[18..20].copy_from_slice(&46u16.to_le_bytes());
+        reg_bytes[20..22].copy_from_slice(&1u16.to_le_bytes());
+        reg_bytes[28..32].copy_from_slice(&payload_crc.to_le_bytes());
+        let total_len = reg_bytes.len() as u64;
+        reg_bytes[32..40].copy_from_slice(&total_len.to_le_bytes());
+        reg_bytes[40..44].copy_from_slice(&(-98_304i32).to_le_bytes());
+        reg_bytes[44..48].copy_from_slice(&229_376i32.to_le_bytes());
+        reg_bytes[48..52].copy_from_slice(&(-4_000i32).to_le_bytes());
+        reg_bytes[52..56].copy_from_slice(&1u32.to_le_bytes());
+        let hcrc = crc32(&reg_bytes[0..64]);
+        reg_bytes[24..28].copy_from_slice(&hcrc.to_le_bytes());
+
+        let mut geo = NativeGeodata::new_with_format(PathBuf::new(), GeodataFormat::L2g2);
+        let reg = Arc::new(L2g2Region::from_bytes(&reg_bytes).expect("decode synthetic 17_25"));
+        geo.register_test_l2g2_region(17, 25, reg);
+
+        // Loaded `.l2j` neighbor (16, 25) [`x=-131072..-98305`, `y=229376..262143`], flat seabed -4656,
+        // stamped static water [-4780, -3780] covering x in [-100000..-99000], y in [240000..241000].
+        let zb = (-4_656i16).to_le_bytes();
+        geo.register_test_region(16, 25, vec![0i32; 65_536], vec![0u8, zb[0], zb[1]])
+            .unwrap();
+        let _ = geo.stamp_water_zone_static_fields(&[l2_world_data::zones::WaterZone {
+            id: 42,
+            shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+            min_x: -100_000,
+            max_x: -99_000,
+            min_y: 240_000,
+            max_y: 241_000,
+            min_z: -4_780,
+            max_z: -3_780,
+        }]);
+        let r = l2_geodata_core::WYVERN_CAPSULE_RADIUS_U;
+
+        // (a) Flight inside loaded `.l2j` (16, 25) succeeds in open sky (no MissingRegion freeze!).
+        let l2j_open = geo
+            .slide_move_wyvern((-98_500, 240_500, -3_400), (-98_800, 240_500, -3_400), r)
+            .expect("L2g2 mode returns Some");
+        assert_eq!(l2j_open.denied_reason, None);
+        assert!(!l2j_open.blocked);
+        assert_eq!(l2j_open.end, [-98_800.0, 240_500.0, -3_400.0]);
+
+        // (b1) Open-air crossing 17_25.l2g2 -> 16_25.l2j succeeds and next step inside 16_25.l2j succeeds.
+        let cross_ok = geo
+            .slide_move_wyvern((-98_250, 242_000, -3_400), (-98_450, 242_000, -3_400), r)
+            .expect("cross result");
+        assert_eq!(cross_ok.denied_reason, None);
+        assert!(!cross_ok.blocked);
+        assert_eq!(cross_ok.end, [-98_450.0, 242_000.0, -3_400.0]);
+        let follow_ok = geo
+            .slide_move_wyvern((-98_450, 242_000, -3_400), (-98_700, 242_000, -3_400), r)
+            .expect("follow-up in .l2j");
+        assert_eq!(follow_ok.denied_reason, None);
+        assert!(!follow_ok.blocked);
+        assert_eq!(follow_ok.end, [-98_700.0, 242_000.0, -3_400.0]);
+
+        // (b2) Crossing 17_25.l2g2 -> 16_25.l2j through wall on 17_25.l2g2 side clamps before x=-98200.
+        let cross_wall = geo
+            .slide_move_wyvern((-98_100, 240_500, -3_400), (-98_500, 240_500, -3_400), r)
+            .expect("wall clamp on .l2g2 side");
+        assert_eq!(cross_wall.denied_reason, None);
+        assert!(cross_wall.blocked);
+        assert!(
+            cross_wall.end[0] >= -98_175.0,
+            "expected clamp east of x=-98200 + R, got {:?}",
+            cross_wall.end
+        );
+
+        // (b3) Diving into `.l2j` static water (-3780) clamps onto skim plane (>= -3780 + 30 = -3750).
+        let l2j_skim = geo
+            .slide_move_wyvern((-99_500, 240_500, -3_500), (-99_500, 240_500, -3_900), r)
+            .expect("static water skim on .l2j");
+        assert_eq!(l2j_skim.denied_reason, None);
+        assert!(l2j_skim.blocked && l2j_skim.hit_water_skim);
+        assert!(
+            l2j_skim.end[2] >= -3_751.0,
+            "expected .l2j water skim >= -3750, got {:?}",
+            l2j_skim.end
+        );
+
+        // (c) Truly missing region (15, 25) fails closed with MissingRegion (both start=None and fail_closed cross).
+        let miss_start = geo
+            .slide_move_wyvern((-132_000, 240_500, -3_400), (-132_200, 240_500, -3_400), r)
+            .expect("missing start result");
+        assert_eq!(
+            miss_start.denied_reason,
+            Some(l2_geodata_core::WyvernDenyReason::MissingRegion)
+        );
+        geo.set_fail_closed_missing_regions(true);
+        let miss_cross = geo
+            .slide_move_wyvern((-131_000, 240_500, -3_400), (-131_200, 240_500, -3_400), r)
+            .expect("missing cross fail-closed result");
+        assert_eq!(
+            miss_cross.denied_reason,
+            Some(l2_geodata_core::WyvernDenyReason::MissingRegion)
+        );
     }
 }

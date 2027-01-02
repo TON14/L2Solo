@@ -4621,11 +4621,13 @@ fn validate_siege_skill_target_with_seal_range(
         return Ok((door.x, door.y, door.z, 25.0));
     }
     if skill_id == HEADQUARTERS as u32 || skill_id == ADVANCED_HEADQUARTERS as u32 {
-        let on_dry_ground = !l2_world_data::zones::point_in_water_zones(
+        let on_dry_ground = !super::movement::is_point_in_water(
+            &mut state.geodata,
             &world_data.water_zones,
             px.round() as i32,
             py.round() as i32,
             pz.round() as i32,
+            false,
         );
         let (in_hq_field, in_no_hq_area) = match castle_hq_zones(castle_id) {
             Some((hq_field, no_hq)) => (
@@ -4797,11 +4799,13 @@ pub(super) fn apply_siege_skill_landing(
             f64::from(psnap.z),
         )
         .ok_or("You are not participating in an active siege.")?;
-        let on_dry_ground = !l2_world_data::zones::point_in_water_zones(
+        let on_dry_ground = !super::movement::is_point_in_water(
+            &mut state.geodata,
             &world_data.water_zones,
             psnap.x.round() as i32,
             psnap.y.round() as i32,
             psnap.z.round() as i32,
+            false,
         );
         place_siege_hq(
             world_data,
@@ -5692,10 +5696,7 @@ pub(super) fn resolve_wyvern_dismount_landing(
     });
     let outcome = match pos {
         Some((x, y, z)) => state.geodata.safe_dismount_landing(x, y, z),
-        None => super::geodata::DismountOutcome::Allow {
-            z: 0.0,
-            tag: super::geodata::SurfaceTag::Walkable,
-        },
+        None => super::geodata::DismountOutcome::Deny,
     };
     Some(WyvernDismountPlan {
         char_id,
@@ -5774,7 +5775,18 @@ pub(super) fn try_dismount_wyvern_with_refresh(
     let (relocate_to, snap_allow_to) = match plan.outcome {
         super::geodata::DismountOutcome::Allow { z, .. } => {
             let snap = plan.pos.and_then(|(px, py, pz)| {
-                let gz = super::f64_to_i32(f64::from(z.round()));
+                let mut gz = super::f64_to_i32(f64::from(z.round()));
+                if pz - gz > 128
+                    && let Some(ray_z) = state.geodata.ground_z_raycast(
+                        px,
+                        py,
+                        pz,
+                        l2_geodata_core::WYVERN_DISMOUNT_RAY_MAX_DROP_U,
+                    )
+                    && (ray_z - gz).abs() > 16
+                {
+                    gz = ray_z;
+                }
                 ((gz - pz).abs() > 16).then_some((px, py, gz))
             });
             (None, snap)
@@ -5840,6 +5852,14 @@ pub(super) fn try_dismount_wyvern_with_refresh(
     } else if let Some((rx, ry, rz)) = snap_allow_to {
         let val_pkt = super::encode_validate_location(plan.char_id as i32, rx, ry, rz, plan.head);
         super::broadcast_to_player_and_viewers(state, conn_id, &val_pkt, outbound);
+    }
+    if relocate_to.is_none()
+        && let Some((world_data, _)) = refresh
+        && let Some((fx, fy, fz)) = snap_allow_to.or(plan.pos)
+    {
+        super::movement::sync_water_state(
+            world_data, state, conn_id, fx, fy, fz, now_ms, outbound,
+        );
     }
     WyvernDismountResult::Dismounted
 }
@@ -7226,6 +7246,27 @@ pub(super) fn chamberlain_bypass(
                 crystal_count,
             ) {
                 castle_service_fail(state, conn_id, npc_obj, msg, outbound);
+                return;
+            }
+            let can_fly_here = state
+                .hot_world
+                .get_entity(char_id as u32)
+                .map(|snap| {
+                    (
+                        super::f64_to_i32(f64::from(snap.x)),
+                        super::f64_to_i32(f64::from(snap.y)),
+                        super::f64_to_i32(f64::from(snap.z)),
+                    )
+                })
+                .is_some_and(|(px, py, pz)| state.geodata.can_fly_at(px, py, pz));
+            if !can_fly_here {
+                castle_service_fail(
+                    state,
+                    conn_id,
+                    npc_obj,
+                    "You cannot summon or ride a Wyvern indoors or where flight is restricted.",
+                    outbound,
+                );
                 return;
             }
             let consume_res = runtime.store.lock().map_err(|_| {
@@ -12280,5 +12321,154 @@ pub(super) mod tests {
         assert_eq!(state.geodata.floor_z(128, 128, 26), None);
         assert!(state.geodata.shadow_stats().floor_z_mismatches >= 1);
         assert!(state.geodata.shadow_stats().samples.len() <= l2_geodata_core::SHADOW_SAMPLE_CAP);
+    }
+
+    #[test]
+    fn wyvern_missing_entity_fails_closed_and_indoor_mount_rejected() {
+        let (tmp, runtime) = setup_clan_runtime("wyvern_fail_closed_and_indoor_mount");
+        let mut state = runtime.state.lock().unwrap();
+        let owner_id =
+            spawn_clan_player(&runtime, &mut state, 1, "headless-wyv-fc", "HeadlessWyvFc", 60);
+        let now = state.epoch_now_ms();
+        let owner_clan = {
+            let mut st = runtime.store.lock().unwrap();
+            let c1 = st.create_clan("headless-wyv-fc-clan", owner_id).unwrap();
+            st.set_clan_level(c1.id, 4).unwrap();
+            c1.id
+        };
+        let bugle_id = {
+            let db = rusqlite::Connection::open(tmp.0.join("world.sqlite")).unwrap();
+            db.execute(
+                "INSERT INTO items (characterId, selfId, name, amount, enchant, equipped, slot) \
+                 VALUES (?1, 4422, 'Wind Strider Bugle', 1, 0, 0, 0)",
+                rusqlite::params![owner_id],
+            )
+            .unwrap();
+            let bugle = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO items (characterId, selfId, name, amount, enchant, equipped, slot) \
+                 VALUES (?1, ?2, 'Crystal: B-Grade', 10, 0, 0, 0)",
+                rusqlite::params![owner_id, i64::from(WYVERN_MOUNT_CRYSTAL_ID)],
+            )
+            .unwrap();
+            bugle
+        };
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .save_pet_data(&crate::persistence::PetDataRecord {
+                object_id: bugle_id,
+                npc_id: 12526,
+                level: 55,
+                exp: 19_617_231,
+                sp: 0,
+                hp: 1321.0,
+                mp: 1138.0,
+                fed: 4000,
+                dead: false,
+                lost_exp: 0,
+                name: "Strider".to_string(),
+                inventory: Vec::new(),
+            })
+            .unwrap();
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = owner_clan;
+        state.sim.config.sieges.enabled = true;
+        state.sim.sieges.push(CastleState {
+            id: 1,
+            name: "Gludio".to_string(),
+            owner_clan_id: Some(owner_clan),
+            attacker_clan_id: None,
+            registrations: Vec::new(),
+            active: true,
+            starts_at: now - 10_000,
+            ends_at: now + 3_600_000,
+            lead_ms: 0,
+            interval_ms: 14 * 86_400_000,
+            duration_ms: 3_600_000,
+            score: 0.0,
+            tax_percent: 0,
+            treasury: 0,
+            route: None,
+            route_requested: false,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+        });
+
+        // 1. Indoor/low-ceiling region (floor at z=0, ceiling at z=100 < 160u): mount rejected without consuming crystals.
+        let mut tris = make_quad_tris(0.0, 0.0, 512.0, 512.0, 0.0).to_vec();
+        tris.extend(make_quad_tris(0.0, 0.0, 512.0, 512.0, 100.0));
+        let quads = [(0u16, 0u16, 32u16, 32u16, 0i16, 0u8)];
+        state.geodata = super::super::geodata::NativeGeodata::new_with_format(
+            tmp.0.join("empty_geo"),
+            super::super::geodata::GeodataFormat::L2g2,
+        );
+        state
+            .geodata
+            .register_test_l2g2_region(20, 18, build_synthetic_server_l2g2(20, 18, &tris, &quads, 0));
+        let _ = state.hot_world.set_position(owner_id as u32, 128.0, 128.0, 26.0);
+        spawn_talk_npc_at(&runtime, &mut state, 1_900_062, 8162, 130.0, 130.0, 26.0);
+        set_active_talk(&mut state, 1, 1_900_062, 8162);
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.mount_npc_id = 12526;
+            s.mounted_pet_control_item_id = Some(bugle_id);
+        }
+        let mut out = Vec::new();
+        chamberlain_bypass(
+            &runtime,
+            &mut state,
+            1,
+            &["castle-chamberlain", "wyvern_mount"],
+            &mut out,
+        );
+        assert_eq!(
+            state.sessions[&1].mount_npc_id, 12526,
+            "indoor/low-ceiling Wyvern mount must be rejected"
+        );
+        let crystals_left: i64 = runtime
+            .store
+            .lock()
+            .unwrap()
+            .character_by_id(owner_id)
+            .unwrap()
+            .items
+            .iter()
+            .filter(|it| it.self_id == WYVERN_MOUNT_CRYSTAL_ID)
+            .map(|it| it.amount)
+            .sum();
+        assert_eq!(crystals_left, 10, "rejected indoor mount must not consume crystals");
+
+        // 2. Missing entity in hot_world: resolve_wyvern_dismount_landing returns Deny (never Allow { z: 0.0 }),
+        //    and force_dismount_if_mounted_with_store returns None (never Some((0, 0, 0))).
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.mount_npc_id = WYVERN_NPC_ID;
+            if let Some(a) = s.actor.as_mut() {
+                a.mount_npc_id = WYVERN_NPC_ID;
+            }
+        }
+        state.hot_world.remove_entity(owner_id as u32);
+        let plan = resolve_wyvern_dismount_landing(&mut state, 1).expect("mounted plan");
+        assert_eq!(plan.pos, None);
+        assert_eq!(
+            plan.outcome,
+            super::super::geodata::DismountOutcome::Deny,
+            "missing entity pos must fail closed to Deny"
+        );
+        out.clear();
+        assert_eq!(
+            super::super::summon::force_dismount_if_mounted_with_store(
+                Some(&runtime.store),
+                &mut state,
+                1,
+                &mut out,
+            ),
+            None,
+            "missing entity death dismount must return None, never (0, 0, 0)"
+        );
+        assert_eq!(state.sessions[&1].mount_npc_id, 0);
+        assert!(extract_opcodes(&out, 1).contains(&0x86));
     }
 }

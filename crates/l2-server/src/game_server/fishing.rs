@@ -67,8 +67,16 @@ fn maybe_spawn_fishing_monster(
     let (mut sx, mut sy, mut sz) = (x.saturating_add(40), y, z);
     if state.geodata.is_in_virtual_obstacle(sx, sy) || state.geodata.has_region_for(sx, sy) {
         let gz = state.geodata.floor_z(sx, sy, sz).unwrap_or(sz);
+        let allow_hybrid_bridge = state.geodata.uses_l2g2_format();
         if state.geodata.is_in_virtual_obstacle(sx, sy)
-            || state.geodata.is_in_static_water(sx, sy, gz)
+            || super::movement::is_point_in_water(
+                &mut state.geodata,
+                &world_data.water_zones,
+                sx,
+                sy,
+                gz,
+                allow_hybrid_bridge,
+            )
             || !state.geodata.is_walkable_stand_point(sx, sy, gz)
         {
             if let Some((nx, ny, nz)) = state.geodata.nearest_walkable_point(sx, sy, gz) {
@@ -297,12 +305,9 @@ fn resolve_fishing_cast_point(
 ) -> Option<(i32, i32, i32)> {
     let zones = &world_data.water_zones;
     let origin_loaded = geo.has_region_for(x, y);
-    let caster_submerged = if geo.has_l2g2_water_volumes(x, y) {
-        geo.l2g2_water_surface_height_with_band(x, y, z, 0.0)
-            .is_some()
-    } else {
-        point_in_water_zones(zones, x, y, z) || geo.is_in_static_water(x, y, z)
-    };
+    let allow_hybrid_bridge = geo.uses_l2g2_format();
+    let caster_submerged =
+        super::movement::is_point_in_water(geo, zones, x, y, z, allow_hybrid_bridge);
     if caster_submerged {
         return None;
     }
@@ -317,15 +322,16 @@ fn resolve_fishing_cast_point(
             let mut found_surface: Option<i32> = None;
             for dz in [0, -64, -96, -128, -160] {
                 let zp = z.saturating_add(dz);
-                if geo.has_l2g2_water_volumes(px, py) {
-                    if let Some(sh) = geo.l2g2_water_surface_height_with_band(px, py, zp, 0.0) {
-                        found_surface = Some(sh.floor() as i32);
-                        break;
-                    }
-                } else if let Some(sh) =
-                    l2_world_data::zones::water_zone_surface_with_band(zones, px, py, zp, 0)
-                {
-                    found_surface = Some(sh);
+                if let Some(sh) = super::movement::query_water_surface_height(
+                    geo,
+                    zones,
+                    px,
+                    py,
+                    zp,
+                    0,
+                    geo.uses_l2g2_format(),
+                ) {
+                    found_surface = Some(sh.floor() as i32);
                     break;
                 }
             }
@@ -2541,5 +2547,250 @@ mod tests {
             let _ = (conn_id, char_id);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_fishing_rwv1_region(
+        rx: u8,
+        ry: u8,
+        min_x: f32,
+        min_y: f32,
+        floor_raw_z: f32,
+        water_min_raw_z: f32,
+        water_max_raw_z: f32,
+    ) -> Arc<super::geodata::L2g2Region> {
+        let max_x = min_x + 32_768.0;
+        let max_y = min_y + 32_768.0;
+        let tris = [
+            [
+                [min_x, min_y, floor_raw_z],
+                [max_x, min_y, floor_raw_z],
+                [max_x, max_y, floor_raw_z],
+            ],
+            [
+                [min_x, min_y, floor_raw_z],
+                [max_x, max_y, floor_raw_z],
+                [min_x, max_y, floor_raw_z],
+            ],
+        ];
+        let mut rwv1 = Vec::new();
+        rwv1.extend_from_slice(b"RWV1");
+        rwv1.extend_from_slice(&[1u8, rx, ry, 0]);
+        rwv1.extend_from_slice(&1u32.to_le_bytes());
+        rwv1.extend_from_slice(&0u32.to_le_bytes());
+        for v in [min_x, min_y, water_min_raw_z, max_x, max_y, water_max_raw_z] {
+            rwv1.extend_from_slice(&v.to_le_bytes());
+        }
+        rwv1.extend_from_slice(&[0u8, 0, 0, 0]);
+        rwv1.extend_from_slice(&water_max_raw_z.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&4u32.to_le_bytes());
+        for [px, py] in [[min_x, min_y], [max_x, min_y], [max_x, max_y], [min_x, max_y]] {
+            rwv1.extend_from_slice(&px.to_le_bytes());
+            rwv1.extend_from_slice(&py.to_le_bytes());
+        }
+        let crc32 = |bytes: &[u8]| -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        };
+        let mut bvh = Vec::new();
+        bvh.extend_from_slice(&6u32.to_le_bytes());
+        bvh.extend_from_slice(&2u32.to_le_bytes());
+        bvh.extend_from_slice(&1u32.to_le_bytes());
+        bvh.extend_from_slice(&(0x02u32 | 0x04u32).to_le_bytes());
+        for v in [min_x, min_y, floor_raw_z, max_x, max_y, floor_raw_z] {
+            bvh.extend_from_slice(&v.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0.0f32.to_le_bytes());
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        for tri in tris {
+            for p in tri {
+                for c in p {
+                    bvh.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        for i in 0..6u32 {
+            bvh.extend_from_slice(&i.to_le_bytes());
+        }
+        for v in [min_x, min_y, floor_raw_z, max_x, max_y, floor_raw_z] {
+            bvh.extend_from_slice(&v.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        bvh.extend_from_slice(&2u32.to_le_bytes());
+        let mut nm = Vec::new();
+        nm.extend_from_slice(b"RNM1");
+        nm.extend_from_slice(&[1, rx, ry, 16, 2, 0]);
+        nm.extend_from_slice(&20u16.to_le_bytes());
+        nm.extend_from_slice(&46u16.to_le_bytes());
+        nm.extend_from_slice(&1u16.to_le_bytes());
+        nm.extend_from_slice(&4u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&4u32.to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        let zq = floor_raw_z.round() as i16;
+        for (px, py) in [(min_x, min_y), (max_x, min_y), (max_x, max_y), (min_x, max_y)] {
+            let xc = ((px - min_x) / 16.0).round() as u16;
+            let yc = ((py - min_y) / 16.0).round() as u16;
+            nm.extend_from_slice(&xc.to_le_bytes());
+            nm.extend_from_slice(&yc.to_le_bytes());
+            nm.extend_from_slice(&zq.to_le_bytes());
+        }
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&4u32.to_le_bytes());
+        for i in 0..4u32 {
+            nm.extend_from_slice(&i.to_le_bytes());
+        }
+        for _ in 0..4u32 {
+            nm.extend_from_slice(&u32::MAX.to_le_bytes());
+        }
+        nm.extend_from_slice(&[0u8, 0, 0, 0]);
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        nm.extend_from_slice(&1u32.to_le_bytes());
+        nm.extend_from_slice(&0u32.to_le_bytes());
+        let sections = [
+            (0x0002u16, 1u16, bvh),
+            (0x0003u16, 1u16, nm),
+            (0x0004u16, 0u16, rwv1),
+        ];
+        let dir_end = 64 + sections.len() * 24;
+        let mut cursor = dir_end;
+        let mut entries = Vec::new();
+        for (kind, flags, payload) in &sections {
+            let off = (cursor + 7) & !7;
+            entries.push((*kind, *flags, crc32(payload), off as u64, payload.len() as u32));
+            cursor = off + payload.len();
+        }
+        let mut reg_bytes = vec![0u8; cursor];
+        for (e, (_, _, payload)) in entries.iter().zip(sections.iter()) {
+            let s = e.3 as usize;
+            reg_bytes[s..s + payload.len()].copy_from_slice(payload);
+        }
+        let payload_crc = crc32(&reg_bytes[dir_end..]);
+        for (i, e) in entries.iter().enumerate() {
+            let p = 64 + i * 24;
+            reg_bytes[p..p + 2].copy_from_slice(&e.0.to_le_bytes());
+            reg_bytes[p + 2..p + 4].copy_from_slice(&e.1.to_le_bytes());
+            reg_bytes[p + 4..p + 8].copy_from_slice(&e.2.to_le_bytes());
+            reg_bytes[p + 8..p + 16].copy_from_slice(&e.3.to_le_bytes());
+            reg_bytes[p + 16..p + 20].copy_from_slice(&e.4.to_le_bytes());
+            reg_bytes[p + 20..p + 24].copy_from_slice(&e.4.to_le_bytes());
+        }
+        reg_bytes[0..4].copy_from_slice(b"L2G2");
+        reg_bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+        reg_bytes[10] = rx;
+        reg_bytes[11] = ry;
+        reg_bytes[14] = 16;
+        reg_bytes[15] = 2;
+        reg_bytes[16..18].copy_from_slice(&4500u16.to_le_bytes());
+        reg_bytes[18..20].copy_from_slice(&46u16.to_le_bytes());
+        reg_bytes[20..22].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        reg_bytes[28..32].copy_from_slice(&payload_crc.to_le_bytes());
+        let total_len = reg_bytes.len() as u64;
+        reg_bytes[32..40].copy_from_slice(&total_len.to_le_bytes());
+        reg_bytes[40..44].copy_from_slice(&(min_x as i32).to_le_bytes());
+        reg_bytes[44..48].copy_from_slice(&(min_y as i32).to_le_bytes());
+        reg_bytes[48..52].copy_from_slice(&(floor_raw_z as i32).to_le_bytes());
+        reg_bytes[52..56].copy_from_slice(&1u32.to_le_bytes());
+        let hcrc = crc32(&reg_bytes[0..64]);
+        reg_bytes[24..28].copy_from_slice(&hcrc.to_le_bytes());
+        Arc::new(super::geodata::L2g2Region::from_bytes(&reg_bytes).expect("decode test rwv1 l2g2"))
+    }
+
+    #[test]
+    fn fishing_bridges_hybrid_26u_seam_and_allows_dry_pier_over_rwv1() {
+        let mut wd = LoadedWorldData::minimal_builtin();
+        wd.water_zones = vec![
+            // Deliberately unshifted raw WaterZone overlapping dry pier in (17, 25) up to -3700.
+            l2_world_data::zones::WaterZone {
+                id: 1,
+                shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+                min_x: -98_304,
+                max_x: -65_536,
+                min_y: 229_376,
+                max_y: 262_144,
+                min_z: -4_780,
+                max_z: -3_700,
+            },
+            // Adjacent `.l2j` sea region (18, 25) with unshifted c4_water_zones max_z = -3780.
+            l2_world_data::zones::WaterZone {
+                id: 2,
+                shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+                min_x: -65_536,
+                max_x: -32_768,
+                min_y: 229_376,
+                max_y: 262_144,
+                min_z: -4_780,
+                max_z: -3_780,
+            },
+            // Adjacent `.l2g2` RWV1 region (19, 25) with RWV1 surface raw -3780 (server -3754).
+            l2_world_data::zones::WaterZone {
+                id: 3,
+                shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+                min_x: -32_768,
+                max_x: 0,
+                min_y: 229_376,
+                max_y: 262_144,
+                min_z: -4_780,
+                max_z: -3_700,
+            },
+        ];
+        let mut geo = super::geodata::NativeGeodata::new_with_format(
+            std::path::PathBuf::new(),
+            super::geodata::GeodataFormat::L2g2,
+        );
+        // (17, 25): dry pier floor raw -3756 (server -3730) strictly above RWV1 surface (-3754).
+        geo.register_test_l2g2_region(
+            17,
+            25,
+            make_fishing_rwv1_region(17, 25, -98_304.0, 229_376.0, -3_756.0, -4_780.0, -3_780.0),
+        );
+        // (18, 25): `.l2j` sea fallback with seabed at -4656.
+        let l2j_zb = (-4_656i16).to_le_bytes();
+        geo.register_test_region(18, 25, vec![0i32; 65_536], vec![0u8, l2j_zb[0], l2j_zb[1]])
+            .unwrap();
+        // (19, 25): `.l2g2` RWV1 sea with seabed raw -4682 (server -4656), surface server -3754.
+        geo.register_test_l2g2_region(
+            19,
+            25,
+            make_fishing_rwv1_region(19, 25, -32_768.0, 229_376.0, -4_682.0, -4_780.0, -3_780.0),
+        );
+
+        // 1. Standing on dry pier in (17, 25) at x=-65580 facing +X across hybrid seam into (18, 25):
+        //    Even with raw client Z (-3755, below raw zone max_z -3700), dry pier floor (-3730) keeps
+        //    caster fishable, and forward probe bridges the +26u seam (zp=-3755 -> shifted -3781 <= -3780).
+        let seam_cast = resolve_fishing_cast_point(&wd, &mut geo, -65_580, 240_000, -3_755, 0)
+            .expect("dry pier facing hybrid .l2j sea must bridge +26u seam and resolve cast point");
+        assert!(seam_cast.0 > -65_536, "cast must cross seam into .l2j sea region");
+        assert_eq!(seam_cast.2, -3_780, ".l2j zone surface must be returned cleanly");
+
+        // 2. Dry pier over RWV1 (17, 25) facing RWV1 sea (19, 25) uses RWV1 surface (-3754),
+        //    ignoring raw WaterZone id=3 max_z (-3700).
+        let pier_cast = resolve_fishing_cast_point(&wd, &mut geo, -32_818, 240_000, -3_730, 0)
+            .expect("dry pier in RWV1 region must remain fishable");
+        assert!(pier_cast.0 > -32_768);
+        assert_eq!(pier_cast.2, -3_754, "RWV1 surface (-3754) must take exclusive precedence over raw -3700");
+
+        // 3. Submerged caster inside RWV1 sea (19, 25) is rejected.
+        assert_eq!(
+            resolve_fishing_cast_point(&wd, &mut geo, -20_000, 240_000, -3_800, 0),
+            None,
+            "submerged caster in RWV1 sea must not cast"
+        );
     }
 }

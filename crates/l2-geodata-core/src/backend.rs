@@ -750,7 +750,9 @@ impl L2g2Backend {
         }
         let nm = region.navmesh()?;
         let pos_raw = [x as f32, y as f32, l2g2_core::server_to_raw_z(z as f32)];
-        for (_pid, pt_raw, tag, _score) in nm.collect_polys_in_radius(pos_raw, radius) {
+        for (_pid, pt_raw, tag, _score) in
+            nm.collect_polys_in_radius_with_detail(pos_raw, radius, region.detail_mesh())
+        {
             if !tag.is_walkable() {
                 continue;
             }
@@ -1025,9 +1027,9 @@ impl L2g2Backend {
     }
 
     /// Traces a swimming sub-segment against `region` BVH, fast-pathing clear rays
-    /// and falling back to terrain-following `16u` steps ONLY when a ray hits a
-    /// sloping seabed (`|normal[2]| > 0.5`) under a finite `surface_height`.
-    /// Vertical walls, cliffs, doors, and steep slopes (`|normal[2]| <= 0.5`) block strictly.
+    /// and falling back to terrain-following `16u` steps ONLY when a ray hits an
+    /// upward-facing sloping seabed (`normal[2] > 0.5`) under a finite `surface_height`.
+    /// Vertical walls, cliffs, doors, steep slopes, and undersides (`normal[2] <= 0.5`) block strictly.
     pub fn trace_floating_region_server(
         region: &L2g2Region,
         p0: [f32; 3],
@@ -1039,7 +1041,7 @@ impl L2g2Backend {
         let ray_p1 = [p1[0], p1[1], Self::floating_ray_z(p1[2], surface_height, probe_h)];
         let hit = region.raycast_server(ray_p0, ray_p1)?;
         if let Some(sh) = surface_height.filter(|v| v.is_finite())
-            && hit.normal[2].abs() > 0.5
+            && hit.normal[2] > 0.5
         {
             let sh_f = sh as f32 - 0.5;
             let dx = p1[0] - p0[0];
@@ -1091,7 +1093,7 @@ impl L2g2Backend {
                 let nz = target_z.max(floor_z + 1.0).min(sh_f);
                 let cur = [nx, ny, nz];
                 if let Some(step_hit) = region.raycast_server(prev, cur)
-                    && step_hit.normal[2].abs() <= 0.5
+                    && step_hit.normal[2] <= 0.5
                 {
                     clear = false;
                     break;
@@ -1211,7 +1213,7 @@ impl L2g2Backend {
                         Self::floating_ray_z((fz + (tz - fz) * s1) as f32, surface_height, probe_h),
                     ];
                     if let Some(hit) = region.raycast_server(a, b)
-                        && hit.normal[2].abs() <= 0.5
+                        && hit.normal[2] <= 0.5
                     {
                         return (
                             false,
@@ -1233,7 +1235,7 @@ impl L2g2Backend {
                         Self::floating_ray_z((fz + (tz - fz) * s1) as f32, surface_height, probe_h),
                     ];
                     if let Some(hit) = region.raycast_server(a, b)
-                        && hit.normal[2].abs() <= 0.5
+                        && hit.normal[2] <= 0.5
                     {
                         return (false, last_ok);
                     }
@@ -1283,12 +1285,30 @@ impl L2g2Backend {
                 search_radius,
             );
             match outcome {
-                DismountOutcome::Allow { z: az, .. }
+                DismountOutcome::Allow { z: az, tag } => {
                     if region
                         .water_volume_at_server(x as f32, y as f32, az)
-                        .is_some() =>
-                {
-                    // Never dismount onto a submerged seabed inside `RWV1`.
+                        .is_some()
+                    {
+                        // Never dismount onto a submerged seabed inside `RWV1`.
+                    } else if (z as f32) > az + 4.0 {
+                        // Raw air point: verify honest upward-facing BVH floor beneath `(x, y, z)`.
+                        let max_drop = crate::wyvern::WYVERN_DISMOUNT_RAY_MAX_DROP_U
+                            .max((z as f32 - az) + 16.0);
+                        if let Some((ray_z, _normal)) =
+                            self.ground_z_raycast_server(x, y, z, max_drop)
+                            && (ray_z - az).abs() <= 4.0
+                            && region
+                                .water_volume_at_server(x as f32, y as f32, ray_z)
+                                .is_none()
+                        {
+                            return DismountOutcome::Allow { z: ray_z, tag };
+                        }
+                        // Ray missed, hit an underside/wall, hit water, or disagreed with `az`:
+                        // fall through to filtered candidate search below.
+                    } else {
+                        return DismountOutcome::Allow { z: az, tag };
+                    }
                 }
                 DismountOutcome::Relocate {
                     x: rx_p,
@@ -1313,7 +1333,9 @@ impl L2g2Backend {
         };
         let enforce_component = nm.poly_count() >= MIN_RELOCATE_COMPONENT_POLYS;
         let pos_raw = [x as f32, y as f32, l2g2_core::server_to_raw_z(z as f32)];
-        for (pid, pt_raw, tag, _score) in nm.collect_polys_in_radius(pos_raw, search_radius) {
+        for (pid, pt_raw, tag, _score) in
+            nm.collect_polys_in_radius_with_detail(pos_raw, search_radius, region.detail_mesh())
+        {
             if !tag.is_safe_landing() {
                 continue;
             }
@@ -1592,7 +1614,9 @@ impl L2g2Backend {
         // Only fall back to searching nearby polygons when caller allows a positive radius.
         if eff_radius > 0.0 {
             let search_r = eff_radius.max(16.0);
-            for (_pid, pt_raw, tag, _score) in nm.collect_polys_in_radius(to_raw, search_r) {
+            for (_pid, pt_raw, tag, _score) in
+                nm.collect_polys_in_radius_with_detail(to_raw, search_r, region.detail_mesh())
+            {
                 if out.len() >= 8 {
                     break;
                 }

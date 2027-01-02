@@ -134,6 +134,7 @@ pub(super) fn despawn_session_actor(
         session.equipped_lure_item_id = None;
         session.in_rift = false;
         session.in_water = false;
+        session.liquid_status = l2_geodata_core::LiquidStatus::Dry;
         session.drown_at_ms = None;
         session.next_drown_tick_ms = None;
         session.env_swamp_move_mul = 1.0;
@@ -185,6 +186,7 @@ pub(super) fn despawn_session_actor(
     session.equipped_lure_item_id = None;
     session.in_rift = false;
     session.in_water = false;
+    session.liquid_status = l2_geodata_core::LiquidStatus::Dry;
     session.drown_at_ms = None;
     session.next_drown_tick_ms = None;
     session.env_swamp_move_mul = 1.0;

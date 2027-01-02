@@ -332,14 +332,7 @@ impl GameRuntime {
                             ch.loc_y = ny;
                             ch.loc_z = nz;
                         }
-                    } else if ch.loc_z < fz
-                        || !state.geodata.is_walkable_stand_point_with_z_diff(
-                            ch.loc_x,
-                            ch.loc_y,
-                            ch.loc_z,
-                            u32::MAX,
-                        )
-                    {
+                    } else if ch.loc_z < fz {
                         if let Some((nx, ny, nz)) =
                             state.geodata.nearest_walkable_point(ch.loc_x, ch.loc_y, fz)
                         {
@@ -347,6 +340,92 @@ impl GameRuntime {
                             ch.loc_y = ny;
                             ch.loc_z = nz;
                         }
+                    } else if let Some(ray_z) = state.geodata.ground_z_raycast(
+                        ch.loc_x,
+                        ch.loc_y,
+                        ch.loc_z,
+                        l2_geodata_core::WYVERN_DISMOUNT_RAY_MAX_DROP_U,
+                    ) {
+                        if (ch.loc_z - ray_z) > 128 {
+                            if super::movement::is_point_in_water(
+                                &mut state.geodata,
+                                &self.world_data.water_zones,
+                                ch.loc_x,
+                                ch.loc_y,
+                                ray_z,
+                                false,
+                            ) {
+                                ch.loc_z = super::movement::query_water_surface_height(
+                                    &state.geodata,
+                                    &self.world_data.water_zones,
+                                    ch.loc_x,
+                                    ch.loc_y,
+                                    ray_z,
+                                    0,
+                                    state.geodata.uses_l2g2_format(),
+                                )
+                                .map_or(ray_z, |sh| sh.floor() as i32);
+                            } else if state.geodata.is_walkable_stand_point(ch.loc_x, ch.loc_y, ray_z)
+                            {
+                                ch.loc_z = ray_z;
+                            } else if let Some((nx, ny, nz)) =
+                                state.geodata.nearest_walkable_point(ch.loc_x, ch.loc_y, ray_z)
+                            {
+                                ch.loc_x = nx;
+                                ch.loc_y = ny;
+                                ch.loc_z = nz;
+                            } else {
+                                ch.loc_z = ray_z;
+                            }
+                        }
+                    } else if !state.geodata.is_walkable_stand_point_with_z_diff(
+                        ch.loc_x,
+                        ch.loc_y,
+                        ch.loc_z,
+                        u32::MAX,
+                    ) && let Some((nx, ny, nz)) =
+                        state.geodata.nearest_walkable_point(ch.loc_x, ch.loc_y, fz)
+                    {
+                        ch.loc_x = nx;
+                        ch.loc_y = ny;
+                        ch.loc_z = nz;
+                    }
+                } else if loaded
+                    && let Some(ray_z) = state.geodata.ground_z_raycast(
+                        ch.loc_x,
+                        ch.loc_y,
+                        ch.loc_z,
+                        l2_geodata_core::WYVERN_DISMOUNT_RAY_MAX_DROP_U,
+                    )
+                {
+                    if super::movement::is_point_in_water(
+                        &mut state.geodata,
+                        &self.world_data.water_zones,
+                        ch.loc_x,
+                        ch.loc_y,
+                        ray_z,
+                        false,
+                    ) {
+                        ch.loc_z = super::movement::query_water_surface_height(
+                            &state.geodata,
+                            &self.world_data.water_zones,
+                            ch.loc_x,
+                            ch.loc_y,
+                            ray_z,
+                            0,
+                            state.geodata.uses_l2g2_format(),
+                        )
+                        .map_or(ray_z, |sh| sh.floor() as i32);
+                    } else if state.geodata.is_walkable_stand_point(ch.loc_x, ch.loc_y, ray_z) {
+                        ch.loc_z = ray_z;
+                    } else if let Some((nx, ny, nz)) =
+                        state.geodata.nearest_walkable_point(ch.loc_x, ch.loc_y, ray_z)
+                    {
+                        ch.loc_x = nx;
+                        ch.loc_y = ny;
+                        ch.loc_z = nz;
+                    } else {
+                        ch.loc_z = ray_z;
                     }
                 }
             }
@@ -486,6 +565,10 @@ impl GameRuntime {
             session.blessed_spiritshot_loaded = false;
             session.last_regen_broadcast_ms = Some(now_ms);
             session.walking = false;
+            session.in_water = false;
+            session.liquid_status = l2_geodata_core::LiquidStatus::Dry;
+            session.drown_at_ms = None;
+            session.next_drown_tick_ms = None;
             for (self_id, level, passive) in skills {
                 session.known_skills.insert(self_id, (level, passive));
             }
@@ -1250,6 +1333,7 @@ mod tests {
             "RWV1 dry floor must override raw c4_water_zones and snap -3710 to -3730, got {dry_z}"
         );
         assert!(!st.sessions[&1].in_water);
+        assert_eq!(st.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Dry);
         assert!(!dry_pkts.iter().any(|p| p.first() == Some(&0x6d)));
 
         // 2. Saved raw client Z (-3755) on dry Magic Shop floor (-3730) snaps to -3730 with no breath gauge.
@@ -1269,44 +1353,140 @@ mod tests {
             "raw client Z -3755 on dry Magic Shop floor must snap to -3730, got {raw_z}"
         );
         assert!(!st.sessions[&2].in_water);
+        assert_eq!(st.sessions[&2].liquid_status, l2_geodata_core::LiquidStatus::Dry);
         assert!(!raw_pkts.iter().any(|p| p.first() == Some(&0x6d)));
 
-        // 3. Real RWV1 deep water stays wet at -3800 (not snapped to seabed -4656) and emits breath gauge.
-        let (wet_id, wet_pkts) = enter_world_char_at(
+        // 3a. Real RWV1 deep water at surface (-3800, eyes >= -3754) stays swimming without breath gauge.
+        let (wet_surf_id, wet_surf_pkts) = enter_world_char_at(
             &rt,
             &mut st,
             3,
-            "ew_rwv1_wet",
-            "EwRwv1Wet",
+            "ew_rwv1_surf",
+            "EwRwv1Surf",
             500,
             500,
             -3_800,
         );
-        let wet_z = st.hot_world.get_entity(wet_id as u32).unwrap().z;
+        let wet_surf_z = st.hot_world.get_entity(wet_surf_id as u32).unwrap().z;
         assert!(
-            (wet_z - (-3_800.0)).abs() <= 1.0,
-            "RWV1 swimmer must stay at -3800, got {wet_z}"
+            (wet_surf_z - (-3_800.0)).abs() <= 1.0,
+            "RWV1 surface swimmer must stay at -3800, got {wet_surf_z}"
         );
         assert!(st.sessions[&3].in_water);
-        assert!(wet_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+        assert_eq!(
+            st.sessions[&3].liquid_status,
+            l2_geodata_core::LiquidStatus::SurfaceSwim
+        );
+        assert!(!wet_surf_pkts.iter().any(|p| p.first() == Some(&0x6d)));
 
-        // 4. Non-RWV1 `.l2j` region still falls back to c4_water_zones and stays wet at -3800.
-        let (l2j_id, l2j_pkts) = enter_world_char_at(
+        // 3b. Deep RWV1 water (eyes < -3754) is Submerged and emits breath gauge.
+        let (wet_sub_id, wet_sub_pkts) = enter_world_char_at(
             &rt,
             &mut st,
             4,
-            "ew_l2j_wet",
-            "EwL2jWet",
+            "ew_rwv1_sub",
+            "EwRwv1Sub",
+            500,
+            500,
+            -3_850,
+        );
+        let wet_sub_z = st.hot_world.get_entity(wet_sub_id as u32).unwrap().z;
+        assert!(
+            (wet_sub_z - (-3_850.0)).abs() <= 1.0,
+            "RWV1 submerged swimmer must stay at -3850, got {wet_sub_z}"
+        );
+        assert!(st.sessions[&4].in_water);
+        assert_eq!(
+            st.sessions[&4].liquid_status,
+            l2_geodata_core::LiquidStatus::Submerged
+        );
+        assert!(wet_sub_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        // 4a. Non-RWV1 `.l2j` region at surface (-3800, eyes >= -3780) is SurfaceSwim without breath gauge.
+        let (l2j_surf_id, l2j_surf_pkts) = enter_world_char_at(
+            &rt,
+            &mut st,
+            5,
+            "ew_l2j_surf",
+            "EwL2jSurf",
             -50_000,
             240_000,
             -3_800,
         );
-        let l2j_z = st.hot_world.get_entity(l2j_id as u32).unwrap().z;
+        let l2j_surf_z = st.hot_world.get_entity(l2j_surf_id as u32).unwrap().z;
         assert!(
-            (l2j_z - (-3_800.0)).abs() <= 1.0,
-            ".l2j fallback swimmer must stay at -3800, got {l2j_z}"
+            (l2j_surf_z - (-3_800.0)).abs() <= 1.0,
+            ".l2j fallback surface swimmer must stay at -3800, got {l2j_surf_z}"
         );
-        assert!(st.sessions[&4].in_water);
-        assert!(l2j_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+        assert!(st.sessions[&5].in_water);
+        assert_eq!(
+            st.sessions[&5].liquid_status,
+            l2_geodata_core::LiquidStatus::SurfaceSwim
+        );
+        assert!(!l2j_surf_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        // 4b. Non-RWV1 `.l2j` region deep underwater (-3850, eyes < -3780) is Submerged with breath gauge.
+        let (l2j_sub_id, l2j_sub_pkts) = enter_world_char_at(
+            &rt,
+            &mut st,
+            6,
+            "ew_l2j_sub",
+            "EwL2jSub",
+            -50_000,
+            240_000,
+            -3_850,
+        );
+        let l2j_sub_z = st.hot_world.get_entity(l2j_sub_id as u32).unwrap().z;
+        assert!(
+            (l2j_sub_z - (-3_850.0)).abs() <= 1.0,
+            ".l2j fallback submerged swimmer must stay at -3850, got {l2j_sub_z}"
+        );
+        assert!(st.sessions[&6].in_water);
+        assert_eq!(
+            st.sessions[&6].liquid_status,
+            l2_geodata_core::LiquidStatus::Submerged
+        );
+        assert!(l2j_sub_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        // 5. Mid-air logout above RWV1 dry Magic Shop ground snaps honestly down via ground_z_raycast.
+        let (air_dry_id, air_dry_pkts) = enter_world_char_at(
+            &rt,
+            &mut st,
+            7,
+            "ew_midair_dry",
+            "EwMidairDry",
+            -84_600,
+            240_937,
+            -2_500,
+        );
+        let air_dry_z = st.hot_world.get_entity(air_dry_id as u32).unwrap().z;
+        assert!(
+            (air_dry_z - (-3_730.0)).abs() <= 1.0,
+            "mid-air relog over dry floor must land at -3730 via ground_z_raycast, got {air_dry_z}"
+        );
+        assert_eq!(st.sessions[&7].liquid_status, l2_geodata_core::LiquidStatus::Dry);
+        assert!(!air_dry_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        // 6. Mid-air logout over RWV1 sea lands on water surface (-3754), never on seabed (-4656).
+        let (air_sea_id, _) = enter_world_char_at(
+            &rt,
+            &mut st,
+            8,
+            "ew_midair_sea",
+            "EwMidairSea",
+            500,
+            500,
+            -2_500,
+        );
+        let air_sea_z = st.hot_world.get_entity(air_sea_id as u32).unwrap().z;
+        assert!(
+            (air_sea_z - (-3_754.0)).abs() <= 1.0,
+            "mid-air relog over RWV1 sea must clamp to water surface -3754, got {air_sea_z}"
+        );
+        assert!(st.sessions[&8].in_water);
+        assert_eq!(
+            st.sessions[&8].liquid_status,
+            l2_geodata_core::LiquidStatus::SurfaceSwim
+        );
     }
 }

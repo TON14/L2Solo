@@ -1215,7 +1215,7 @@ pub(super) fn teleport_to_with_deps(
     if !coords_within_world_bounds(loc_x, loc_y, loc_z) {
         return false;
     }
-    let Some((char_id, is_alive, is_flying)) = state.sessions.get(&conn_id).and_then(|s| {
+    let Some((char_id, is_alive, mut is_flying)) = state.sessions.get(&conn_id).and_then(|s| {
         if s.phase != ConnPhase::InWorld {
             return None;
         }
@@ -1231,6 +1231,18 @@ pub(super) fn teleport_to_with_deps(
     }
 
     let (mut loc_x, mut loc_y, mut loc_z) = (loc_x, loc_y, loc_z);
+    if is_flying && !state.geodata.can_fly_at(loc_x, loc_y, loc_z) {
+        if let Some(session) = state.sessions.get_mut(&conn_id) {
+            session.mount_npc_id = 0;
+            session.mounted_pet_control_item_id = None;
+            if let Some(actor) = session.actor.as_mut() {
+                actor.mount_npc_id = 0;
+            }
+        }
+        let ride_pkt = l2_c4_protocol::game_responses::encode_ride(char_id as i32, false, 0);
+        broadcast_to_player_and_viewers(state, conn_id, &ride_pkt, outbound);
+        is_flying = false;
+    }
     if !is_flying {
         let in_water = super::movement::is_point_in_water(
             &mut state.geodata,
@@ -7062,12 +7074,40 @@ pub(super) mod tests {
         water_min_raw_z: f32,
         water_max_raw_z: f32,
     ) -> Arc<geodata::L2g2Region> {
+        make_rwv1_test_region_with_ceiling(
+            rx,
+            ry,
+            min_x,
+            min_y,
+            floor_raw_z,
+            water_min_raw_z,
+            water_max_raw_z,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_rwv1_test_region_with_ceiling(
+        rx: u8,
+        ry: u8,
+        min_x: f32,
+        min_y: f32,
+        floor_raw_z: f32,
+        water_min_raw_z: f32,
+        water_max_raw_z: f32,
+        ceiling_raw_z: Option<f32>,
+    ) -> Arc<geodata::L2g2Region> {
         let max_x = min_x + 32_768.0;
         let max_y = min_y + 32_768.0;
-        let tris = [
+        let mut tris = vec![
             [[min_x, min_y, floor_raw_z], [max_x, min_y, floor_raw_z], [max_x, max_y, floor_raw_z]],
             [[min_x, min_y, floor_raw_z], [max_x, max_y, floor_raw_z], [min_x, max_y, floor_raw_z]],
         ];
+        if let Some(cz) = ceiling_raw_z {
+            tris.push([[min_x, min_y, cz], [max_x, max_y, cz], [max_x, min_y, cz]]);
+            tris.push([[min_x, min_y, cz], [min_x, max_y, cz], [max_x, max_y, cz]]);
+        }
+        let max_z = ceiling_raw_z.unwrap_or(floor_raw_z).max(floor_raw_z);
         let mut rwv1 = Vec::new();
         rwv1.extend_from_slice(b"RWV1");
         rwv1.extend_from_slice(&[1u8, rx, ry, 0]);
@@ -7095,31 +7135,33 @@ pub(super) mod tests {
             }
             !crc
         };
+        let vert_count = (tris.len() * 3) as u32;
+        let tri_count = tris.len() as u32;
         let mut bvh = Vec::new();
-        bvh.extend_from_slice(&6u32.to_le_bytes());
-        bvh.extend_from_slice(&2u32.to_le_bytes());
+        bvh.extend_from_slice(&vert_count.to_le_bytes());
+        bvh.extend_from_slice(&tri_count.to_le_bytes());
         bvh.extend_from_slice(&1u32.to_le_bytes());
         bvh.extend_from_slice(&(0x02u32 | 0x04u32).to_le_bytes());
-        for v in [min_x, min_y, floor_raw_z, max_x, max_y, floor_raw_z] {
+        for v in [min_x, min_y, floor_raw_z, max_x, max_y, max_z] {
             bvh.extend_from_slice(&v.to_le_bytes());
         }
         bvh.extend_from_slice(&0.0f32.to_le_bytes());
         bvh.extend_from_slice(&0u32.to_le_bytes());
-        for tri in tris {
+        for tri in &tris {
             for p in tri {
                 for c in p {
                     bvh.extend_from_slice(&c.to_le_bytes());
                 }
             }
         }
-        for i in 0..6u32 {
+        for i in 0..vert_count {
             bvh.extend_from_slice(&i.to_le_bytes());
         }
-        for v in [min_x, min_y, floor_raw_z, max_x, max_y, floor_raw_z] {
+        for v in [min_x, min_y, floor_raw_z, max_x, max_y, max_z] {
             bvh.extend_from_slice(&v.to_le_bytes());
         }
         bvh.extend_from_slice(&0u32.to_le_bytes());
-        bvh.extend_from_slice(&2u32.to_le_bytes());
+        bvh.extend_from_slice(&tri_count.to_le_bytes());
         let mut nm = Vec::new();
         nm.extend_from_slice(b"RNM1");
         nm.extend_from_slice(&[1, rx, ry, 16, 2, 0]);
@@ -7250,6 +7292,21 @@ pub(super) mod tests {
             18,
             make_rwv1_test_region(20, 18, 0.0, 0.0, -4_682.0, -4_780.0, -3_780.0),
         );
+        // (21, 18): indoor low-ceiling `.l2g2` room (floor raw 0 -> server 26, ceiling raw 100 -> server 126).
+        geodata.register_test_l2g2_region(
+            21,
+            18,
+            make_rwv1_test_region_with_ceiling(
+                21,
+                18,
+                32_768.0,
+                0.0,
+                0.0,
+                -4_780.0,
+                -4_680.0,
+                Some(100.0),
+            ),
+        );
         let l2j_zb = (-4_656i16).to_le_bytes();
         geodata
             .register_test_region(18, 25, vec![0i32; 65_536], vec![0u8, l2j_zb[0], l2j_zb[1]])
@@ -7337,6 +7394,10 @@ pub(super) mod tests {
         );
         assert_eq!(state.last_committed_pos.get(&p1).copied(), Some((-84_600, 240_937, -3_730)));
         assert!(!state.sessions[&1].in_water);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::Dry
+        );
         assert!(!dry_pkts.iter().any(|p| p.first() == Some(&0x6d)));
 
         // 2. Raw client Z (-3755) on dry Magic Shop floor (-3730) snaps to -3730 with no breath gauge.
@@ -7347,34 +7408,145 @@ pub(super) mod tests {
         );
         assert_eq!(state.last_committed_pos.get(&p1).copied(), Some((-84_600, 240_937, -3_730)));
         assert!(!state.sessions[&1].in_water);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::Dry
+        );
         assert!(!raw_pkts.iter().any(|p| p.first() == Some(&0x6d)));
 
-        // 3. Real RWV1 deep water stays wet at -3800 (not snapped to seabed -4656) and emits breath gauge.
-        let (wet_z, wet_pkts) = tp_and_appear(&mut state, 500, 500, -3_800);
+        // 3a. Real RWV1 deep water at surface (-3800, eyes >= -3754) is SurfaceSwim without breath gauge.
+        let (surf_z, surf_pkts) = tp_and_appear(&mut state, 500, 500, -3_800);
         assert!(
-            (wet_z - (-3_800.0)).abs() <= 1.0,
-            "RWV1 swimmer must stay at -3800, got {wet_z}"
+            (surf_z - (-3_800.0)).abs() <= 1.0,
+            "RWV1 surface swimmer must stay at -3800, got {surf_z}"
         );
         assert!(state.sessions[&1].in_water);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::SurfaceSwim
+        );
+        assert!(!surf_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        // 3b. Real RWV1 deep water submerged (-3850, eyes < -3754) emits breath gauge.
+        let (wet_z, wet_pkts) = tp_and_appear(&mut state, 500, 500, -3_850);
+        assert!(
+            (wet_z - (-3_850.0)).abs() <= 1.0,
+            "RWV1 submerged swimmer must stay at -3850, got {wet_z}"
+        );
+        assert!(state.sessions[&1].in_water);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::Submerged
+        );
         assert!(wet_pkts.iter().any(|p| p.first() == Some(&0x6d)));
 
-        // Return to dry Magic Shop ground to reset in_water before testing .l2j entry transition.
+        // Return to dry Magic Shop ground to verify submerged -> dry transition dismisses breath gauge.
         let (reset_z, reset_pkts) = tp_and_appear(&mut state, -84_600, 240_937, -3_755);
         assert!((reset_z - (-3_730.0)).abs() <= 1.0);
         assert!(!state.sessions[&1].in_water);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::Dry
+        );
         assert!(
             reset_pkts.iter().any(|p| p.first() == Some(&0x6d)),
-            "exiting RWV1 water onto dry ground must dismiss breath gauge"
+            "exiting submerged RWV1 water onto dry ground must dismiss breath gauge"
         );
 
-        // 4. Non-RWV1 `.l2j` region still falls back to c4_water_zones and enters wet at -3800.
-        let (l2j_z, l2j_pkts) = tp_and_appear(&mut state, -50_000, 240_000, -3_800);
+        // 4a. Non-RWV1 `.l2j` region at surface (-3800, eyes >= -3780) is SurfaceSwim without breath gauge.
+        let (l2j_surf_z, l2j_surf_pkts) = tp_and_appear(&mut state, -50_000, 240_000, -3_800);
         assert!(
-            (l2j_z - (-3_800.0)).abs() <= 1.0,
-            ".l2j fallback swimmer must stay at -3800, got {l2j_z}"
+            (l2j_surf_z - (-3_800.0)).abs() <= 1.0,
+            ".l2j fallback surface swimmer must stay at -3800, got {l2j_surf_z}"
         );
         assert!(state.sessions[&1].in_water);
-        assert!(l2j_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::SurfaceSwim
+        );
+        assert!(!l2j_surf_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        // 4b. Non-RWV1 `.l2j` region submerged (-3850, eyes < -3780) emits breath gauge.
+        let (l2j_sub_z, l2j_sub_pkts) = tp_and_appear(&mut state, -50_000, 240_000, -3_850);
+        assert!(
+            (l2j_sub_z - (-3_850.0)).abs() <= 1.0,
+            ".l2j fallback submerged swimmer must stay at -3850, got {l2j_sub_z}"
+        );
+        assert!(state.sessions[&1].in_water);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::Submerged
+        );
+        assert!(l2j_sub_pkts.iter().any(|p| p.first() == Some(&0x6d)));
+
+        // 5a. Mounted Wyvern teleporting to open-sky RWV1 Magic Shop stays mounted.
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.mount_npc_id = l2_siege_core::rules::WYVERN_NPC_ID;
+            if let Some(a) = s.actor.as_mut() {
+                a.mount_npc_id = l2_siege_core::rules::WYVERN_NPC_ID;
+            }
+        }
+        let mut wyv_tp_out = Vec::new();
+        assert!(teleport_to_with_deps(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            1,
+            -84_600,
+            240_937,
+            -3_710,
+            0,
+            false,
+            runtime.opts.aoi_radius,
+            runtime.opts.show_monster_level,
+            &mut wyv_tp_out,
+        ));
+        assert_eq!(
+            state.sessions[&1].mount_npc_id,
+            l2_siege_core::rules::WYVERN_NPC_ID,
+            "teleporting Wyvern to open-sky RWV1 region must remain mounted"
+        );
+        // 5b. Mounted Wyvern teleporting to a low-ceiling indoor region dismounts safely,
+        //     emits Ride(0x86), and snaps onto the indoor floor (server Z = 26).
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.mount_npc_id = l2_siege_core::rules::WYVERN_NPC_ID;
+            if let Some(a) = s.actor.as_mut() {
+                a.mount_npc_id = l2_siege_core::rules::WYVERN_NPC_ID;
+            }
+        }
+        state.sessions.get_mut(&1).unwrap().pending_appear = None;
+        let mut indoor_tp_out = Vec::new();
+        assert!(teleport_to_with_deps(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            1,
+            33_280,
+            512,
+            36,
+            0,
+            false,
+            runtime.opts.aoi_radius,
+            runtime.opts.show_monster_level,
+            &mut indoor_tp_out,
+        ));
+        assert_eq!(
+            state.sessions[&1].mount_npc_id, 0,
+            "teleporting Wyvern to indoor/low-ceiling region must dismount"
+        );
+        assert!(
+            packets_for(&indoor_tp_out, 1)
+                .iter()
+                .any(|p| p.first() == Some(&0x86)),
+            "pre-teleport dismount must emit Ride(0x86)"
+        );
+        assert_eq!(
+            state.last_committed_pos.get(&p1).copied(),
+            Some((33_280, 512, 26)),
+            "post-dismount teleport must snap onto indoor floor Z=26"
+        );
 
         let _ = temp;
     }

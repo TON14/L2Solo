@@ -8,10 +8,6 @@ use l2_c4_protocol::game_responses::{
 const CONSOLE_FALL_DAMAGE: i32 = 296;
 const CONSOLE_DROWN_DAMAGE: i32 = 297;
 const BREATH_GAUGE_COLOR: i32 = 2;
-/// Maximum height above a water surface at which a solid geodata floor still
-/// overrides water containment as dry ground (protects swimmers beneath high
-/// bridges on multi-layer `.l2j` cells while covering raw `-26u` offsets and piers).
-const DRY_GROUND_ABOVE_WATER_MAX_Z: f64 = 128.0;
 /// Maximum upward snap distance when correcting unshifted `RawUe2` (`-26u`)
 /// client Z reports onto walkable `.l2g2` dry-land `floor_z` (matches
 /// `L2G2_FLOOR_PROBE_UP = 32.0` without touching `FALL_THROUGH_TOLERANCE = 100`).
@@ -34,7 +30,7 @@ fn surface_to_i32(sh: f64) -> i32 {
 /// loaded `.l2j` floor is not strictly above `zone.max_z`, preserving dry ground
 /// and pure `.l2j` semantics.
 #[inline]
-fn query_water_surface_height(
+pub(super) fn query_water_surface_height(
     geo: &super::geodata::NativeGeodata,
     water_zones: &[l2_world_data::zones::WaterZone],
     x: i32,
@@ -74,7 +70,7 @@ fn query_water_surface_height(
 }
 
 /// Returns `true` when loaded geodata places a solid floor strictly above
-/// `surface_server` (within [`DRY_GROUND_ABOVE_WATER_MAX_Z`]), keeping dry
+/// `surface_server` (within [`l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z`]), keeping dry
 /// shorelines, piers, and raw `-26u` client Z reports above sea level out of
 /// water without disqualifying swimmers under high multi-layer `.l2j` bridges.
 #[inline]
@@ -90,7 +86,7 @@ fn is_dry_ground_above_water(
     }
     geo.floor_z(x, y, z).is_some_and(|fz| {
         let fz_f = f64::from(fz);
-        fz_f > surface_server && fz_f - surface_server <= DRY_GROUND_ABOVE_WATER_MAX_Z
+        fz_f > surface_server && fz_f - surface_server <= l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z
     })
 }
 
@@ -155,6 +151,99 @@ pub(super) fn is_point_in_water(
     geo.is_in_static_water(x, y, z)
 }
 
+/// Classifies an actor's [`l2_geodata_core::LiquidStatus`] at `(x, y, z)` using
+/// hysteresis from `prev` and `eye_height` (`head_height_for_size(actor.size)`).
+///
+/// Uses `.l2g2` `RWV1` water columns (`max_probe_up = 0.0`) exclusively on `RWV1`
+/// regions while guarding dry shorelines/piers/raw `-26u` reports strictly above
+/// `surface_server` (within [`l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z`]).
+/// Falls back to `query_water_surface_height(..., 0)` + `geo.floor_z` + stamped
+/// static water on non-`RWV1`/`.l2j` regions before feeding
+/// [`l2_geodata_core::classify_liquid_status`].
+#[allow(clippy::too_many_arguments)]
+pub(super) fn liquid_status_at(
+    geo: &mut super::geodata::NativeGeodata,
+    water_zones: &[l2_world_data::zones::WaterZone],
+    prev: l2_geodata_core::LiquidStatus,
+    x: i32,
+    y: i32,
+    z: i32,
+    eye_height: f32,
+    allow_hybrid_bridge: bool,
+) -> l2_geodata_core::LiquidStatus {
+    geo.ensure_water_region_for(x, y);
+    let column = if geo.has_l2g2_water_volumes(x, y) {
+        match geo.water_column(x, y, z) {
+            Some(col) if !is_dry_ground_above_water(geo, x, y, z, f64::from(col.surface_server)) => {
+                Some(col)
+            }
+            _ => None,
+        }
+    } else if let Some(sh) =
+        query_water_surface_height(geo, water_zones, x, y, z, 0, allow_hybrid_bridge)
+    {
+        if is_dry_ground_above_water(geo, x, y, z, sh) {
+            None
+        } else {
+            let sh_i = surface_to_i32(sh);
+            let bed_z_server = if geo.has_region_for(x, y) {
+                geo.floor_z(x, y, z)
+                    .filter(|&fz| f64::from(fz) <= sh)
+                    .map(|fz| fz as f32)
+            } else {
+                None
+            };
+            let bridge = l2_geodata_core::SERVER_Z_OFFSET.round() as i32;
+            let bridge_active = allow_hybrid_bridge && geo.uses_l2g2_format();
+            let bottom_server = water_zones
+                .iter()
+                .filter(|zone| {
+                    zone.max_z == sh_i
+                        || (bridge_active && zone.max_z.saturating_add(bridge) == sh_i)
+                })
+                .filter(|zone| {
+                    l2_world_data::zones::water_zone_contains_with_band(zone, x, y, z, 0)
+                        || (bridge_active
+                            && l2_world_data::zones::water_zone_contains_with_band(
+                                zone,
+                                x,
+                                y,
+                                z.saturating_sub(bridge),
+                                0,
+                            ))
+                })
+                .map(|zone| zone.min_z as f32)
+                .reduce(f32::min)
+                .unwrap_or_else(|| bed_z_server.unwrap_or(z as f32));
+            Some(l2_geodata_core::WaterColumn {
+                bottom_server,
+                surface_server: sh as f32,
+                bed_z_server,
+                water_kind: l2_geodata_core::WaterKind::Unknown,
+            })
+        }
+    } else if geo.is_in_static_water(x, y, z) {
+        geo.static_water_bounds_at(x, y).map(|(min_z, max_z)| {
+            let bed_z_server = if geo.has_region_for(x, y) {
+                geo.floor_z(x, y, z)
+                    .filter(|&fz| fz <= i32::from(max_z))
+                    .map(|fz| fz as f32)
+            } else {
+                None
+            };
+            l2_geodata_core::WaterColumn {
+                bottom_server: f32::from(min_z),
+                surface_server: f32::from(max_z),
+                bed_z_server,
+                water_kind: l2_geodata_core::WaterKind::Unknown,
+            }
+        })
+    } else {
+        None
+    };
+    l2_geodata_core::classify_liquid_status(prev, z as f32, eye_height, column)
+}
+
 /// Resolves the water surface for movement planning, applying the upward
 /// `WATER_SURFACE_BAND_Z` tolerance while keeping flying wyverns and solid
 /// docks/shorelines strictly above the true surface dry even when client click
@@ -178,7 +267,7 @@ fn resolve_move_water_surface(
     let on_dry_ground_above = |sh: f64| {
         floor_z.is_some_and(|fz| {
             let fz_f = f64::from(fz);
-            fz_f > sh && fz_f - sh <= DRY_GROUND_ABOVE_WATER_MAX_Z
+            fz_f > sh && fz_f - sh <= l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z
         })
     };
     if let Some(sh) = query_water_surface_height(geo, water_zones, x, y, z, 0, allow_hybrid_bridge)
@@ -218,10 +307,12 @@ fn broadcast_water_char_info(
     }
 }
 
-/// Synchronizes a player's C4 water-zone submersion state and `SetupGauge`
-/// breath bar (`0x6d`, color `2`). Entering water computes breath duration once
-/// from `compute_drowning_params(max_hp, breath_mul, breath_add)`; leaving or
-/// dying clears the timers and sends gauge `0`.
+/// Synchronizes a player's C4 [`l2_geodata_core::LiquidStatus`], `in_water`
+/// swimming flag (`status.is_swimming()`), and `SetupGauge` breath bar (`0x6d`,
+/// color `2`). Only eye-submerged actors (`status.is_submerged()`) start breath
+/// timers and receive drowning damage; `Wading` stays dry-footed (walk/run speed,
+/// no swim animation, no breath bar) and `SurfaceSwim` keeps swim speed without
+/// consuming breath.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sync_water_state(
     world_data: &LoadedWorldData,
@@ -233,7 +324,16 @@ pub(super) fn sync_water_state(
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let Some((char_id, was_in_water, is_flying, breath_mul, breath_add)) = state
+    let Some((
+        char_id,
+        prev_status,
+        was_swimming,
+        had_timers,
+        is_flying,
+        eye_height,
+        breath_mul,
+        breath_add,
+    )) = state
         .sessions
         .get(&conn_id)
         .filter(|s| s.phase == ConnPhase::InWorld && s.pending_appear.is_none())
@@ -241,8 +341,11 @@ pub(super) fn sync_water_state(
             let actor = s.actor.as_ref()?;
             Some((
                 actor.char_id,
+                s.liquid_status,
                 s.in_water,
+                s.drown_at_ms.is_some() || s.next_drown_tick_ms.is_some(),
                 is_flying_mount(s),
+                l2_geodata_core::head_height_for_size(actor.size),
                 actor.combat.breath_mul,
                 actor.combat.breath_add,
             ))
@@ -253,30 +356,46 @@ pub(super) fn sync_water_state(
     let Some(snap) = state.hot_world.get_entity(char_id as u32) else {
         return;
     };
+    let was_submerged = prev_status.is_submerged();
     if (snap.flags & FLAG_ALIVE) == 0 {
-        if was_in_water {
+        if was_swimming || was_submerged || prev_status.is_wet() || had_timers {
             if let Some(session) = state.sessions.get_mut(&conn_id) {
+                session.liquid_status = l2_geodata_core::LiquidStatus::Dry;
                 session.in_water = false;
                 session.drown_at_ms = None;
                 session.next_drown_tick_ms = None;
             }
-            let pkt = encode_skill_duration_bar(0, BREATH_GAUGE_COLOR, 0);
-            queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+            if was_submerged || had_timers {
+                let pkt = encode_skill_duration_bar(0, BREATH_GAUGE_COLOR, 0);
+                queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+            }
         }
         return;
     }
 
-    let allow_hybrid_bridge = was_in_water && state.geodata.uses_l2g2_format();
-    let submerged = !is_flying
-        && is_point_in_water(
+    let allow_hybrid_bridge =
+        (was_swimming || prev_status.is_wet()) && state.geodata.uses_l2g2_format();
+    let status = if is_flying {
+        l2_geodata_core::LiquidStatus::Dry
+    } else {
+        liquid_status_at(
             &mut state.geodata,
             &world_data.water_zones,
+            prev_status,
             x,
             y,
             z,
+            eye_height,
             allow_hybrid_bridge,
-        );
-    if submerged && !was_in_water {
+        )
+    };
+    let swimming = status.is_swimming();
+    let submerged = status.is_submerged();
+    if let Some(session) = state.sessions.get_mut(&conn_id) {
+        session.liquid_status = status;
+        session.in_water = swimming;
+    }
+    if submerged && !was_submerged {
         let params = l2_world_data::zones::compute_drowning_params(
             f64::from(snap.max_hp),
             breath_mul,
@@ -286,36 +405,55 @@ pub(super) fn sync_water_state(
         let duration_i32 = duration_u64.min(i32::MAX as u64) as i32;
         let deadline = now_ms.saturating_add(duration_u64);
         if let Some(session) = state.sessions.get_mut(&conn_id) {
-            session.in_water = true;
             session.drown_at_ms = Some(deadline);
             session.next_drown_tick_ms = Some(deadline);
         }
         let pkt = encode_skill_duration_bar(duration_i32, BREATH_GAUGE_COLOR, duration_i32);
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
-        broadcast_water_char_info(state, conn_id, outbound);
-    } else if !submerged && was_in_water {
-        clear_water_state(state, conn_id, outbound);
+    } else if !submerged && (was_submerged || had_timers) {
+        if let Some(session) = state.sessions.get_mut(&conn_id) {
+            session.drown_at_ms = None;
+            session.next_drown_tick_ms = None;
+        }
+        let pkt = encode_skill_duration_bar(0, BREATH_GAUGE_COLOR, 0);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    }
+    if swimming != was_swimming {
         broadcast_water_char_info(state, conn_id, outbound);
     }
 }
 
-/// Clears underwater drowning timers and dismisses the C4 breath gauge (`0x6d`).
+/// Clears liquid state, underwater drowning timers, and dismisses the C4 breath gauge (`0x6d`).
 pub(super) fn clear_water_state(
     state: &mut WorldState,
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let was_in_water = state.sessions.get(&conn_id).is_some_and(|s| s.in_water);
-    if !was_in_water {
+    let (was_in_water, was_submerged, was_wet, had_timers) = state
+        .sessions
+        .get(&conn_id)
+        .map(|s| {
+            (
+                s.in_water,
+                s.liquid_status.is_submerged(),
+                s.liquid_status.is_wet(),
+                s.drown_at_ms.is_some() || s.next_drown_tick_ms.is_some(),
+            )
+        })
+        .unwrap_or((false, false, false, false));
+    if !was_in_water && !was_submerged && !was_wet && !had_timers {
         return;
     }
     if let Some(session) = state.sessions.get_mut(&conn_id) {
+        session.liquid_status = l2_geodata_core::LiquidStatus::Dry;
         session.in_water = false;
         session.drown_at_ms = None;
         session.next_drown_tick_ms = None;
     }
-    let pkt = encode_skill_duration_bar(0, BREATH_GAUGE_COLOR, 0);
-    queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    if was_submerged || was_in_water || had_timers {
+        let pkt = encode_skill_duration_bar(0, BREATH_GAUGE_COLOR, 0);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    }
 }
 
 /// Applies due 1 Hz drowning damage ticks to submerged `InWorld` players whose
@@ -409,7 +547,10 @@ pub(super) fn tick_drowning(
         .sessions
         .iter()
         .filter_map(|(&conn_id, s)| {
-            if s.phase != ConnPhase::InWorld || s.pending_appear.is_some() || !s.in_water {
+            if s.phase != ConnPhase::InWorld
+                || s.pending_appear.is_some()
+                || !s.liquid_status.is_submerged()
+            {
                 return None;
             }
             if !s.next_drown_tick_ms.is_some_and(|t| t <= now_ms) {
@@ -429,6 +570,7 @@ pub(super) fn tick_drowning(
         let entity_id = char_id as u32;
         let Some(snap) = state.hot_world.get_entity(entity_id) else {
             if let Some(session) = state.sessions.get_mut(&conn_id) {
+                session.liquid_status = l2_geodata_core::LiquidStatus::Dry;
                 session.in_water = false;
                 session.drown_at_ms = None;
                 session.next_drown_tick_ms = None;
@@ -437,6 +579,7 @@ pub(super) fn tick_drowning(
         };
         if (snap.flags & FLAG_ALIVE) == 0 {
             if let Some(session) = state.sessions.get_mut(&conn_id) {
+                session.liquid_status = l2_geodata_core::LiquidStatus::Dry;
                 session.in_water = false;
                 session.drown_at_ms = None;
                 session.next_drown_tick_ms = None;
@@ -597,7 +740,8 @@ pub(super) fn apply_lethal_non_combat_death(
     let mut had_water = false;
     state.npc_world.saved_positions.remove(&entity_id);
     if let Some(session) = state.sessions.get_mut(&conn_id) {
-        had_water = session.in_water || clear_breath_gauge;
+        had_water = session.liquid_status.is_submerged() || session.in_water || clear_breath_gauge;
+        session.liquid_status = l2_geodata_core::LiquidStatus::Dry;
         session.in_water = false;
         session.drown_at_ms = None;
         session.next_drown_tick_ms = None;
@@ -1200,6 +1344,40 @@ fn is_flying_mount(session: &ConnSession) -> bool {
     session.mount_npc_id == l2_siege_core::rules::WYVERN_NPC_ID
 }
 
+/// Validates a client-requested airborne wyvern step `(cur -> dst)` against
+/// `can_fly_at` and `slide_move_wyvern`, returning the accepted/clamped position
+/// or `None` when denied/blocked with `< 16u` displacement.
+fn validate_wyvern_step(
+    geo: &mut super::geodata::NativeGeodata,
+    cur: (i32, i32, i32),
+    dst: (i32, i32, i32),
+) -> Option<(i32, i32, i32)> {
+    if !geo.can_fly_at(dst.0, dst.1, dst.2) {
+        return None;
+    }
+    let Some(res) = geo.slide_move_wyvern(
+        cur,
+        dst,
+        l2_geodata_core::WYVERN_CAPSULE_RADIUS_U,
+    ) else {
+        return Some(dst);
+    };
+    if res.denied_reason.is_some() {
+        return None;
+    }
+    let ex = f64_to_i32(f64::from(res.end[0]).round());
+    let ey = f64_to_i32(f64::from(res.end[1]).round());
+    let ez = f64_to_i32(f64::from(res.end[2]).round());
+    let moved_3d = (f64::from(ex - cur.0).powi(2)
+        + f64::from(ey - cur.1).powi(2)
+        + f64::from(ez - cur.2).powi(2))
+    .sqrt();
+    if res.blocked && moved_3d < 16.0 {
+        return None;
+    }
+    Some((ex, ey, ez))
+}
+
 enum PartialWaterTrace {
     Reached((i32, i32, i32), bool),
     Clamped((i32, i32, i32), bool),
@@ -1251,7 +1429,7 @@ fn trace_partial_water_move(
                     if has_geo_from || has_geo_to {
                         geo.floor_z(mx, my, wet_dst_z).is_none_or(|fz| {
                             let fz_f = f64::from(fz);
-                            fz_f <= sh || fz_f - sh > DRY_GROUND_ABOVE_WATER_MAX_Z
+                            fz_f <= sh || fz_f - sh > l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z
                         })
                     } else {
                         true
@@ -1368,7 +1546,7 @@ fn trace_partial_water_move(
                     if has_geo_from || has_geo_to {
                         geo.floor_z(mx, my, start_sh_i).is_none_or(|fz| {
                             let fz_f = f64::from(fz);
-                            fz_f <= sh || fz_f - sh > DRY_GROUND_ABOVE_WATER_MAX_Z
+                            fz_f <= sh || fz_f - sh > l2_geodata_core::DRY_GROUND_ABOVE_WATER_MAX_Z
                         })
                     } else {
                         true
@@ -1439,6 +1617,37 @@ fn trace_partial_water_move(
                     Some(seam_sh),
                 );
                 if !seam_ok {
+                    if let Some((dx, dy, dz)) = geo
+                        .forward_dock_probe((last_wet_x, last_wet_y, wet_exit_z), dst, 128.0)
+                        .filter(|&(dx, dy, dz)| {
+                            dz <= wet_exit_z
+                                .saturating_add(l2_world_data::movement::PLAYER_MOVE_GEO_MAX_Z_DIFF)
+                                && !geo.is_in_virtual_obstacle(dx, dy)
+                        })
+                    {
+                        let rem =
+                            (f64::from(dst.0 - dx)).hypot(f64::from(dst.1 - dy));
+                        if rem >= 1.0 {
+                            let (dry_ok, dry_stop) = geo.walk_straight_end(
+                                (dx, dy, dz),
+                                (dst.0, dst.1, end_cell_z),
+                            );
+                            if dry_ok {
+                                return PartialWaterTrace::Reached(
+                                    (dst.0, dst.1, end_cell_z),
+                                    use_swim_speed,
+                                );
+                            }
+                            let step_dist = (f64::from(dry_stop.0 - cur.0))
+                                .hypot(f64::from(dry_stop.1 - cur.1));
+                            if step_dist >= 16.0
+                                && !geo.is_in_virtual_obstacle(dry_stop.0, dry_stop.1)
+                            {
+                                return PartialWaterTrace::Clamped(dry_stop, use_swim_speed);
+                            }
+                        }
+                        return PartialWaterTrace::Reached((dx, dy, dz), use_swim_speed);
+                    }
                     let step_dist = (f64::from(last_wet_x - cur.0))
                         .hypot(f64::from(last_wet_y - cur.1));
                     if step_dist < 16.0 || geo.is_in_virtual_obstacle(last_wet_x, last_wet_y) {
@@ -1487,7 +1696,17 @@ pub(super) fn start_player_move_to(
     water_zones: &[l2_world_data::zones::WaterZone],
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
-    let Some((char_id, run_speed, walk_speed, swim_speed, walking, was_in_water, prev_head, neighbors)) = state
+    let Some((
+        char_id,
+        run_speed,
+        walk_speed,
+        swim_speed,
+        walking,
+        was_in_water,
+        prev_liquid,
+        prev_head,
+        neighbors,
+    )) = state
         .sessions
         .get(&conn_id)
         .filter(|s| s.phase == ConnPhase::InWorld)
@@ -1500,6 +1719,7 @@ pub(super) fn start_player_move_to(
                     a.swim_speed,
                     s.walking,
                     s.in_water,
+                    s.liquid_status,
                     a.head,
                     s.known_actors.iter().copied().collect::<Vec<_>>(),
                 )
@@ -1528,12 +1748,79 @@ pub(super) fn start_player_move_to(
         .and_then(|s| s.actor.as_ref())
         .map(|a| a.size)
         .unwrap_or(0.0);
+    let eye_height = l2_geodata_core::head_height_for_size(actor_size);
     let is_flying = state.sessions.get(&conn_id).is_some_and(is_flying_mount);
-    // Skip synchronous `.l2j` region loads when flying or when distance exceeds
-    // the geodata destination-check cap (`resolve_player_move_destination` ignores geo there).
+    if is_flying {
+        // Bound airborne probes to PLAYER_MOVE_GEO_MAX_DISTANCE so distant clicks
+        // cannot trigger unbounded region loads, then enforce can_fly_at + PM_SlideMove.
+        let (mut fly_dst_x, mut fly_dst_y, mut fly_dst_z) = (dst_x, dst_y, dst_z);
+        let dist_3d = (f64::from(fly_dst_x - cur_x).powi(2)
+            + f64::from(fly_dst_y - cur_y).powi(2)
+            + f64::from(fly_dst_z - cur_z).powi(2))
+        .sqrt();
+        let max_dist = l2_world_data::movement::PLAYER_MOVE_GEO_MAX_DISTANCE;
+        if dist_3d.is_finite() && dist_3d > max_dist {
+            let scale = max_dist / dist_3d;
+            fly_dst_x = cur_x.saturating_add(f64_to_i32(f64::from(fly_dst_x - cur_x) * scale));
+            fly_dst_y = cur_y.saturating_add(f64_to_i32(f64::from(fly_dst_y - cur_y) * scale));
+            fly_dst_z = cur_z.saturating_add(f64_to_i32(f64::from(fly_dst_z - cur_z) * scale));
+        }
+        if !state.geodata.can_fly_at(cur_x, cur_y, cur_z) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return false;
+        }
+        let Some((ex, ey, ez)) = validate_wyvern_step(
+            &mut state.geodata,
+            (cur_x, cur_y, cur_z),
+            (fly_dst_x, fly_dst_y, fly_dst_z),
+        ) else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return false;
+        };
+        fly_dst_x = ex;
+        fly_dst_y = ey;
+        fly_dst_z = ez;
+        let new_head = compute_l2_heading(
+            f64::from(fly_dst_x) - f64::from(cur_x),
+            f64::from(fly_dst_y) - f64::from(cur_y),
+            prev_head,
+        );
+        if let Some(actor) = state.sessions.get_mut(&conn_id).and_then(|s| s.actor.as_mut()) {
+            actor.head = new_head;
+        }
+        cancel_player_attack_and_approach(state, conn_id);
+        let move_speed = if walking { walk_speed } else { run_speed };
+        let _ = state.hot_world.set_destination(
+            entity_id,
+            fly_dst_x as f32,
+            fly_dst_y as f32,
+            fly_dst_z as f32,
+            move_speed as f32,
+        );
+        let move_pkt = encode_move_to_location(
+            char_id as i32,
+            fly_dst_x,
+            fly_dst_y,
+            fly_dst_z,
+            cur_x,
+            cur_y,
+            cur_z,
+        );
+        queue_send(&mut state.sessions, conn_id, &move_pkt, outbound);
+        for other_id in neighbors {
+            if let Some(&other_conn) = state.char_to_conn.get(&other_id) {
+                queue_send(&mut state.sessions, other_conn, &move_pkt, outbound);
+            }
+        }
+        return true;
+    }
+
+    // Skip synchronous `.l2j` region loads only when distance exceeds the
+    // geodata destination-check cap (`resolve_player_move_destination` ignores geo there).
     let move_dist = (f64::from(dst_x) - f64::from(cur_x)).hypot(f64::from(dst_y) - f64::from(cur_y));
-    let within_geo_cap = !is_flying
-        && move_dist.is_finite()
+    let within_geo_cap = move_dist.is_finite()
         && move_dist <= l2_world_data::movement::PLAYER_MOVE_GEO_MAX_DISTANCE;
     let has_geo_from = within_geo_cap && state.geodata.has_region_for(cur_x, cur_y);
     let has_geo_to = within_geo_cap && state.geodata.has_region_for(dst_x, dst_y);
@@ -1552,26 +1839,25 @@ pub(super) fn start_player_move_to(
     // Reject moves whose destination lies inside an in-memory virtual obstacle
     // (zero disk I/O, even for long moves or water) or, on land within the
     // geodata cap, on a closed cell (nswe == 0) or cliff-mismatched Z layer.
-    // Flying Wyverns bypass terrain stand-point, wall-clamping, and cliff checks.
     // Water-zone destinations bypass only the 128-unit floor Z-delta check
     // (C4 water volumes routinely exceed 128 units depth) while still
     // rejecting closed wall cells (`nswe == 0`) and virtual obstacles; dry-land
     // destinations always enforce the 128-unit Z-delta even if `session.in_water`.
+    let start_wet_prev = was_in_water || prev_liquid.is_wet();
     let start_water_surface = resolve_move_water_surface(
         &state.geodata,
         water_zones,
         cur_x,
         cur_y,
         cur_z,
-        is_flying,
-        was_in_water || has_geo_from,
-        was_in_water && state.geodata.uses_l2g2_format(),
+        false,
+        start_wet_prev || has_geo_from,
+        start_wet_prev && state.geodata.uses_l2g2_format(),
         start_floor_z,
     );
-    let start_uses_l2g2_water = !is_flying
-        && start_water_surface.is_some()
-        && state.geodata.has_l2g2_water_volumes(cur_x, cur_y);
-    let end_uses_l2g2_water = !is_flying && state.geodata.has_l2g2_water_volumes(dst_x, dst_y);
+    let start_uses_l2g2_water =
+        start_water_surface.is_some() && state.geodata.has_l2g2_water_volumes(cur_x, cur_y);
+    let end_uses_l2g2_water = state.geodata.has_l2g2_water_volumes(dst_x, dst_y);
     let allow_bridge_to_end = start_uses_l2g2_water && !end_uses_l2g2_water;
     let end_water_surface = resolve_move_water_surface(
         &state.geodata,
@@ -1579,7 +1865,7 @@ pub(super) fn start_player_move_to(
         dst_x,
         dst_y,
         dst_z,
-        is_flying,
+        false,
         true,
         allow_bridge_to_end,
         end_floor_z,
@@ -1591,28 +1877,58 @@ pub(super) fn start_player_move_to(
     let effective_dst_z = end_water_surface.map_or(dst_z, |end_sh| dst_z.min(surface_to_i32(end_sh)));
     let start_effective_z =
         start_water_surface.map_or(cur_z, |start_sh| cur_z.min(surface_to_i32(start_sh)));
+    let start_allow_bridge = start_wet_prev && state.geodata.uses_l2g2_format();
+    let start_liquid = if start_in_water_zone {
+        liquid_status_at(
+            &mut state.geodata,
+            water_zones,
+            prev_liquid,
+            cur_x,
+            cur_y,
+            start_effective_z,
+            eye_height,
+            start_allow_bridge,
+        )
+    } else {
+        l2_geodata_core::LiquidStatus::Dry
+    };
+    let end_liquid = if in_water_zone {
+        liquid_status_at(
+            &mut state.geodata,
+            water_zones,
+            start_liquid,
+            dst_x,
+            dst_y,
+            effective_dst_z,
+            eye_height,
+            allow_bridge_to_end,
+        )
+    } else {
+        l2_geodata_core::LiquidStatus::Dry
+    };
     let swim_surface_height = match (start_water_surface, end_water_surface) {
         (Some(_), Some(end_sh)) if clamp_to_end_l2j_surface => Some(end_sh),
         (Some(start_sh), Some(end_sh)) => Some(start_sh.max(end_sh)),
         _ => None,
     };
     let max_z_diff = if in_water_zone { u32::MAX } else { 128 };
-    if !is_flying
-        && (state.geodata.is_in_virtual_obstacle(dst_x, dst_y)
-            || (within_geo_cap
-                && !state.geodata.is_walkable_stand_point_with_z_diff(
-                    dst_x,
-                    dst_y,
-                    effective_dst_z,
-                    max_z_diff,
-                )))
+    if state.geodata.is_in_virtual_obstacle(dst_x, dst_y)
+        || (within_geo_cap
+            && !state.geodata.is_walkable_stand_point_with_z_diff(
+                dst_x,
+                dst_y,
+                effective_dst_z,
+                max_z_diff,
+            ))
     {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return false;
     }
 
-    let mut use_swim_speed = both_in_water && !is_flying;
+    let both_wading_only =
+        both_in_water && !start_liquid.is_swimming() && !end_liquid.is_swimming();
+    let mut use_swim_speed = both_in_water && end_liquid.is_swimming();
     let (mut dst_x, mut dst_y, mut dst_z) = (dst_x, dst_y, effective_dst_z);
     if has_geo_from && has_geo_to && start_in_water_zone != in_water_zone {
         match trace_partial_water_move(
@@ -1632,13 +1948,15 @@ pub(super) fn start_player_move_to(
                 dst_x = end.0;
                 dst_y = end.1;
                 dst_z = end.2;
-                use_swim_speed = swim && !is_flying;
+                use_swim_speed =
+                    swim && (start_liquid.is_swimming() || end_liquid.is_swimming());
             }
             PartialWaterTrace::Clamped(stop, swim) => {
                 dst_x = stop.0;
                 dst_y = stop.1;
                 dst_z = stop.2;
-                use_swim_speed = swim && !is_flying;
+                use_swim_speed =
+                    swim && (start_liquid.is_swimming() || end_liquid.is_swimming());
             }
             PartialWaterTrace::Rejected => {
                 let fail = encode_action_failed();
@@ -1648,7 +1966,7 @@ pub(super) fn start_player_move_to(
         }
     } else {
         let (can_walk_straight, clamped_end) = if has_geo_from && has_geo_to {
-            if both_in_water {
+            if both_in_water && !both_wading_only {
                 state.geodata.walk_straight_floating_end(
                     (cur_x, cur_y, start_effective_z),
                     (dst_x, dst_y, dst_z),
@@ -1669,10 +1987,10 @@ pub(super) fn start_player_move_to(
                 from_z: cur_z,
                 to_x: dst_x,
                 to_y: dst_y,
-                dst_z: f64::from(dst_z),
+                dst_z: f64::from(if both_wading_only { end_cell_z } else { dst_z }),
                 // Only apply collision-height offset when geodata is loaded to snap back to floor_z;
                 // without `.l2j` regions or while swimming, adding `actor.size` floats actors upward.
-                size: if has_geo_from && has_geo_to && !both_in_water {
+                size: if has_geo_from && has_geo_to && (!both_in_water || both_wading_only) {
                     actor_size
                 } else {
                     0.0
@@ -1682,9 +2000,9 @@ pub(super) fn start_player_move_to(
                 start_cell_z,
                 end_cell_z,
                 can_walk_straight,
-                flying: is_flying,
+                flying: false,
                 state_water: false,
-                in_water: both_in_water,
+                in_water: both_in_water && !both_wading_only,
                 boat: false,
                 boat_id: 0,
             },
@@ -1692,7 +2010,9 @@ pub(super) fn start_player_move_to(
         dst_x = resolved.0;
         dst_y = resolved.1;
         dst_z = resolved.2;
-        if let Some(end_sh) = end_water_surface {
+        if let Some(end_sh) = end_water_surface
+            && !both_wading_only
+        {
             dst_z = dst_z.min(surface_to_i32(end_sh));
         }
         // Clamp movement (dry-land/coastal `walk_straight_end` and underwater
@@ -1710,8 +2030,7 @@ pub(super) fn start_player_move_to(
             dst_x = sx;
             dst_y = sy;
             dst_z = sz;
-        } else if !is_flying
-            && !within_geo_cap
+        } else if !within_geo_cap
             && move_dist.is_finite()
             && move_dist > 0.0
             && state.geodata.has_region_for(cur_x, cur_y)
@@ -1850,7 +2169,7 @@ pub(super) fn start_player_move_to(
     }
     cancel_player_attack_and_approach(state, conn_id);
 
-    let move_speed = if use_swim_speed && !is_flying && swim_speed > 0 {
+    let move_speed = if use_swim_speed && swim_speed > 0 {
         swim_speed
     } else if walking {
         walk_speed
@@ -2121,7 +2440,13 @@ impl GameRuntime {
 
         let (stop_x, stop_y, stop_z, stop_head) = if within_tol {
             let mut accepted = Some((loc_x, loc_y, loc_z));
-            if !is_flying {
+            if is_flying {
+                accepted = validate_wyvern_step(
+                    &mut state.geodata,
+                    (cur_x, cur_y, cur_z),
+                    (loc_x, loc_y, loc_z),
+                );
+            } else {
                 if state.geodata.is_in_virtual_obstacle(loc_x, loc_y) {
                     accepted = None;
                 } else {
@@ -2416,19 +2741,32 @@ impl GameRuntime {
             (loc_x, loc_y, loc_z),
         );
 
-        let (has_geodata, target_z) = if within_tol {
-            if !is_flying && state.geodata.is_in_virtual_obstacle(loc_x, loc_y) {
-                let _ = state.hot_world.stop_movement(entity_id);
-                let stop_pkt =
-                    encode_stop_move(char_id as i32, cur_x, cur_y, cur_z, current_head);
-                broadcast_to_player_and_viewers(state, conn_id, &stop_pkt, outbound);
-                return;
-            }
-            let has_geodata = state.geodata.has_region_for(loc_x, loc_y);
-            let state_water = state.sessions.get(&conn_id).is_some_and(|s| s.in_water);
-            let allow_hybrid_bridge = state_water && state.geodata.uses_l2g2_format();
-            let in_water_zone = !is_flying
-                && is_point_in_water(
+        let (has_geodata, target_x, target_y, target_z) = if within_tol {
+            if is_flying {
+                let Some((vx, vy, vz)) = validate_wyvern_step(
+                    &mut state.geodata,
+                    (cur_x, cur_y, cur_z),
+                    (loc_x, loc_y, loc_z),
+                ) else {
+                    let _ = state.hot_world.stop_movement(entity_id);
+                    let stop_pkt =
+                        encode_stop_move(char_id as i32, cur_x, cur_y, cur_z, current_head);
+                    broadcast_to_player_and_viewers(state, conn_id, &stop_pkt, outbound);
+                    return;
+                };
+                (state.geodata.has_region_for(vx, vy), vx, vy, vz)
+            } else {
+                if state.geodata.is_in_virtual_obstacle(loc_x, loc_y) {
+                    let _ = state.hot_world.stop_movement(entity_id);
+                    let stop_pkt =
+                        encode_stop_move(char_id as i32, cur_x, cur_y, cur_z, current_head);
+                    broadcast_to_player_and_viewers(state, conn_id, &stop_pkt, outbound);
+                    return;
+                }
+                let has_geodata = state.geodata.has_region_for(loc_x, loc_y);
+                let state_water = state.sessions.get(&conn_id).is_some_and(|s| s.in_water);
+                let allow_hybrid_bridge = state_water && state.geodata.uses_l2g2_format();
+                let in_water_zone = is_point_in_water(
                     &mut state.geodata,
                     &self.world_data.water_zones,
                     loc_x,
@@ -2436,86 +2774,90 @@ impl GameRuntime {
                     loc_z,
                     allow_hybrid_bridge,
                 );
-            // Authoritative boat passengers returned early via `validate_position_in_vehicle`;
-            // never trust client-supplied `vehicle_id` to skip underground validation.
-            let _ = vehicle_id;
-            let auth_vehicle_id = state.sim.vehicles.boat_id_for_char(char_id);
-            let can_check = l2_world_data::movement::can_check_underground(
-                is_flying,
-                state_water,
-                auth_vehicle_id > 0,
-                auth_vehicle_id,
-                has_geodata,
-                in_water_zone,
-            );
-            let snapped_z = if has_geodata && !is_flying && auth_vehicle_id == 0 && !in_water_zone {
-                if let Some(floor_z) = state.geodata.floor_z(loc_x, loc_y, loc_z) {
-                    let mut out_z = None;
-                    if can_check {
-                        match l2_world_data::movement::underground_snap(
-                            true,
-                            cur_z,
-                            loc_z,
-                            floor_z,
-                            effects_can_move,
-                        ) {
-                            l2_world_data::movement::UndergroundSnapOutcome::Blocked { .. } => {
-                                let _ = state.hot_world.stop_movement(entity_id);
-                                let stop_pkt = encode_stop_move(
-                                    char_id as i32,
-                                    cur_x,
-                                    cur_y,
-                                    cur_z,
-                                    current_head,
-                                );
-                                broadcast_to_player_and_viewers(
-                                    state, conn_id, &stop_pkt, outbound,
-                                );
-                                return;
-                            }
-                            l2_world_data::movement::UndergroundSnapOutcome::Snapped {
-                                corrected_z,
-                            } => out_z = Some(corrected_z),
-                            l2_world_data::movement::UndergroundSnapOutcome::NotApplicable
-                            | l2_world_data::movement::UndergroundSnapOutcome::NoSnap => {}
-                        }
-                    }
-                    out_z
-                        .or_else(|| {
-                            snap_l2g2_dry_land_raw_z(
-                                &mut state.geodata,
+                // Authoritative boat passengers returned early via `validate_position_in_vehicle`;
+                // never trust client-supplied `vehicle_id` to skip underground validation.
+                let _ = vehicle_id;
+                let auth_vehicle_id = state.sim.vehicles.boat_id_for_char(char_id);
+                let can_check = l2_world_data::movement::can_check_underground(
+                    false,
+                    state_water,
+                    auth_vehicle_id > 0,
+                    auth_vehicle_id,
+                    has_geodata,
+                    in_water_zone,
+                );
+                let snapped_z = if has_geodata && auth_vehicle_id == 0 && !in_water_zone {
+                    if let Some(floor_z) = state.geodata.floor_z(loc_x, loc_y, loc_z) {
+                        let mut out_z = None;
+                        if can_check {
+                            match l2_world_data::movement::underground_snap(
+                                true,
                                 cur_z,
-                                loc_x,
-                                loc_y,
                                 loc_z,
                                 floor_z,
-                            )
-                        })
-                        .unwrap_or(loc_z)
+                                effects_can_move,
+                            ) {
+                                l2_world_data::movement::UndergroundSnapOutcome::Blocked { .. } => {
+                                    let _ = state.hot_world.stop_movement(entity_id);
+                                    let stop_pkt = encode_stop_move(
+                                        char_id as i32,
+                                        cur_x,
+                                        cur_y,
+                                        cur_z,
+                                        current_head,
+                                    );
+                                    broadcast_to_player_and_viewers(
+                                        state, conn_id, &stop_pkt, outbound,
+                                    );
+                                    return;
+                                }
+                                l2_world_data::movement::UndergroundSnapOutcome::Snapped {
+                                    corrected_z,
+                                } => out_z = Some(corrected_z),
+                                l2_world_data::movement::UndergroundSnapOutcome::NotApplicable
+                                | l2_world_data::movement::UndergroundSnapOutcome::NoSnap => {}
+                            }
+                        }
+                        out_z
+                            .or_else(|| {
+                                snap_l2g2_dry_land_raw_z(
+                                    &mut state.geodata,
+                                    cur_z,
+                                    loc_x,
+                                    loc_y,
+                                    loc_z,
+                                    floor_z,
+                                )
+                            })
+                            .unwrap_or(loc_z)
+                    } else {
+                        loc_z
+                    }
                 } else {
                     loc_z
-                }
-            } else {
-                loc_z
-            };
-            (has_geodata, snapped_z)
+                };
+                (has_geodata, loc_x, loc_y, snapped_z)
+            }
         } else {
-            (false, loc_z)
+            (false, loc_x, loc_y, loc_z)
         };
 
         let (reply_x, reply_y, reply_z) = if within_tol {
-            let _ = state
-                .hot_world
-                .set_position(entity_id, loc_x as f32, loc_y as f32, target_z as f32);
+            let _ = state.hot_world.set_position(
+                entity_id,
+                target_x as f32,
+                target_y as f32,
+                target_z as f32,
+            );
             state
                 .aoi_grid
-                .upsert(entity_id, f64::from(loc_x), f64::from(loc_y));
+                .upsert(entity_id, f64::from(target_x), f64::from(target_y));
             if let Some(actor) = state.sessions.get_mut(&conn_id).and_then(|s| s.actor.as_mut()) {
                 actor.head = head;
             }
             let moved_far = match state.last_committed_pos.get(&char_id).copied() {
                 Some((px, py, pz)) => {
-                    l2_world_data::movement::dist_sq_3d((px, py, pz), (loc_x, loc_y, target_z))
+                    l2_world_data::movement::dist_sq_3d((px, py, pz), (target_x, target_y, target_z))
                         >= DURABLE_MOVE_STEP_SQ
                 }
                 None => true,
@@ -2526,16 +2868,16 @@ impl GameRuntime {
             {
                 if let Ok(mut st) = self.store.lock() {
                     if st
-                        .record_location(char_id, loc_x, loc_y, target_z, head, false)
+                        .record_location(char_id, target_x, target_y, target_z, head, false)
                         .is_ok()
                     {
                         state
                             .last_committed_pos
-                            .insert(char_id, (loc_x, loc_y, target_z));
+                            .insert(char_id, (target_x, target_y, target_z));
                     }
                 }
             }
-            (loc_x, loc_y, target_z)
+            (target_x, target_y, target_z)
         } else {
             (cur_x, cur_y, cur_z)
         };
@@ -4229,6 +4571,7 @@ mod tests {
         {
             let s = state.sessions.get_mut(&1).unwrap();
             s.in_water = true;
+            s.liquid_status = l2_geodata_core::LiquidStatus::Submerged;
             s.next_drown_tick_ms = Some(4000);
             s.effects = vec![mk_eff(9001, "block_hp", vec![], vec![("blockHp", true)])];
         }
@@ -4841,11 +5184,20 @@ mod tests {
         let (_tmp, _wd, _store, mut state, conn_id, char_id) =
             make_water_move_test_state("surface_swim_stay", 100, 100, -3_780);
         let pid = char_id as u32;
-        // Shallow seabed at -3800 (within 64u of surface -3780!) must NOT pull swimmers down.
-        let zb = (-3_800i16).to_le_bytes();
+        // Block (0, 0) [x=0..127] and (1..5, 0): shallow seabed -3800 (depth 20u = Wading).
+        // Row by=1 [y=128..255]: seabed -3840 (depth 60u > 48u, within 64u) = SurfaceSwim.
+        let mut idx = vec![0i32; 65_536];
+        let zb_shallow = (-3_800i16).to_le_bytes();
+        let mut bytes = vec![0u8, zb_shallow[0], zb_shallow[1]];
+        let deep60_off = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-3_840i16).to_le_bytes());
+        for bx in 0..16usize {
+            idx[(bx << 8) + 1] = deep60_off;
+        }
         state
             .geodata
-            .register_test_region(20, 18, vec![0i32; 65_536], vec![0u8, zb[0], zb[1]])
+            .register_test_region(20, 18, idx, bytes)
             .unwrap();
         let water = [l2_world_data::zones::WaterZone {
             id: 10,
@@ -4861,9 +5213,17 @@ mod tests {
         let run_spd = state.sessions[&conn_id].actor.as_ref().unwrap().run_speed;
         assert_ne!(swim_spd, run_spd, "positive control requires distinct swim/run speeds");
 
+        // Depth 20u (<= 48u) stays Wading: walk/run speed, feet on bed -3800, no swim.
         let mut out = Vec::new();
         assert!(start_player_move_to(&mut state, conn_id, 600, 100, -3_780, &water, &mut out));
-        assert_eq!(first_move_dest(&out), Some((600, 100, -3_780)));
+        assert_eq!(first_move_dest(&out), Some((600, 100, -3_800)));
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, run_spd as f32);
+
+        // Depth 60u (> 48u, still < 64u) enters SurfaceSwim: stays at -3780 at swim_speed.
+        let _ = state.hot_world.set_position(pid, 100.0, 180.0, -3_780.0);
+        out.clear();
+        assert!(start_player_move_to(&mut state, conn_id, 600, 180, -3_780, &water, &mut out));
+        assert_eq!(first_move_dest(&out), Some((600, 180, -3_780)));
         assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, swim_spd as f32);
     }
 
@@ -5037,11 +5397,16 @@ mod tests {
         let _ = state.hot_world.set_position(pid, 200.0, 100.0, -3_780.0);
         let _ = state.hot_world.set_destination(pid, 600.0, 100.0, -3_780.0, run_spd as f32);
 
-        // Step across x=256 boundary mid-leg (still moving, not arrived).
+        // Step across x=256 boundary mid-leg at surface (still moving, not arrived):
+        // enters SurfaceSwim (in_water=true, swim_speed, CharInfo), NO breath bar yet.
         let _ = state.hot_world.set_position(pid, 300.0, 100.0, -3_780.0);
         out.clear();
         tick_drowning(&wd, &store, &mut state, 2_000, &mut out);
         assert!(state.sessions[&conn_id].in_water, "mid-leg entry must flip in_water=true");
+        assert_eq!(
+            state.sessions[&conn_id].liquid_status,
+            l2_geodata_core::LiquidStatus::SurfaceSwim
+        );
         assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, swim_spd as f32);
         let self_ops: Vec<u8> = out
             .iter()
@@ -5057,8 +5422,32 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(self_ops.contains(&0x6d), "expected SetupGauge on mid-leg water entry, got {self_ops:?}");
+        assert!(
+            !self_ops.contains(&0x6d),
+            "SurfaceSwim at surface (eyes above water) must not emit SetupGauge, got {self_ops:?}"
+        );
         assert!(viewer_ops.contains(&0x03), "expected CharInfo broadcast on mid-leg water entry, got {viewer_ops:?}");
+
+        // Diving so eyes drop below -3780 enters Submerged and emits SetupGauge (0x6d).
+        let _ = state.hot_world.set_position(pid, 300.0, 100.0, -3_860.0);
+        out.clear();
+        tick_drowning(&wd, &store, &mut state, 2_050, &mut out);
+        assert_eq!(
+            state.sessions[&conn_id].liquid_status,
+            l2_geodata_core::LiquidStatus::Submerged
+        );
+        assert_eq!(setup_gauges_in(&out, conn_id), vec![(2, 60_000, 60_000)]);
+
+        // Surfacing back to -3780 dismisses breath gauge while keeping SurfaceSwim (in_water=true).
+        let _ = state.hot_world.set_position(pid, 300.0, 100.0, -3_780.0);
+        out.clear();
+        tick_drowning(&wd, &store, &mut state, 2_080, &mut out);
+        assert!(state.sessions[&conn_id].in_water);
+        assert_eq!(
+            state.sessions[&conn_id].liquid_status,
+            l2_geodata_core::LiquidStatus::SurfaceSwim
+        );
+        assert_eq!(setup_gauges_in(&out, conn_id), vec![(2, 0, 0)]);
 
         // Now step back onto dry beach mid-leg and verify exit flip + speed restore.
         let _ = state.hot_world.set_destination(pid, 50.0, 100.0, -3_780.0, swim_spd as f32);
@@ -5066,6 +5455,10 @@ mod tests {
         out.clear();
         tick_drowning(&wd, &store, &mut state, 2_100, &mut out);
         assert!(!state.sessions[&conn_id].in_water, "mid-leg exit must flip in_water=false");
+        assert_eq!(
+            state.sessions[&conn_id].liquid_status,
+            l2_geodata_core::LiquidStatus::Dry
+        );
         assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, run_spd as f32);
     }
 
@@ -5622,12 +6015,17 @@ mod tests {
         assert!(!state.sessions[&1].in_water);
         assert!(setup_gauges_in(&out, 1).is_empty());
 
-        // Exiting stale in_water=true onto Magic Shop courtyard with raw -3755 clears gauge & snaps to -3730.
-        state.sessions.get_mut(&1).unwrap().in_water = true;
+        // Exiting stale submerged state onto Magic Shop courtyard with raw -3755 clears gauge & snaps to -3730.
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.in_water = true;
+            s.liquid_status = l2_geodata_core::LiquidStatus::Submerged;
+        }
         out.clear();
         runtime.on_validate_position(&mut state, 1, -84_600, 240_937, -3_755, 100, 0, &mut out);
         assert_eq!(packet_pos_xyz(&out, 1, 0x61), Some((-84_600, 240_937, -3_730)));
         assert!(!state.sessions[&1].in_water);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Dry);
         assert_eq!(setup_gauges_in(&out, 1), vec![(2, 0, 0)]);
 
         let _ = state.hot_world.set_position(pid, -82_475.0, 239_056.0, -3_720.0);
@@ -5692,7 +6090,7 @@ mod tests {
         assert_eq!(first_move_dest(&out), Some((-86_000, 240_937, -3_754)));
         assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, swim_spd as f32);
 
-        // Surface swimming emits SetupGauge (0x6d, color=2, 60000ms) and sets in_water=true.
+        // Surface swimming keeps in_water=true (swim speed) with NO breath bar (eyes above surface).
         out.clear();
         sync_water_state(
             &runtime.world_data,
@@ -5705,16 +6103,48 @@ mod tests {
             &mut out,
         );
         assert!(state.sessions[&1].in_water);
-        assert_eq!(setup_gauges_in(&out, 1), vec![(2, 60_000, 60_000)]);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::SurfaceSwim
+        );
+        assert!(setup_gauges_in(&out, 1).is_empty());
 
-        // Diving deep (-4200) keeps in_water=true and ValidatePosition does not snap to seabed or dry land.
+        // Diving deep (-4200, eyes below -3753.993) enters Submerged and emits SetupGauge (0x6d, color=2, 60000ms).
         out.clear();
         runtime.on_validate_position(&mut state, 1, -86_000, 240_937, -4_200, 0, 0, &mut out);
         assert_eq!(packet_pos_xyz(&out, 1, 0x61), Some((-86_000, 240_937, -4_200)));
         assert!(state.sessions[&1].in_water);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::Submerged
+        );
+        assert_eq!(setup_gauges_in(&out, 1), vec![(2, 60_000, 60_000)]);
+
+        // Surfacing back to -3754 dismisses breath gauge while keeping SurfaceSwim (in_water=true).
+        out.clear();
+        sync_water_state(
+            &runtime.world_data,
+            &mut state,
+            1,
+            -86_000,
+            240_937,
+            -3_754,
+            1_500,
+            &mut out,
+        );
+        assert!(state.sessions[&1].in_water);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::SurfaceSwim
+        );
+        assert_eq!(setup_gauges_in(&out, 1), vec![(2, 0, 0)]);
 
         // Dry beach (+14u above sea at -3740) -> deep ocean enters water at swim_speed.
-        state.sessions.get_mut(&1).unwrap().in_water = false;
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.in_water = false;
+            s.liquid_status = l2_geodata_core::LiquidStatus::Dry;
+        }
         let _ = state.hot_world.set_position(pid, -85_250.0, 240_937.0, -3_740.0);
         out.clear();
         assert!(start_player_move_to(
@@ -5728,5 +6158,440 @@ mod tests {
         ));
         assert_eq!(first_move_dest(&out), Some((-86_000, 240_937, -3_754)));
         assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, swim_spd as f32);
+    }
+
+    fn build_test_l2g2_wyvern_region(
+        rx: u8,
+        ry: u8,
+        tris: &[[[f32; 3]; 3]],
+        water_min_raw_z: f32,
+        water_max_raw_z: f32,
+    ) -> Arc<super::geodata::L2g2Region> {
+        let crc32 = |bytes: &[u8]| -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        };
+        let wx = (i32::from(rx) - 20) * 32_768;
+        let wy = (i32::from(ry) - 18) * 32_768;
+        let wx_f = wx as f32;
+        let wy_f = wy as f32;
+        let mut min_b = [f32::INFINITY; 3];
+        let mut max_b = [f32::NEG_INFINITY; 3];
+        for tri in tris {
+            for p in tri {
+                for a in 0..3 {
+                    min_b[a] = min_b[a].min(p[a]);
+                    max_b[a] = max_b[a].max(p[a]);
+                }
+            }
+        }
+        let mut bvh = Vec::new();
+        bvh.extend_from_slice(&((tris.len() * 3) as u32).to_le_bytes());
+        bvh.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+        bvh.extend_from_slice(&1u32.to_le_bytes());
+        bvh.extend_from_slice(&(0x02u32 | 0x04u32).to_le_bytes());
+        for c in min_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in max_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0.0f32.to_le_bytes());
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        for tri in tris {
+            for p in tri {
+                for c in p {
+                    bvh.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        for i in 0..(tris.len() * 3) as u32 {
+            bvh.extend_from_slice(&i.to_le_bytes());
+        }
+        for c in min_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in max_b {
+            bvh.extend_from_slice(&c.to_le_bytes());
+        }
+        bvh.extend_from_slice(&0u32.to_le_bytes());
+        bvh.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+
+        let mut rwv1 = Vec::new();
+        rwv1.extend_from_slice(b"RWV1");
+        rwv1.extend_from_slice(&[1u8, rx, ry, 0]);
+        rwv1.extend_from_slice(&1u32.to_le_bytes());
+        rwv1.extend_from_slice(&0u32.to_le_bytes());
+        for v in [
+            wx_f,
+            wy_f,
+            water_min_raw_z,
+            wx_f + 32_768.0,
+            wy_f + 32_768.0,
+            water_max_raw_z,
+        ] {
+            rwv1.extend_from_slice(&v.to_le_bytes());
+        }
+        rwv1.extend_from_slice(&[0u8, 0, 0, 0]);
+        rwv1.extend_from_slice(&water_max_raw_z.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&0.0f32.to_le_bytes());
+        rwv1.extend_from_slice(&4u32.to_le_bytes());
+        for [px, py] in [
+            [wx_f, wy_f],
+            [wx_f + 32_768.0, wy_f],
+            [wx_f + 32_768.0, wy_f + 32_768.0],
+            [wx_f, wy_f + 32_768.0],
+        ] {
+            rwv1.extend_from_slice(&px.to_le_bytes());
+            rwv1.extend_from_slice(&py.to_le_bytes());
+        }
+
+        let sections = [(0x0002u16, 1u16, bvh), (0x0004u16, 0u16, rwv1)];
+        let dir_end = 64 + sections.len() * 24;
+        let mut cursor = dir_end;
+        let mut entries = Vec::new();
+        for (kind, flags, payload) in &sections {
+            let off = (cursor + 7) & !7;
+            entries.push((*kind, *flags, crc32(payload), off as u64, payload.len() as u32));
+            cursor = off + payload.len();
+        }
+        let mut out = vec![0u8; cursor];
+        for (e, (_, _, payload)) in entries.iter().zip(sections.iter()) {
+            let s = e.3 as usize;
+            out[s..s + payload.len()].copy_from_slice(payload);
+        }
+        let payload_crc = crc32(&out[dir_end..]);
+        for (i, e) in entries.iter().enumerate() {
+            let p = 64 + i * 24;
+            out[p..p + 2].copy_from_slice(&e.0.to_le_bytes());
+            out[p + 2..p + 4].copy_from_slice(&e.1.to_le_bytes());
+            out[p + 4..p + 8].copy_from_slice(&e.2.to_le_bytes());
+            out[p + 8..p + 16].copy_from_slice(&e.3.to_le_bytes());
+            out[p + 16..p + 20].copy_from_slice(&e.4.to_le_bytes());
+            out[p + 20..p + 24].copy_from_slice(&e.4.to_le_bytes());
+        }
+        out[0..4].copy_from_slice(b"L2G2");
+        out[4..6].copy_from_slice(&1u16.to_le_bytes());
+        out[10] = rx;
+        out[11] = ry;
+        out[14] = 16;
+        out[15] = 2;
+        out[16..18].copy_from_slice(&4500u16.to_le_bytes());
+        out[18..20].copy_from_slice(&46u16.to_le_bytes());
+        out[20..22].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        out[28..32].copy_from_slice(&payload_crc.to_le_bytes());
+        let total_len = out.len() as u64;
+        out[32..40].copy_from_slice(&total_len.to_le_bytes());
+        out[40..44].copy_from_slice(&wx.to_le_bytes());
+        out[44..48].copy_from_slice(&wy.to_le_bytes());
+        out[48..52].copy_from_slice(&(-4_682i32).to_le_bytes());
+        out[52..56].copy_from_slice(&1u32.to_le_bytes());
+        let hcrc = crc32(&out[0..64]);
+        out[24..28].copy_from_slice(&hcrc.to_le_bytes());
+        Arc::new(super::geodata::L2g2Region::from_bytes(&out).expect("decode wyvern test l2g2"))
+    }
+
+    #[test]
+    fn liquid_status_wading_hysteresis_and_eyes_vs_feet() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("liquid_wading_hyst");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        let (run_spd, swim_spd) = {
+            let a = state.sessions[&1].actor.as_ref().unwrap();
+            (a.run_speed, a.swim_speed)
+        };
+        // Region (17, 25): RWV1 sea raw -3780 -> server -3754.
+        // Quads with exact depths: 48u (-3802), 49u (-3803), 45u (-3799), 41u (-3795), 902u (-4656).
+        let region = build_test_l2g2_rwv1_region(
+            17,
+            25,
+            -4_682,
+            &[
+                (-85_000.0, 240_000.0, -84_800.0, 240_200.0, -3_828.0), // server -3802, depth 48
+                (-84_800.0, 240_000.0, -84_600.0, 240_200.0, -3_829.0), // server -3803, depth 49
+                (-84_600.0, 240_000.0, -84_400.0, 240_200.0, -3_825.0), // server -3799, depth 45
+                (-84_400.0, 240_000.0, -84_200.0, 240_200.0, -3_821.0), // server -3795, depth 41
+                (-86_000.0, 240_000.0, -85_500.0, 240_500.0, -4_682.0), // server -4656, depth 902
+            ],
+            -4_780.0,
+            -3_780.0,
+        );
+        state.geodata.register_test_l2g2_region(17, 25, region);
+        let eye_h = {
+            let sz = state.sessions[&1].actor.as_ref().unwrap().size;
+            l2_geodata_core::head_height_for_size(sz)
+        };
+        assert!((36.0..=56.0).contains(&eye_h));
+
+        // 1. Depth 48.0 stays Wading (dry-footed: run_speed, !in_water, no breath bar).
+        let _ = state.hot_world.set_position(pid, -84_950.0, 240_100.0, -3_802.0);
+        let mut out = Vec::new();
+        sync_water_state(&runtime.world_data, &mut state, 1, -84_900, 240_100, -3_802, 1_000, &mut out);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Wading);
+        assert!(!state.sessions[&1].in_water);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+        out.clear();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -84_850,
+            240_100,
+            -3_802,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, run_spd as f32);
+
+        // 2. Hysteresis (48.0 > 42.0):
+        //    - At the surface (feet=-3754, eyes above water): 49 enters SurfaceSwim, 45 stays, 41 exits to Wading.
+        out.clear();
+        sync_water_state(&runtime.world_data, &mut state, 1, -84_700, 240_100, -3_754, 1_100, &mut out);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::SurfaceSwim);
+        assert!(state.sessions[&1].in_water);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+
+        out.clear();
+        sync_water_state(&runtime.world_data, &mut state, 1, -84_500, 240_100, -3_754, 1_200, &mut out);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::SurfaceSwim,
+            "depth 45u must remain swimming under 42u exit hysteresis"
+        );
+        assert!(state.sessions[&1].in_water);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+
+        out.clear();
+        sync_water_state(&runtime.world_data, &mut state, 1, -84_300, 240_100, -3_754, 1_300, &mut out);
+        assert_eq!(
+            state.sessions[&1].liquid_status,
+            l2_geodata_core::LiquidStatus::Wading,
+            "depth 41u must exit swim back to wading"
+        );
+        assert!(!state.sessions[&1].in_water);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+
+        //    - With feet on the bed (-3803, eye_h < 49u -> eyes below surface): 49 enters Submerged with breath bar,
+        //      45 stays Submerged, 41 exits to Wading and dismisses breath bar.
+        out.clear();
+        sync_water_state(&runtime.world_data, &mut state, 1, -84_700, 240_100, -3_803, 1_400, &mut out);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Submerged);
+        assert!(state.sessions[&1].in_water);
+        assert_eq!(setup_gauges_in(&out, 1), vec![(2, 60_000, 60_000)]);
+
+        out.clear();
+        sync_water_state(&runtime.world_data, &mut state, 1, -84_500, 240_100, -3_799, 1_500, &mut out);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Submerged);
+        assert!(state.sessions[&1].in_water);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+
+        out.clear();
+        sync_water_state(&runtime.world_data, &mut state, 1, -84_300, 240_100, -3_795, 1_600, &mut out);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Wading);
+        assert!(!state.sessions[&1].in_water);
+        assert_eq!(setup_gauges_in(&out, 1), vec![(2, 0, 0)]);
+
+        // 3. Deep water eyes-vs-feet & drowning gating (+4u exit hysteresis).
+        let _ = state.hot_world.set_position(pid, -85_750.0, 240_250.0, -3_754.0);
+        out.clear();
+        sync_water_state(&runtime.world_data, &mut state, 1, -85_750, 240_250, -3_754, 2_000, &mut out);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::SurfaceSwim);
+        assert!(state.sessions[&1].in_water);
+        assert!(state.sessions[&1].next_drown_tick_ms.is_none());
+        assert!(setup_gauges_in(&out, 1).is_empty());
+        let hp_before = state.hot_world.get_entity(pid).unwrap().hp;
+        out.clear();
+        tick_drowning(&runtime.world_data, &runtime.store, &mut state, 90_000, &mut out);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, hp_before);
+
+        // Move eyes strictly below surface (-3754 - eye_h - 2).
+        let sub_z = -3_754 - eye_h.ceil() as i32 - 2;
+        let _ = state.hot_world.set_position(pid, -85_750.0, 240_250.0, sub_z as f32);
+        out.clear();
+        sync_water_state(&runtime.world_data, &mut state, 1, -85_750, 240_250, sub_z, 3_000, &mut out);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Submerged);
+        assert_eq!(setup_gauges_in(&out, 1), vec![(2, 60_000, 60_000)]);
+        let deadline = state.sessions[&1].next_drown_tick_ms.expect("drown timer set");
+
+        // Eye hysteresis: eye_z = surface + 3 stays Submerged.
+        let hyst_stay_z = -3_754 - eye_h.round() as i32 + 3;
+        let _ = state
+            .hot_world
+            .set_position(pid, -85_750.0, 240_250.0, hyst_stay_z as f32);
+        out.clear();
+        sync_water_state(&runtime.world_data, &mut state, 1, -85_750, 240_250, hyst_stay_z, 3_500, &mut out);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::Submerged);
+        assert!(setup_gauges_in(&out, 1).is_empty());
+
+        // Drowning ticks once past deadline while Submerged.
+        out.clear();
+        tick_drowning(&runtime.world_data, &runtime.store, &mut state, deadline, &mut out);
+        assert!(state.hot_world.get_entity(pid).unwrap().hp < hp_before);
+
+        // Eye rises to surface + 6 -> SurfaceSwim, gauge dismissed, in_water stays true.
+        let hyst_exit_z = -3_754 - eye_h.round() as i32 + 6;
+        let _ = state
+            .hot_world
+            .set_position(pid, -85_750.0, 240_250.0, hyst_exit_z as f32);
+        out.clear();
+        sync_water_state(&runtime.world_data, &mut state, 1, -85_750, 240_250, hyst_exit_z, deadline + 100, &mut out);
+        assert_eq!(state.sessions[&1].liquid_status, l2_geodata_core::LiquidStatus::SurfaceSwim);
+        assert!(state.sessions[&1].in_water);
+        assert!(state.sessions[&1].next_drown_tick_ms.is_none());
+        assert_eq!(setup_gauges_in(&out, 1), vec![(2, 0, 0)]);
+
+        // Swimming in deep water uses swim_speed.
+        out.clear();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -85_650,
+            240_250,
+            -3_754,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().move_speed, swim_spd as f32);
+    }
+
+    #[test]
+    fn wyvern_flight_uses_slide_move_blocks_walls_ceilings_and_water_skim() {
+        let (_tmp, runtime, char_id) = setup_magic_shop_l2g2_runtime("wyvern_slide_move");
+        let pid = char_id as u32;
+        let mut state = runtime.state.lock().unwrap();
+        // Raw Z offset is -26u (raw = server - 26):
+        // - Vertical wall at x = -84000, y in [240000, 242000], server z in [-3900, -3000].
+        // - Low roof slab at x in [-83000, -82600], y in [240000, 240400], server z = -3500.
+        // - RWV1 sea surface at raw -3780 -> server -3754.
+        let tris = [
+            // Vertical wall facing -X.
+            [[-84_000.0, 240_000.0, -3_926.0], [-84_000.0, 242_000.0, -3_926.0], [-84_000.0, 242_000.0, -3_026.0]],
+            [[-84_000.0, 240_000.0, -3_926.0], [-84_000.0, 242_000.0, -3_026.0], [-84_000.0, 240_000.0, -3_026.0]],
+            // Low ceiling slab at raw -3526 (server -3500).
+            [[-83_000.0, 240_000.0, -3_526.0], [-82_600.0, 240_000.0, -3_526.0], [-82_600.0, 240_400.0, -3_526.0]],
+            [[-83_000.0, 240_000.0, -3_526.0], [-82_600.0, 240_400.0, -3_526.0], [-83_000.0, 240_400.0, -3_526.0]],
+        ];
+        let region = build_test_l2g2_wyvern_region(17, 25, &tris, -4_780.0, -3_780.0);
+        state.geodata.register_test_l2g2_region(17, 25, region);
+        state.sessions.get_mut(&1).unwrap().mount_npc_id = l2_siege_core::rules::WYVERN_NPC_ID;
+        let has_action_failed = |cmds: &[OutboundCmd]| {
+            cmds.iter().any(|cmd| {
+                matches!(cmd, OutboundCmd::Send(_, frame)
+                    if unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x25))
+            })
+        };
+
+        // 1. Open-sky flight succeeds.
+        let _ = state.hot_world.set_position(pid, -84_300.0, 241_000.0, -3_400.0);
+        let mut out = Vec::new();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -84_150,
+            241_000,
+            -3_400,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert_eq!(first_move_dest(&out), Some((-84_150, 241_000, -3_400)));
+
+        // 2. Flying straight into the vertical wall clamps outside x <= -84000 - R(30).
+        out.clear();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -83_800,
+            241_000,
+            -3_400,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        let wall_dest = first_move_dest(&out).expect("clamped move emitted");
+        assert!(
+            wall_dest.0 <= -84_025,
+            "wyvern must not fly through wall at x=-84000, got {wall_dest:?}"
+        );
+
+        // 3. Flying straight under low ceiling (100u below slab at -3500) is denied with ActionFailed.
+        let _ = state.hot_world.set_position(pid, -83_200.0, 240_200.0, -3_600.0);
+        out.clear();
+        assert!(!start_player_move_to(
+            &mut state,
+            1,
+            -82_800,
+            240_200,
+            -3_600,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert!(has_action_failed(&out));
+
+        // 4. Diving into RWV1 ocean (-3754) clamps onto water-skim plane (>= -3754 + 30 = -3724).
+        let _ = state.hot_world.set_position(pid, -85_000.0, 241_000.0, -3_500.0);
+        out.clear();
+        assert!(start_player_move_to(
+            &mut state,
+            1,
+            -85_200,
+            241_000,
+            -3_900,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        let skim_dest = first_move_dest(&out).expect("water-skim move emitted");
+        assert!(
+            skim_dest.2 >= -3_725,
+            "wyvern must skim above RWV1 sea -3754 + R(30), got {skim_dest:?}"
+        );
+
+        // 5. on_stop_move and on_validate_position refuse wall-teleport & underwater client reports.
+        let _ = state.hot_world.set_position(pid, -84_100.0, 241_000.0, -3_400.0);
+        out.clear();
+        runtime.on_stop_move(&mut state, 1, -83_900, 241_000, -3_400, 100, &mut out);
+        assert!(
+            state.hot_world.get_entity(pid).unwrap().x <= -84_025.0,
+            "StopMove must clamp wyvern before wall, got x={}",
+            state.hot_world.get_entity(pid).unwrap().x
+        );
+
+        let _ = state.hot_world.set_position(pid, -84_100.0, 241_000.0, -3_400.0);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -83_900, 241_000, -3_400, 100, 0, &mut out);
+        assert!(
+            state.hot_world.get_entity(pid).unwrap().x <= -84_025.0,
+            "ValidatePosition must clamp wyvern before wall, got x={}",
+            state.hot_world.get_entity(pid).unwrap().x
+        );
+
+        let _ = state.hot_world.set_position(pid, -85_000.0, 241_000.0, -3_650.0);
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, -85_000, 241_000, -3_850, 100, 0, &mut out);
+        assert!(
+            state.hot_world.get_entity(pid).unwrap().z >= -3_725.0,
+            "ValidatePosition must not let wyvern dive underwater, got z={}",
+            state.hot_world.get_entity(pid).unwrap().z
+        );
+    }
+
+    #[test]
+    fn forward_dock_probe_steps_from_rwv1_water_onto_dry_dock() {
+        let (_tmp, runtime, _char_id) = setup_magic_shop_l2g2_runtime("fwd_dock_probe");
+        let mut state = runtime.state.lock().unwrap();
+        // Seabed -4656 at x < -85504, dry beach/dock deck at -3740 (+14u above RWV1 sea -3754) at x >= -85504.
+        let hit = state
+            .geodata
+            .forward_dock_probe((-85_520, 240_937, -3_754), (-85_420, 240_937, -3_740), 128.0)
+            .expect("forward_dock_probe should step onto dry dock deck");
+        assert!(hit.0 >= -85_504 && hit.2 == -3_740, "unexpected dock hit: {hit:?}");
     }
 }

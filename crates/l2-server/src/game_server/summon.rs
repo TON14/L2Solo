@@ -2250,12 +2250,23 @@ pub(super) fn force_dismount_if_mounted_with_store(
     }
     let ride_pkt = encode_ride(char_id as i32, false, 0);
     broadcast_to_player_and_viewers(state, conn_id, &ride_pkt, outbound);
-    let mut final_pos = fallback_pos.unwrap_or((0, 0, 0));
+    let mut final_pos = fallback_pos;
     if let Some(plan) = wyvern_plan {
         match plan.outcome {
             super::geodata::DismountOutcome::Allow { z, .. } => {
                 if let Some((px, py, pz)) = plan.pos {
-                    let gz = f64_to_i32(f64::from(z.round()));
+                    let mut gz = f64_to_i32(f64::from(z.round()));
+                    if pz - gz > 128
+                        && let Some(ray_z) = state.geodata.ground_z_raycast(
+                            px,
+                            py,
+                            pz,
+                            l2_geodata_core::WYVERN_DISMOUNT_RAY_MAX_DROP_U,
+                        )
+                        && (ray_z - gz).abs() > 16
+                    {
+                        gz = ray_z;
+                    }
                     if (gz - pz).abs() > 16 {
                         super::siege::apply_wyvern_relocation(
                             state,
@@ -2268,9 +2279,9 @@ pub(super) fn force_dismount_if_mounted_with_store(
                         let val_pkt =
                             encode_validate_location(plan.char_id as i32, px, py, gz, plan.head);
                         broadcast_to_player_and_viewers(state, conn_id, &val_pkt, outbound);
-                        final_pos = (px, py, gz);
+                        final_pos = Some((px, py, gz));
                     } else {
-                        final_pos = (px, py, pz);
+                        final_pos = Some((px, py, pz));
                     }
                 }
             }
@@ -2288,7 +2299,7 @@ pub(super) fn force_dismount_if_mounted_with_store(
                 );
                 let val_pkt = encode_validate_location(plan.char_id as i32, rx, ry, rz, plan.head);
                 broadcast_to_player_and_viewers(state, conn_id, &val_pkt, outbound);
-                final_pos = (rx, ry, rz);
+                final_pos = Some((rx, ry, rz));
             }
             super::geodata::DismountOutcome::Deny => {
                 if let Some((px, py, pz)) = plan.pos {
@@ -2312,12 +2323,12 @@ pub(super) fn force_dismount_if_mounted_with_store(
                         false,
                         outbound,
                     );
-                    final_pos = (dest.loc_x, dest.loc_y, dest.loc_z);
+                    final_pos = Some((dest.loc_x, dest.loc_y, dest.loc_z));
                 }
             }
         }
     }
-    Some(final_pos)
+    final_pos
 }
 
 /// ActionUse 0x26 (38): toggles riding an active Strider (`12526..=12528`).
