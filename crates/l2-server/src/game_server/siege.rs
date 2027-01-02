@@ -5737,12 +5737,24 @@ pub(super) fn apply_wyvern_relocation(
 
 /// Clears active Wyvern mount state on player death via the death-safe dismount path
 /// (relocates to verified ground or falls back to nearest town respawn on `Deny`).
+#[allow(dead_code)]
 pub(super) fn on_player_died(
     state: &mut WorldState,
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let _ = super::summon::force_dismount_if_mounted(state, conn_id, outbound);
+    on_player_died_with_store(None, state, conn_id, outbound);
+}
+
+/// Clears active Wyvern mount state on player death, persisting any `Relocate` or
+/// `Deny` town-restart coordinates to SQLite when `store` is supplied.
+pub(super) fn on_player_died_with_store(
+    store: Option<&Arc<Mutex<WorldStore>>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let _ = super::summon::force_dismount_if_mounted_with_store(store, state, conn_id, outbound);
 }
 
 /// Dismounts an active Wyvern after checking `safe_dismount_landing`, broadcasts
@@ -7370,7 +7382,7 @@ pub(super) fn mass_teleporter_bypass(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::game_server::clan::tests::{setup_clan_runtime, spawn_clan_player};
     use crate::persistence::AddItemSpec;
@@ -11830,7 +11842,7 @@ mod tests {
     }
 
     /// Minimal pure-safe `L2G2 v1.0` container encoder for in-process `l2-server` tests.
-    fn build_synthetic_server_l2g2(
+    pub(in crate::game_server) fn build_synthetic_server_l2g2(
         rx: u8,
         ry: u8,
         tris: &[[[f32; 3]; 3]],
@@ -12119,22 +12131,35 @@ mod tests {
         assert!(!ops.contains(&0x28));
         assert!(!ops.contains(&0x61));
 
-        // 5. Death Relocate: clears mount and sends ValidateLocation(0x61) to connected floor.
+        // 5. Death Relocate: clears mount, persists connected floor to SQLite, and sends ValidateLocation(0x61).
         mount_player(&mut state, 128.0, 128.0, 350.0);
         out.clear();
-        assert!(super::super::summon::force_dismount_if_mounted(&mut state, 1, &mut out));
+        assert!(super::super::summon::force_dismount_if_mounted_with_store(
+            Some(&runtime.store),
+            &mut state,
+            1,
+            &mut out,
+        ));
         assert_eq!(state.sessions[&1].mount_npc_id, 0);
         let ops = extract_opcodes(&out, 1);
         assert!(ops.contains(&0x86));
         assert!(ops.contains(&0x61), "death Relocate must emit ValidateLocation(0x61)");
         let snap = state.hot_world.get_entity(char_id as u32).unwrap();
         assert!((snap.z - 26.0).abs() < 1.0, "death Relocate must land on server_z=26, got {}", snap.z);
+        {
+            let st = runtime.store.lock().unwrap();
+            let ch = st.character_by_id(char_id).unwrap();
+            assert_eq!(ch.loc_x, snap.x.round() as i32);
+            assert_eq!(ch.loc_y, snap.y.round() as i32);
+            assert_eq!(ch.loc_z, 26);
+        }
 
-        // 6. Death Deny (via siege::on_player_died): clears mount and town-restarts via TeleportToLocation(0x28).
+        // 6. Death Deny (via siege::on_player_died_with_store): clears mount, town-restarts via TeleportToLocation(0x28),
+        //    and persists the nearest-town coordinates to SQLite so reconnect/restart cannot revert onto the roof.
         mount_player(&mut state, 256.0, 33_024.0, 400.0);
         let expected_town = l2_world_data::restart::respawn_coords(256, 33_024, Some(400));
         out.clear();
-        on_player_died(&mut state, 1, &mut out);
+        on_player_died_with_store(Some(&runtime.store), &mut state, 1, &mut out);
         assert_eq!(state.sessions[&1].mount_npc_id, 0);
         let ops = extract_opcodes(&out, 1);
         assert!(ops.contains(&0x86));
@@ -12143,6 +12168,13 @@ mod tests {
         assert_eq!(snap.x.round() as i32, expected_town.loc_x);
         assert_eq!(snap.y.round() as i32, expected_town.loc_y);
         assert_eq!(snap.z.round() as i32, expected_town.loc_z);
+        {
+            let st = runtime.store.lock().unwrap();
+            let ch = st.character_by_id(char_id).unwrap();
+            assert_eq!(ch.loc_x, expected_town.loc_x, "death Deny must persist town X to SQLite");
+            assert_eq!(ch.loc_y, expected_town.loc_y, "death Deny must persist town Y to SQLite");
+            assert_eq!(ch.loc_z, expected_town.loc_z, "death Deny must persist town Z to SQLite");
+        }
     }
 
     #[test]

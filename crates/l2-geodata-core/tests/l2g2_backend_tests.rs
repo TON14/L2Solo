@@ -575,3 +575,338 @@ fn real_samples_magic_shop_sw_and_dion_smith() {
         other => panic!("expected 20_22 Relocate to connected ground floor, got {other:?}"),
     }
 }
+
+fn build_connected_grid_region(
+    rx: u8,
+    ry: u8,
+    cols: usize,
+    rows: usize,
+    cell_step: u16,
+    hole_cells: &[(usize, usize)],
+) -> Arc<L2g2Region> {
+    let ox = ((i32::from(rx) - 20) * 32_768) as f32;
+    let oy = ((i32::from(ry) - 18) * 32_768) as f32;
+    let total_w = f32::from(cols as u16 * cell_step) * 16.0;
+    let total_h = f32::from(rows as u16 * cell_step) * 16.0;
+    let tris = quad_tris(ox, oy, ox + total_w, oy + total_h, 0.0).to_vec();
+
+    let mut quads = Vec::new();
+    let mut pid_map = vec![vec![None; rows]; cols];
+    for (cx, col) in pid_map.iter_mut().enumerate().take(cols) {
+        for (cy, slot) in col.iter_mut().enumerate().take(rows) {
+            if hole_cells.contains(&(cx, cy)) {
+                continue;
+            }
+            let pid = quads.len() as u32;
+            *slot = Some(pid);
+            let x0 = cx as u16 * cell_step;
+            let y0 = cy as u16 * cell_step;
+            quads.push((x0, y0, x0 + cell_step, y0 + cell_step, 0i16, SurfaceTag::Walkable));
+        }
+    }
+
+    let mut nm = build_navmesh_with_quads(rx, ry, &quads);
+    let mut links = 0usize;
+    for cx in 0..cols {
+        for cy in 0..rows {
+            let Some(pid) = pid_map[cx][cy] else { continue };
+            let base = nm.poly_vert_offsets[pid as usize] as usize;
+            // Edges match vertex winding: 0=(x0,y0)->(x1,y0), 1=(x1,y0)->(x1,y1),
+            // 2=(x1,y1)->(x0,y1), 3=(x0,y1)->(x0,y0).
+            if cy > 0
+                && let Some(nbr) = pid_map[cx][cy - 1]
+            {
+                nm.poly_neighbors[base] = nbr;
+                links += 1;
+            }
+            if cx + 1 < cols
+                && let Some(nbr) = pid_map[cx + 1][cy]
+            {
+                nm.poly_neighbors[base + 1] = nbr;
+                links += 1;
+            }
+            if cy + 1 < rows
+                && let Some(nbr) = pid_map[cx][cy + 1]
+            {
+                nm.poly_neighbors[base + 2] = nbr;
+                links += 1;
+            }
+            if cx > 0
+                && let Some(nbr) = pid_map[cx - 1][cy]
+            {
+                nm.poly_neighbors[base + 3] = nbr;
+                links += 1;
+            }
+        }
+    }
+    nm.neighbor_links = links;
+    let bytes = build_region_bytes(rx, ry, tris, Some(nm));
+    Arc::new(L2g2Region::from_bytes(&bytes).expect("decode grid l2g2 region"))
+}
+
+fn vertical_door_plane(x: f64, y0: f64, y1: f64, min_z: f64, max_z: f64) -> CastleBarriers {
+    CastleBarriers {
+        bounds: [x - 4.0, y0 - 4.0, min_z, x + 4.0, y1 + 4.0, max_z],
+        doors: vec![CastleDoorPlane {
+            pos_x: x,
+            pos_y: (y0 + y1) * 0.5,
+            pos_z: (min_z + max_z) * 0.5,
+            tx: 0.0,
+            ty: 1.0,
+            nx: 1.0,
+            ny: 0.0,
+            min_z,
+            max_z,
+            min_along: y0,
+            max_along: y1,
+            plane: x,
+        }],
+    }
+}
+
+#[test]
+fn l2g2_find_path_detours_around_closed_dynamic_door_and_blocks_when_sealed() {
+    // 3x3 ring of 256u quads (`cell_step = 16` * `cs = 16`), center cell (1,1) open hole:
+    //   north corridor: (0,0)-(1,0)-(2,0), center y=128
+    //   south corridor: (0,2)-(1,2)-(2,2), center y=640
+    let region = build_connected_grid_region(20, 18, 3, 3, 16, &[(1, 1)]);
+    let mut backend = L2g2Backend::new();
+    backend.register_shared_region(20, 18, region);
+
+    let mut world = GeodataWorld::new();
+    world
+        .set_clan_hall_barriers(vec![
+            vertical_door_plane(384.0, 0.0, 256.0, -200.0, 200.0),   // bit 0: north door
+            vertical_door_plane(384.0, 512.0, 768.0, -200.0, 200.0), // bit 1: south door
+        ])
+        .expect("register test dynamic doors");
+
+    let start = (128, 384, SERVER_Z_OFFSET.round() as i32);
+    let goal = (640, 384, SERVER_Z_OFFSET.round() as i32);
+    let assert_no_blocked_segment = |w_ref: &GeodataWorld, path: &[(i32, i32, i32)], barriers: DynamicBarriers<'_>| {
+        for w in path.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            assert!(
+                !w_ref.dynamic_barriers_block_segment(
+                    f64::from(a.0),
+                    f64::from(a.1),
+                    f64::from(a.2),
+                    f64::from(b.0),
+                    f64::from(b.1),
+                    f64::from(b.2),
+                    barriers,
+                    false,
+                ),
+                "segment {a:?}->{b:?} crossed closed dynamic barrier"
+            );
+            assert!(
+                !w_ref.virtual_obstacles_block_segment(
+                    f64::from(a.0),
+                    f64::from(a.1),
+                    f64::from(b.0),
+                    f64::from(b.1),
+                ),
+                "segment {a:?}->{b:?} crossed virtual obstacle"
+            );
+        }
+    };
+
+    // 1. Both open -> finds path.
+    let open = DynamicBarriers {
+        garden_closed: false,
+        siege_masks: &[],
+        clan_hall_closed_mask: 0,
+    };
+    let p_open = backend
+        .find_path(start, goal, 512, &world, open)
+        .expect("open corridors must find path");
+    assert_eq!(p_open.first().copied(), Some(start));
+    assert_eq!(p_open.last().copied(), Some(goal));
+    assert_no_blocked_segment(&world, &p_open, open);
+
+    // 2. North door closed (bit 0) -> detours via south corridor (`max y >= 512`).
+    let north_closed = DynamicBarriers {
+        garden_closed: false,
+        siege_masks: &[],
+        clan_hall_closed_mask: 1u128 << 0,
+    };
+    let p_south = backend
+        .find_path(start, goal, 512, &world, north_closed)
+        .expect("closing north door must detour through open south corridor");
+    assert_eq!(p_south.first().copied(), Some(start));
+    assert_eq!(p_south.last().copied(), Some(goal));
+    assert!(
+        p_south.iter().any(|p| p.1 >= 512),
+        "expected south detour (y >= 512), got {p_south:?}"
+    );
+    assert_no_blocked_segment(&world, &p_south, north_closed);
+
+    // 3. South door closed (bit 1) -> detours via north corridor (`min y <= 256`).
+    let south_closed = DynamicBarriers {
+        garden_closed: false,
+        siege_masks: &[],
+        clan_hall_closed_mask: 1u128 << 1,
+    };
+    let p_north = backend
+        .find_path(start, goal, 512, &world, south_closed)
+        .expect("closing south door must detour through open north corridor");
+    assert_eq!(p_north.first().copied(), Some(start));
+    assert_eq!(p_north.last().copied(), Some(goal));
+    assert!(
+        p_north.iter().any(|p| p.1 <= 256),
+        "expected north detour (y <= 256), got {p_north:?}"
+    );
+    assert_no_blocked_segment(&world, &p_north, south_closed);
+
+    // 4. Both doors closed -> completely sealed, returns None.
+    let both_closed = DynamicBarriers {
+        garden_closed: false,
+        siege_masks: &[],
+        clan_hall_closed_mask: (1u128 << 0) | (1u128 << 1),
+    };
+    assert_eq!(
+        backend.find_path(start, goal, 512, &world, both_closed),
+        None,
+        "sealed room with both doors closed must return None"
+    );
+
+    // 5. Virtual obstacle blocking north corridor while both doors are open -> detours south.
+    world
+        .set_region_obstacles(
+            20,
+            18,
+            vec![ObstacleShape::Circle {
+                x: 384.0,
+                y: 128.0,
+                r_sq: 120.0 * 120.0,
+            }],
+        )
+        .expect("register north virtual obstacle");
+    let p_obs = backend
+        .find_path(start, goal, 512, &world, open)
+        .expect("virtual obstacle on north corridor must detour south");
+    assert!(p_obs.iter().any(|p| p.1 >= 512), "expected south detour, got {p_obs:?}");
+    assert_no_blocked_segment(&world, &p_obs, open);
+}
+
+#[test]
+fn l2g2_find_path_multi_region_three_regions_and_missing_middle_detour() {
+    // Full 32,768u regions built as 2x2 grids (`cell_step = 1024`, `cs = 16` -> 16,384u per quad).
+    let mut backend = L2g2Backend::new();
+    let r20_18 = build_connected_grid_region(20, 18, 2, 2, 1024, &[]);
+    let r21_18 = build_connected_grid_region(21, 18, 2, 2, 1024, &[]);
+    let r22_18 = build_connected_grid_region(22, 18, 2, 2, 1024, &[]);
+    backend.register_shared_region(20, 18, r20_18);
+    backend.register_shared_region(22, 18, r22_18);
+
+    let mut world = GeodataWorld::new();
+    let z = SERVER_Z_OFFSET.round() as i32;
+    let start = (16_384, 16_384, z);
+    let goal = (81_920, 16_384, z);
+
+    // 1. Missing middle region `(21,18)` with no alternate corridor must return None.
+    assert_eq!(
+        backend.find_path(start, goal, 2_048, &world, empty_barriers()),
+        None,
+        "missing middle region with no alternate route must return None"
+    );
+
+    // 2. Three collinear regions `(20,18) -> (21,18) -> (22,18)` with a barrier blocking
+    //    the straight-line shortcut inside `(21,18)` so stitching & detouring must run.
+    backend.register_shared_region(21, 18, r21_18);
+    world
+        .set_clan_hall_barriers(vec![vertical_door_plane(
+            49_152.0, 12_000.0, 20_000.0, -200.0, 200.0,
+        )])
+        .expect("register middle region barrier");
+    let closed_mid = DynamicBarriers {
+        garden_closed: false,
+        siege_masks: &[],
+        clan_hall_closed_mask: 1u128 << 0,
+    };
+    let path_3 = backend
+        .find_path(start, goal, 2_048, &world, closed_mid)
+        .expect("3-region path must stitch and detour around middle-region barrier");
+    assert_eq!(path_3.first().copied(), Some(start));
+    assert_eq!(path_3.last().copied(), Some(goal));
+    assert!(path_3.iter().any(|p| p.0 < 32_768), "must include 20_18");
+    assert!(
+        path_3.iter().any(|p| (32_768..65_536).contains(&p.0)),
+        "must traverse middle region 21_18, got {path_3:?}"
+    );
+    assert!(path_3.iter().any(|p| p.0 >= 65_536), "must include 22_18");
+    for w in path_3.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        assert!(
+            !world.dynamic_barriers_block_segment(
+                f64::from(a.0),
+                f64::from(a.1),
+                f64::from(a.2),
+                f64::from(b.0),
+                f64::from(b.1),
+                f64::from(b.2),
+                closed_mid,
+                false,
+            ),
+            "3-region segment {a:?}->{b:?} crossed closed barrier"
+        );
+    }
+
+    // 3. Remove `(21,18)` and add southern bypass `(20,19) -> (21,19) -> (22,19)`:
+    //    must detour across 5 loaded regions!
+    let mut bypass = L2g2Backend::new();
+    for (rx, ry) in [(20, 18), (20, 19), (21, 19), (22, 19), (22, 18)] {
+        bypass.register_shared_region(rx, ry, build_connected_grid_region(rx as u8, ry as u8, 2, 2, 1024, &[]));
+    }
+    let path_5 = bypass
+        .find_path(start, goal, 4_096, &GeodataWorld::new(), empty_barriers())
+        .expect("5-region bypass around missing (21,18) must find path");
+    assert_eq!(path_5.first().copied(), Some(start));
+    assert_eq!(path_5.last().copied(), Some(goal));
+    assert!(
+        path_5.iter().any(|p| p.1 >= 32_768),
+        "bypass must enter southern row (y >= 32768), got {path_5:?}"
+    );
+    assert!(
+        !path_5
+            .iter()
+            .any(|p| (32_768..65_536).contains(&p.0) && p.1 < 32_768),
+        "bypass must not pass through missing (21,18): {path_5:?}"
+    );
+
+    // 4. Bounded guards: `max_nodes = 0` and hop count beyond `MAX_MULTI_REGION_HOPS` (`8`) return None.
+    assert_eq!(
+        bypass.find_path(start, goal, 0, &GeodataWorld::new(), empty_barriers()),
+        None
+    );
+    let mut far = L2g2Backend::new();
+    for rx in 20..=29u8 {
+        far.register_shared_region(i32::from(rx), 18, build_connected_grid_region(rx, 18, 2, 2, 1024, &[]));
+    }
+    let mut far_world = GeodataWorld::new();
+    far_world
+        .set_clan_hall_barriers(vec![vertical_door_plane(
+            5.0 * 32_768.0 + 16_384.0,
+            12_000.0,
+            20_000.0,
+            -200.0,
+            200.0,
+        )])
+        .expect("register far barrier");
+    let far_closed = DynamicBarriers {
+        garden_closed: false,
+        siege_masks: &[],
+        clan_hall_closed_mask: 1u128 << 0,
+    };
+    assert_eq!(
+        far.find_path(
+            (16_384, 16_384, z),
+            (9 * 32_768 + 16_384, 16_384, z),
+            4_096,
+            &far_world,
+            far_closed,
+        ),
+        None,
+        "10-region stitched path must be rejected by MAX_MULTI_REGION_HOPS (8)"
+    );
+}

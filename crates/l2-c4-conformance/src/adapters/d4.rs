@@ -111,6 +111,7 @@ pub fn adapter(rule: &str) -> Option<AdapterFn> {
         "aggro.festival_swarm" => Some(aggro_festival_swarm),
         "targeting.player_select_attack" => Some(targeting_player_select_attack),
         "geodata.barrier_siege" => Some(geodata_barrier_siege),
+        "geodata.l2g2.manifest" => Some(geodata_l2g2_manifest),
         "prototype.geodata_model" => Some(prototype_geodata_model),
         "restart.location_flags" => Some(restart_location_flags),
         "spawn.day_night_period" => Some(spawn_day_night_period),
@@ -190,6 +191,345 @@ fn decode_via_walk(world: &l2_geodata_core::GeodataWorld, z: i64) -> Option<(i64
         }
     }
     Some((stop_cz as i64, nswe))
+}
+
+fn is_lower_hex_64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_valid_region_key(s: &str) -> bool {
+    let Some((rx_s, ry_s)) = s.split_once('_') else {
+        return false;
+    };
+    let (Ok(rx), Ok(ry)) = (rx_s.parse::<i32>(), ry_s.parse::<i32>()) else {
+        return false;
+    };
+    (0..=40).contains(&rx) && (0..=40).contains(&ry) && s == format!("{rx}_{ry}")
+}
+
+/// Validates either a `schemaVersion: 1` (`"format": "L2J"`) release wrapper or
+/// a `schemaVersion: 2` (`"format": "L2G2"`) runtime pack manifest.
+/// When `verify_dir` is provided for `schemaVersion: 2`, reads each `<file>` on disk
+/// and verifies both byte length and SHA-256 digest.
+fn validate_geodata_release_manifest(
+    doc: &Value,
+    verify_dir: Option<&std::path::Path>,
+) -> Result<Value, String> {
+    let schema_version = doc
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "missing integer schemaVersion".to_string())?;
+    match schema_version {
+        1 => {
+            let manifest = doc
+                .get("manifest")
+                .and_then(Value::as_object)
+                .ok_or_else(|| "schemaVersion 1 missing manifest object".to_string())?;
+            if let Some(fmt) = manifest.get("format").and_then(Value::as_str)
+                && fmt != "L2J"
+            {
+                return Err(format!("schemaVersion 1 expected format L2J, got {fmt:?}"));
+            }
+            let regions = manifest
+                .get("regions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "schemaVersion 1 missing manifest.regions array".to_string())?;
+            let total_bytes: u64 = regions
+                .iter()
+                .filter_map(|r| r.get("bytes").and_then(Value::as_u64))
+                .sum();
+            Ok(json!({
+                "schemaVersion": 1,
+                "format": "L2J",
+                "regions": regions.len(),
+                "excludedRegions": manifest.get("excludedRegions").cloned().unwrap_or_else(|| json!([])),
+                "totalBytes": total_bytes,
+                "profile": manifest.get("profile").cloned().unwrap_or(Value::Null),
+            }))
+        }
+        2 => {
+            let obj = doc
+                .as_object()
+                .ok_or_else(|| "schemaVersion 2 root must be an object".to_string())?;
+            let fmt = obj
+                .get("format")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "schemaVersion 2 missing format".to_string())?;
+            if fmt != "L2G2" {
+                return Err(format!("schemaVersion 2 expected format L2G2, got {fmt:?}"));
+            }
+            let profile = obj
+                .get("profile")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "schemaVersion 2 missing non-empty profile".to_string())?;
+            let region_count = obj
+                .get("regionCount")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "schemaVersion 2 missing regionCount".to_string())?;
+            let total_bytes = obj
+                .get("totalBytes")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "schemaVersion 2 missing totalBytes".to_string())?;
+            let has_span_grid = obj
+                .get("hasSpanGrid")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "schemaVersion 2 missing hasSpanGrid bool".to_string())?;
+            if has_span_grid {
+                return Err("schemaVersion 2 runtime pack must have hasSpanGrid=false".to_string());
+            }
+            let excluded = obj
+                .get("excludedRegions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "schemaVersion 2 missing excludedRegions array".to_string())?;
+            if !excluded.iter().all(|v| v.as_str().is_some()) {
+                return Err("schemaVersion 2 excludedRegions must contain strings".to_string());
+            }
+            let metrics = obj
+                .get("metrics")
+                .and_then(Value::as_object)
+                .ok_or_else(|| "schemaVersion 2 missing metrics object".to_string())?;
+            let span_grid_count = metrics
+                .get("spanGridCount")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "metrics missing spanGridCount".to_string())?;
+            if span_grid_count != 0 {
+                return Err(format!("metrics.spanGridCount must be 0, got {span_grid_count}"));
+            }
+            let max_quant_err = metrics
+                .get("maxQuantErr")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .ok_or_else(|| "metrics missing finite non-negative maxQuantErr".to_string())?;
+            if max_quant_err > 0.5 + 1e-9 {
+                return Err(format!("metrics.maxQuantErr {max_quant_err} exceeds 0.5u"));
+            }
+            let total_layers_dropped = metrics
+                .get("totalLayersDropped")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "metrics missing totalLayersDropped".to_string())?;
+            if total_layers_dropped != 0 {
+                return Err(format!(
+                    "metrics.totalLayersDropped must be 0, got {total_layers_dropped}"
+                ));
+            }
+            let total_polys = metrics
+                .get("totalPolys")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "metrics missing totalPolys".to_string())?;
+            let total_verts = metrics
+                .get("totalVerts")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "metrics missing totalVerts".to_string())?;
+            let _total_ram = metrics
+                .get("totalRuntimeRamBytes")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "metrics missing totalRuntimeRamBytes".to_string())?;
+            let _build_wall = metrics
+                .get("buildWallSeconds")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .ok_or_else(|| "metrics missing finite non-negative buildWallSeconds".to_string())?;
+            let _peak_hwm = metrics
+                .get("peakVmHwmKib")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "metrics missing peakVmHwmKib".to_string())?;
+            if !metrics.get("bvhVertexModeCounts").is_some_and(Value::is_object) {
+                return Err("metrics missing bvhVertexModeCounts object".to_string());
+            }
+            if !metrics.get("bvhNodeModeCounts").is_some_and(Value::is_object) {
+                return Err("metrics missing bvhNodeModeCounts object".to_string());
+            }
+            if !metrics
+                .get("tileLocalFallbackRegions")
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().all(|v| v.as_str().is_some()))
+            {
+                return Err("metrics missing tileLocalFallbackRegions string array".to_string());
+            }
+
+            let regions = obj
+                .get("regions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "schemaVersion 2 missing regions array".to_string())?;
+            if regions.is_empty() {
+                return Err("schemaVersion 2 regions array must not be empty".to_string());
+            }
+            if region_count != regions.len() as u64 {
+                return Err(format!(
+                    "regionCount {region_count} != regions.len() {}",
+                    regions.len()
+                ));
+            }
+            let mut prev_region: Option<&str> = None;
+            let mut sum_bytes = 0u64;
+            let mut sum_polys = 0u64;
+            let mut sum_verts = 0u64;
+            for entry in regions {
+                let eo = entry
+                    .as_object()
+                    .ok_or_else(|| "region entry must be an object".to_string())?;
+                let region = eo
+                    .get("region")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "region entry missing region string".to_string())?;
+                if !is_valid_region_key(region) {
+                    return Err(format!("invalid region key {region:?}"));
+                }
+                if let Some(prev) = prev_region {
+                    if region == prev {
+                        return Err(format!("duplicate region entry {region}"));
+                    }
+                    if region < prev {
+                        return Err(format!("regions not sorted: {prev} before {region}"));
+                    }
+                }
+                prev_region = Some(region);
+
+                let file = eo
+                    .get("file")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("region {region} missing file"))?;
+                let expected_file = format!("{region}.l2g2");
+                if file != expected_file {
+                    return Err(format!(
+                        "region {region} expected file {expected_file:?}, got {file:?}"
+                    ));
+                }
+                let bytes = eo
+                    .get("bytes")
+                    .and_then(Value::as_u64)
+                    .filter(|&v| v > 0)
+                    .ok_or_else(|| format!("region {region} missing positive bytes"))?;
+                let sha = eo
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("region {region} missing sha256"))?;
+                if !is_lower_hex_64(sha) {
+                    return Err(format!("region {region} invalid sha256 {sha:?}"));
+                }
+                let r_span = eo
+                    .get("hasSpanGrid")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| format!("region {region} missing hasSpanGrid bool"))?;
+                if r_span {
+                    return Err(format!("region {region} has hasSpanGrid=true"));
+                }
+                let poly_count = eo
+                    .get("polyCount")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("region {region} missing polyCount"))?;
+                let vert_count = eo
+                    .get("vertCount")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("region {region} missing vertCount"))?;
+                let r_qerr = eo
+                    .get("maxQuantErr")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(|| format!("region {region} missing valid maxQuantErr"))?;
+                if r_qerr > 0.5 + 1e-9 || r_qerr > max_quant_err + 1e-9 {
+                    return Err(format!(
+                        "region {region} maxQuantErr {r_qerr} exceeds allowed bound ({max_quant_err})"
+                    ));
+                }
+                for key in ["bvhEncoding", "bvhVertexMode", "bvhNodeMode"] {
+                    if eo
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                    {
+                        return Err(format!("region {region} missing non-empty {key}"));
+                    }
+                }
+                let layers_dropped = eo
+                    .get("layersDropped")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("region {region} missing layersDropped"))?;
+                if layers_dropped != 0 {
+                    return Err(format!(
+                        "region {region} has layersDropped={layers_dropped}"
+                    ));
+                }
+                if let Some(dir) = verify_dir {
+                    let fpath = dir.join(file);
+                    let raw = std::fs::read(&fpath)
+                        .map_err(|e| format!("region {region} read {file}: {e}"))?;
+                    if raw.len() as u64 != bytes {
+                        return Err(format!(
+                            "region {region} byte size mismatch: file={} manifest={bytes}",
+                            raw.len()
+                        ));
+                    }
+                    let actual_sha = crate::json_util::sha256_hex(&raw);
+                    if actual_sha != sha {
+                        return Err(format!(
+                            "region {region} sha256 mismatch: file={actual_sha} manifest={sha}"
+                        ));
+                    }
+                }
+                sum_bytes = sum_bytes.saturating_add(bytes);
+                sum_polys = sum_polys.saturating_add(poly_count);
+                sum_verts = sum_verts.saturating_add(vert_count);
+            }
+            if sum_bytes != total_bytes {
+                return Err(format!("totalBytes {total_bytes} != sum {sum_bytes}"));
+            }
+            if sum_polys != total_polys {
+                return Err(format!("metrics.totalPolys {total_polys} != sum {sum_polys}"));
+            }
+            if sum_verts != total_verts {
+                return Err(format!("metrics.totalVerts {total_verts} != sum {sum_verts}"));
+            }
+            Ok(json!({
+                "schemaVersion": 2,
+                "format": fmt,
+                "profile": profile,
+                "regionCount": region_count,
+                "regions": regions.len(),
+                "totalBytes": total_bytes,
+                "hasSpanGrid": has_span_grid,
+                "excludedRegions": excluded,
+                "spanGridCount": span_grid_count,
+                "totalLayersDropped": total_layers_dropped,
+                "maxQuantErr": max_quant_err,
+            }))
+        }
+        other => Err(format!("unsupported geodata manifest schemaVersion {other}")),
+    }
+}
+
+fn geodata_l2g2_manifest(vector: &Value) -> Outcome {
+    let Some(inputs) = inputs_of(vector) else {
+        return Outcome::Unsupported("missing inputs".to_string());
+    };
+    let Some(expected) = expected_of(vector) else {
+        return Outcome::Unsupported("missing expected".to_string());
+    };
+    let doc = if let Some(m) = inputs.get("manifest") {
+        m.clone()
+    } else if let Some(src) = inputs.get("source").and_then(Value::as_str) {
+        let p = std::path::PathBuf::from(src);
+        let path = if p.is_absolute() { p } else { d4_repo_root().join(p) };
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => return Outcome::Unsupported(format!("cannot read manifest {src}: {e}")),
+        };
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(v) => v,
+            Err(e) => return Outcome::Fail(format!("invalid JSON in {src}: {e}")),
+        }
+    } else {
+        return Outcome::Unsupported("missing inputs.manifest or inputs.source".to_string());
+    };
+    let verify_dir = inputs
+        .get("verifyDir")
+        .and_then(Value::as_str)
+        .map(std::path::PathBuf::from);
+    match validate_geodata_release_manifest(&doc, verify_dir.as_deref()) {
+        Ok(summary) => finish_actual(expected, &summary),
+        Err(err) => Outcome::Fail(err),
+    }
 }
 
 fn geodata_cell_decode(vector: &Value) -> Outcome {
@@ -5106,5 +5446,130 @@ mod barrier_zone_audit_tests {
             "expected": { "retryDelayMs": 1000, "maxDecayFailures": 4, "respawnIndependentOfDecay": true }
         });
         assert!(matches!(decay(&decay_bad), Outcome::Fail(_)));
+
+        // Positive + negative controls for geodata.l2g2.manifest (schemaVersion 1 & 2).
+        let l2g2_manifest =
+            adapter("geodata.l2g2.manifest").expect("geodata.l2g2.manifest registered");
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "l2_d4_l2g2_manifest_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let sample_bytes = b"L2G2-synthetic-manifest-payload";
+        let sample_sha = crate::json_util::sha256_hex(sample_bytes);
+        std::fs::write(tmp_dir.join("20_22.l2g2"), sample_bytes).unwrap();
+        let make_v2 = || {
+            json!({
+                "schemaVersion": 2,
+                "format": "L2G2",
+                "profile": "c4-l2g2-hybrid-v1.0",
+                "regionCount": 1,
+                "totalBytes": sample_bytes.len() as u64,
+                "hasSpanGrid": false,
+                "excludedRegions": ["15_21"],
+                "metrics": {
+                    "spanGridCount": 0,
+                    "maxQuantErr": 0.49,
+                    "totalLayersDropped": 0,
+                    "totalPolys": 120,
+                    "totalVerts": 240,
+                    "totalRuntimeRamBytes": 4096,
+                    "buildWallSeconds": 1.25,
+                    "peakVmHwmKib": 65536,
+                    "bvhVertexModeCounts": { "global_u16": 1 },
+                    "bvhNodeModeCounts": { "u16": 1 },
+                    "tileLocalFallbackRegions": []
+                },
+                "regions": [{
+                    "region": "20_22",
+                    "file": "20_22.l2g2",
+                    "bytes": sample_bytes.len() as u64,
+                    "sha256": sample_sha,
+                    "hasSpanGrid": false,
+                    "polyCount": 120,
+                    "vertCount": 240,
+                    "maxQuantErr": 0.49,
+                    "bvhEncoding": "global_u16+u16",
+                    "bvhVertexMode": "global_u16",
+                    "bvhNodeMode": "u16",
+                    "layersDropped": 0
+                }]
+            })
+        };
+        let v2_ok = json!({
+            "inputs": { "manifest": make_v2(), "verifyDir": tmp_dir.to_string_lossy() },
+            "expected": {
+                "schemaVersion": 2,
+                "format": "L2G2",
+                "regionCount": 1,
+                "hasSpanGrid": false,
+                "spanGridCount": 0,
+                "totalLayersDropped": 0
+            }
+        });
+        assert_eq!(l2g2_manifest(&v2_ok), Outcome::Pass);
+
+        // Existing schemaVersion: 1 scripts/geodata-release.json remains 100% valid.
+        let v1_ok = json!({
+            "inputs": { "source": "scripts/geodata-release.json" },
+            "expected": { "schemaVersion": 1, "format": "L2J" }
+        });
+        assert_eq!(l2g2_manifest(&v1_ok), Outcome::Pass);
+
+        // Negative controls: reject bad format, version, hasSpanGrid, spanGridCount, layersDropped,
+        // SHA-256 format, disk SHA-256 mismatch, size mismatch, missing fields, and maxQuantErr > 0.5.
+        let mut bad_format = make_v2();
+        bad_format["format"] = json!("L2J");
+        let mut bad_version = make_v2();
+        bad_version["schemaVersion"] = json!(3);
+        let mut bad_span_top = make_v2();
+        bad_span_top["hasSpanGrid"] = json!(true);
+        let mut bad_span_reg = make_v2();
+        bad_span_reg["regions"][0]["hasSpanGrid"] = json!(true);
+        let mut bad_span_cnt = make_v2();
+        bad_span_cnt["metrics"]["spanGridCount"] = json!(1);
+        let mut bad_dropped = make_v2();
+        bad_dropped["regions"][0]["layersDropped"] = json!(1);
+        let mut bad_sha_fmt = make_v2();
+        bad_sha_fmt["regions"][0]["sha256"] = json!("DEAD");
+        let mut bad_sha_disk = make_v2();
+        bad_sha_disk["regions"][0]["sha256"] = json!("0".repeat(64));
+        let mut bad_total_bytes = make_v2();
+        bad_total_bytes["totalBytes"] = json!(999_999);
+        let mut bad_region_count = make_v2();
+        bad_region_count["regionCount"] = json!(2);
+        let mut bad_file = make_v2();
+        bad_file["regions"][0]["file"] = json!("20_22.l2j");
+        let mut bad_qerr = make_v2();
+        bad_qerr["metrics"]["maxQuantErr"] = json!(0.75);
+        bad_qerr["regions"][0]["maxQuantErr"] = json!(0.75);
+        let mut missing_metrics = make_v2();
+        missing_metrics.as_object_mut().unwrap().remove("metrics");
+        for (label, doc) in [
+            ("bad_format", bad_format),
+            ("bad_version", bad_version),
+            ("bad_span_top", bad_span_top),
+            ("bad_span_reg", bad_span_reg),
+            ("bad_span_cnt", bad_span_cnt),
+            ("bad_dropped", bad_dropped),
+            ("bad_sha_fmt", bad_sha_fmt),
+            ("bad_sha_disk", bad_sha_disk),
+            ("bad_total_bytes", bad_total_bytes),
+            ("bad_region_count", bad_region_count),
+            ("bad_file", bad_file),
+            ("bad_qerr", bad_qerr),
+            ("missing_metrics", missing_metrics),
+        ] {
+            let res = l2g2_manifest(&json!({
+                "inputs": { "manifest": doc, "verifyDir": tmp_dir.to_string_lossy() },
+                "expected": { "schemaVersion": 2 }
+            }));
+            assert!(matches!(res, Outcome::Fail(_)), "expected Fail for {label}, got {res:?}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

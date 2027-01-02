@@ -743,6 +743,7 @@ impl L2g2Region {
     }
 
     /// Runs multi-layer A* + SSFA funnel pathfinding in `RawUe2` coordinates.
+    #[inline]
     pub fn find_path_detailed_raw(
         &self,
         from_raw: [f32; 3],
@@ -750,9 +751,31 @@ impl L2g2Region {
         min_clearance: f32,
         max_nodes: usize,
     ) -> Option<NavPathResult> {
+        self.find_path_detailed_with_edge_filter_raw(
+            from_raw,
+            to_raw,
+            min_clearance,
+            max_nodes,
+            |_, _| true,
+        )
+    }
+
+    /// Runs multi-layer A* + SSFA funnel pathfinding in `RawUe2` coordinates with a
+    /// directed-edge predicate (used to detour around dynamic doors/obstacles).
+    pub fn find_path_detailed_with_edge_filter_raw<F>(
+        &self,
+        from_raw: [f32; 3],
+        to_raw: [f32; 3],
+        min_clearance: f32,
+        max_nodes: usize,
+        allow_edge: F,
+    ) -> Option<NavPathResult>
+    where
+        F: FnMut([f32; 3], [f32; 3]) -> bool,
+    {
         let nm = self.navmesh.as_ref()?;
         if min_clearance <= f32::from(nm.min_clearance) {
-            return nm.find_path_with_filter(from_raw, to_raw, max_nodes, |_| true);
+            return nm.find_path_with_filters(from_raw, to_raw, max_nodes, |_| true, allow_edge);
         }
         // Caller requested taller clearance than baked into RNM1; verify via live BVH ceiling rays.
         if self.has_ceiling_within_raw(from_raw, min_clearance)
@@ -760,10 +783,16 @@ impl L2g2Region {
         {
             return None;
         }
-        nm.find_path_with_filter(from_raw, to_raw, max_nodes, |pid| {
-            let c = nm.poly_centroid(pid);
-            !self.has_ceiling_within_raw(c, min_clearance)
-        })
+        nm.find_path_with_filters(
+            from_raw,
+            to_raw,
+            max_nodes,
+            |pid| {
+                let c = nm.poly_centroid(pid);
+                !self.has_ceiling_within_raw(c, min_clearance)
+            },
+            allow_edge,
+        )
     }
 
     /// Runs multi-layer A* + SSFA funnel pathfinding returning raw UE2 waypoints.
@@ -963,16 +992,45 @@ impl L2g2Region {
         min_clearance: f32,
         max_nodes: usize,
     ) -> Option<Vec<[f32; 3]>> {
-        let mut pts = self.find_path_raw(
+        self.find_path_with_edge_filter_server(
+            from_server,
+            to_server,
+            min_clearance,
+            max_nodes,
+            |_, _| true,
+        )
+    }
+
+    /// Runs server-frame pathfinding with a directed-edge predicate evaluated in
+    /// server standing space (`server_z = raw_z + SERVER_Z_OFFSET`).
+    #[inline]
+    pub fn find_path_with_edge_filter_server<F>(
+        &self,
+        from_server: [f32; 3],
+        to_server: [f32; 3],
+        min_clearance: f32,
+        max_nodes: usize,
+        mut allow_edge: F,
+    ) -> Option<Vec<[f32; 3]>>
+    where
+        F: FnMut([f32; 3], [f32; 3]) -> bool,
+    {
+        let mut res = self.find_path_detailed_with_edge_filter_raw(
             [from_server[0], from_server[1], server_to_raw_z(from_server[2])],
             [to_server[0], to_server[1], server_to_raw_z(to_server[2])],
             min_clearance,
             max_nodes,
+            |a_raw, b_raw| {
+                allow_edge(
+                    [a_raw[0], a_raw[1], raw_to_server_z(a_raw[2])],
+                    [b_raw[0], b_raw[1], raw_to_server_z(b_raw[2])],
+                )
+            },
         )?;
-        for p in &mut pts {
+        for p in &mut res.waypoints {
             p[2] = raw_to_server_z(p[2]);
         }
-        Some(pts)
+        Some(res.waypoints)
     }
 
     #[inline]

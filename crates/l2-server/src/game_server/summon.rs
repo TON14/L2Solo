@@ -2190,13 +2190,25 @@ pub(super) fn apply_transfer_pain(
     remaining
 }
 
-/// Clears mount state without needing a store handle (used on death / forced dismount).
+/// Clears mount state without needing a store handle (used in tests).
+#[cfg(test)]
+pub(super) fn force_dismount_if_mounted(
+    state: &mut WorldState,
+    conn_id: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    force_dismount_if_mounted_with_store(None, state, conn_id, outbound)
+}
+
+/// Clears mount state, optionally persisting any Wyvern landing relocation to SQLite.
 ///
 /// For Wyvern mounts, resolves safe landing via `siege::resolve_wyvern_dismount_landing`:
 /// always clears the mount, relocates to verified nearby ground via `ValidateLocation(0x61)`
 /// on `Relocate`, and falls back to the nearest town respawn point via
-/// `TeleportToLocation(0x28)` on `Deny` so death never leaves a corpse stranded on a roof.
-pub(super) fn force_dismount_if_mounted(
+/// `TeleportToLocation(0x28)` on `Deny` so death never leaves a corpse stranded on a roof
+/// (and immediate reconnect/restart stays at the persisted town/ground coordinates).
+pub(super) fn force_dismount_if_mounted_with_store(
+    store: Option<&Arc<Mutex<WorldStore>>>,
     state: &mut WorldState,
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
@@ -2232,7 +2244,7 @@ pub(super) fn force_dismount_if_mounted(
                 let rz = f64_to_i32(f64::from(z.round()));
                 super::siege::apply_wyvern_relocation(
                     state,
-                    None,
+                    store,
                     conn_id,
                     plan.char_id,
                     plan.head,
@@ -2246,7 +2258,7 @@ pub(super) fn force_dismount_if_mounted(
                     let dest = l2_world_data::restart::respawn_coords(px, py, Some(pz));
                     super::siege::apply_wyvern_relocation(
                         state,
-                        None,
+                        store,
                         conn_id,
                         plan.char_id,
                         plan.head,

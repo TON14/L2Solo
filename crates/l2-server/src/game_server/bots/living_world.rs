@@ -769,30 +769,43 @@ struct GeodataResult {
     snap_epoch: u32,
 }
 
-fn scan_available_geo_regions(dir: &std::path::Path) -> HashSet<(i32, i32)> {
+fn scan_available_geo_regions_for_format(
+    dir: &std::path::Path,
+    format: l2_geodata_core::GeodataFormat,
+) -> HashSet<(i32, i32)> {
+    let suffix = match format {
+        l2_geodata_core::GeodataFormat::L2g2 => ".l2g2",
+        l2_geodata_core::GeodataFormat::L2j | l2_geodata_core::GeodataFormat::AbShadow => ".l2j",
+    };
     let mut regions = HashSet::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return regions;
     };
     for entry in entries.flatten() {
-        // Use `path().is_file()` (follows symlinks) to match `fs::read` in NativeGeodata.
+        // Use `path().is_file()` (follows symlinks) to match `fs::read` / `from_file` in NativeGeodata.
         if !entry.path().is_file() {
             continue;
         }
         let name = entry.file_name();
-        let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(".l2j")) else {
+        let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(suffix)) else {
             continue;
         };
         let Some((rx_s, ry_s)) = stem.split_once('_') else {
             continue;
         };
-        if let (Ok(rx), Ok(ry)) = (rx_s.parse::<i32>(), ry_s.parse::<i32>()) {
-            if (0..=40).contains(&rx) && (0..=40).contains(&ry) {
-                regions.insert((rx, ry));
-            }
+        if let (Ok(rx), Ok(ry)) = (rx_s.parse::<i32>(), ry_s.parse::<i32>())
+            && (0..=40).contains(&rx)
+            && (0..=40).contains(&ry)
+        {
+            regions.insert((rx, ry));
         }
     }
     regions
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn scan_available_geo_regions(dir: &std::path::Path) -> HashSet<(i32, i32)> {
+    scan_available_geo_regions_for_format(dir, l2_geodata_core::GeodataFormat::L2j)
 }
 
 fn reset_move_progress(bot: &mut BotState, now_ms: i64) {
@@ -878,13 +891,19 @@ fn bot_final_goal(bot: &BotState) -> (i32, i32, i32) {
         .unwrap_or((bot.target_x, bot.target_y, bot.target_z))
 }
 
-/// Relocates a newly promoted hot bot onto a nearby walkable geodata stand
-/// point (or snaps its Z to the floor) when its current region is loaded and
-/// its position is unwalkable or inside a virtual obstacle. Leaves coordinates
-/// untouched when the region is not loaded (graceful no-geodata fallback).
+#[cfg_attr(not(test), allow(dead_code))]
 fn snap_bot_to_walkable_stand_point(
     bot: &mut BotState,
     gw: &l2_geodata_core::GeodataWorld,
+    loaded_regions: &HashSet<(i32, i32)>,
+) -> bool {
+    snap_bot_to_walkable_stand_point_with_l2g2(bot, gw, None, loaded_regions)
+}
+
+fn snap_bot_to_walkable_stand_point_with_l2g2(
+    bot: &mut BotState,
+    gw: &l2_geodata_core::GeodataWorld,
+    l2g2: Option<&l2_geodata_core::L2g2Backend>,
     loaded_regions: &HashSet<(i32, i32)>,
 ) -> bool {
     let key = (
@@ -896,15 +915,37 @@ fn snap_bot_to_walkable_stand_point(
     if !in_virtual && !region_loaded {
         return false;
     }
-    if !in_virtual
-        && gw.stand_point_walkable(bot.loc_x, bot.loc_y, bot.loc_z, 128) == Some(true)
+    let walkable = if let Some(b) = l2g2 {
+        b.stand_point_walkable(bot.loc_x, bot.loc_y, bot.loc_z, 128, gw)
+    } else {
+        gw.stand_point_walkable(bot.loc_x, bot.loc_y, bot.loc_z, 128)
+    };
+    if !in_virtual && walkable == Some(true) {
+        let floor_z = if let Some(b) = l2g2 {
+            b.floor_z(bot.loc_x, bot.loc_y, bot.loc_z)
+        } else {
+            gw.floor_z(bot.loc_x, bot.loc_y, bot.loc_z)
+        };
+        if let Some(fz) = floor_z
+            && fz != bot.loc_z
+        {
+            bot.loc_z = fz;
+            bot.move_from.2 = fz;
+            return true;
+        }
+        return false;
+    }
+    if let Some(b) = l2g2
+        && region_loaded
     {
-        if let Some(fz) = gw.floor_z(bot.loc_x, bot.loc_y, bot.loc_z) {
-            if fz != bot.loc_z {
-                bot.loc_z = fz;
-                bot.move_from.2 = fz;
-                return true;
-            }
+        if let Some((cx, cy, cz)) =
+            b.nearest_walkable_point(bot.loc_x, bot.loc_y, bot.loc_z, 288.0, gw)
+        {
+            bot.loc_x = cx;
+            bot.loc_y = cy;
+            bot.loc_z = cz;
+            bot.move_from = (cx, cy, cz);
+            return true;
         }
         return false;
     }
@@ -953,10 +994,31 @@ fn snap_bot_to_walkable_stand_point(
 
 /// Picks a short bounded ambient stroll point inside the bot's town plaza
 /// (respecting margin, holes, virtual obstacles, and loaded geodata).
+#[cfg_attr(not(test), allow(dead_code))]
 fn pick_ambient_town_point(
     bot: &BotState,
     now_ms: i64,
     geo_world: Option<&l2_geodata_core::GeodataWorld>,
+    available_regions: &HashSet<(i32, i32)>,
+    loaded_regions: &HashSet<(i32, i32)>,
+    barriers: Option<&crate::game_server::geodata::SharedDynamicBarriers>,
+) -> Option<(i32, i32, i32)> {
+    pick_ambient_town_point_with_l2g2(
+        bot,
+        now_ms,
+        geo_world,
+        None,
+        available_regions,
+        loaded_regions,
+        barriers,
+    )
+}
+
+fn pick_ambient_town_point_with_l2g2(
+    bot: &BotState,
+    now_ms: i64,
+    geo_world: Option<&l2_geodata_core::GeodataWorld>,
+    l2g2: Option<&l2_geodata_core::L2g2Backend>,
     available_regions: &HashSet<(i32, i32)>,
     loaded_regions: &HashSet<(i32, i32)>,
     barriers: Option<&crate::game_server::geodata::SharedDynamicBarriers>,
@@ -984,10 +1046,22 @@ fn pick_ambient_town_point(
                 l2_geodata_core::region_y_of(ty),
             );
             if loaded_regions.contains(&key) {
-                tz = gw.floor_z(tx, ty, bot.loc_z).unwrap_or(tz);
+                let floor_z = if let Some(b) = l2g2 {
+                    b.floor_z(tx, ty, bot.loc_z)
+                } else {
+                    gw.floor_z(tx, ty, bot.loc_z)
+                };
+                tz = floor_z.unwrap_or(tz);
             }
-            if check_bot_segment_with_world(gw, available_regions, loaded_regions, barriers, cur, (tx, ty, tz))
-                != SegmentCheck::Clear
+            if check_bot_segment_with_world_and_l2g2(
+                gw,
+                l2g2,
+                available_regions,
+                loaded_regions,
+                barriers,
+                cur,
+                (tx, ty, tz),
+            ) != SegmentCheck::Clear
             {
                 continue;
             }
@@ -1165,6 +1239,7 @@ fn handle_non_progressing_segmented_bot(
     now_ms: i64,
     hot_run_speed: Option<f64>,
     gw: Option<&l2_geodata_core::GeodataWorld>,
+    l2g2: Option<&l2_geodata_core::L2g2Backend>,
     avail: &HashSet<(i32, i32)>,
     loaded: &HashSet<(i32, i32)>,
     barriers: Option<&crate::game_server::geodata::SharedDynamicBarriers>,
@@ -1172,7 +1247,9 @@ fn handle_non_progressing_segmented_bot(
 ) {
     if let Some(next_gate) = next_gate_step_after_snapped(cur, goal) {
         let seg = match gw {
-            Some(w) => check_bot_segment_with_world(w, avail, loaded, barriers, cur, next_gate),
+            Some(w) => {
+                check_bot_segment_with_world_and_l2g2(w, l2g2, avail, loaded, barriers, cur, next_gate)
+            }
             None => SegmentCheck::Clear,
         };
         match seg {
@@ -1205,8 +1282,29 @@ fn handle_non_progressing_segmented_bot(
     hold_or_stop_bot(bot, now_ms);
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn check_bot_segment_with_world(
     geo_world: &l2_geodata_core::GeodataWorld,
+    available_regions: &HashSet<(i32, i32)>,
+    loaded_regions: &HashSet<(i32, i32)>,
+    barriers: Option<&crate::game_server::geodata::SharedDynamicBarriers>,
+    from: (i32, i32, i32),
+    to: (i32, i32, i32),
+) -> SegmentCheck {
+    check_bot_segment_with_world_and_l2g2(
+        geo_world,
+        None,
+        available_regions,
+        loaded_regions,
+        barriers,
+        from,
+        to,
+    )
+}
+
+fn check_bot_segment_with_world_and_l2g2(
+    geo_world: &l2_geodata_core::GeodataWorld,
+    l2g2: Option<&l2_geodata_core::L2g2Backend>,
     available_regions: &HashSet<(i32, i32)>,
     loaded_regions: &HashSet<(i32, i32)>,
     barriers: Option<&crate::game_server::geodata::SharedDynamicBarriers>,
@@ -1231,6 +1329,41 @@ fn check_bot_segment_with_world(
         || (available_regions.contains(&end_key) && !loaded_regions.contains(&end_key))
     {
         return SegmentCheck::NeedsRegion;
+    }
+    if let Some(b) = l2g2 {
+        for (rx, ry, _, _) in l2_geodata_core::collect_crossed_regions(
+            f64::from(from.0),
+            f64::from(from.1),
+            f64::from(to.0),
+            f64::from(to.1),
+        ) {
+            if available_regions.contains(&(rx, ry)) && !loaded_regions.contains(&(rx, ry)) {
+                return SegmentCheck::NeedsRegion;
+            }
+        }
+        if loaded_regions.contains(&end_key)
+            && b.stand_point_walkable(to.0, to.1, to.2, 128, geo_world) == Some(false)
+        {
+            return SegmentCheck::Blocked;
+        }
+        let (garden_closed, siege_masks, clan_hall_closed_mask) = barriers.map_or(
+            (
+                false,
+                [0i32; crate::game_server::geodata::SIEGE_CASTLE_COUNT],
+                0u128,
+            ),
+            |b| b.snapshot(),
+        );
+        let dyn_barriers = l2_geodata_core::DynamicBarriers {
+            garden_closed,
+            siege_masks: &siege_masks,
+            clan_hall_closed_mask,
+        };
+        return if b.walk_straight_end(from, to, geo_world, dyn_barriers).0 {
+            SegmentCheck::Clear
+        } else {
+            SegmentCheck::Blocked
+        };
     }
     if loaded_regions.contains(&end_key)
         && geo_world.stand_point_walkable(to.0, to.1, to.2, 128) == Some(false)
@@ -1345,6 +1478,8 @@ pub(in crate::game_server) struct LivingWorld {
     cwh_backoff_until_ms: HashMap<i64, i64>,
     ch_backoff_until_ms: HashMap<i64, i64>,
     tick_geo_world: Option<l2_geodata_core::GeodataWorld>,
+    tick_geo_l2g2: Option<l2_geodata_core::L2g2Backend>,
+    tick_geo_format: l2_geodata_core::GeodataFormat,
     tick_geo_loaded: HashSet<(i32, i32)>,
     tick_geo_failed: HashSet<(i32, i32)>,
     tick_geo_ch_barriers_synced: bool,
@@ -4015,7 +4150,12 @@ impl LivingWorld {
         if self.geodata_tx.is_none() {
             let geodata_dir = config.geodata_dir.clone();
             if geodata_dir.is_dir() {
-                let scanned = scan_available_geo_regions(&geodata_dir);
+                let (format, warning) = l2_geodata_core::GeodataFormat::from_env_checked();
+                if let Some(msg) = warning {
+                    eprintln!("{msg}");
+                }
+                let scanned = scan_available_geo_regions_for_format(&geodata_dir, format);
+                let scanned_count = scanned.len();
                 if self.geodata_cache.is_none() {
                     self.geodata_cache = Some(Arc::new(Mutex::new(HashMap::new())));
                 }
@@ -4035,10 +4175,29 @@ impl LivingWorld {
                     .spawn(move || {
                         let mut geo = match (cache, barriers) {
                             (Some(shared), Some(shared_barriers)) => {
-                                NativeGeodata::new_with_shared(geodata_dir, shared, shared_barriers)
+                                NativeGeodata::new_with_shared_and_format(
+                                    geodata_dir,
+                                    shared,
+                                    shared_barriers,
+                                    format,
+                                )
                             }
-                            (Some(shared), None) => NativeGeodata::new_with_cache(geodata_dir, shared),
-                            _ => NativeGeodata::new(geodata_dir),
+                            (Some(shared), None) => {
+                                let (_, default_masks) =
+                                    crate::game_server::geodata::build_siege_castle_barriers();
+                                let shared_barriers = Arc::new(
+                                    crate::game_server::geodata::SharedDynamicBarriers::from_defaults(
+                                        default_masks,
+                                    ),
+                                );
+                                NativeGeodata::new_with_shared_and_format(
+                                    geodata_dir,
+                                    shared,
+                                    shared_barriers,
+                                    format,
+                                )
+                            }
+                            _ => NativeGeodata::new_with_format(geodata_dir, format),
                         };
                         let mut reported_missing = HashSet::new();
                         while let Ok(request) = req_rx.recv() {
@@ -4075,7 +4234,12 @@ impl LivingWorld {
                         }
                     }) {
                     Ok(_) => {
+                        self.tick_geo_format = format;
                         self.available_geo_regions = scanned;
+                        eprintln!(
+                            "[living-world] indexed {scanned_count} {} geodata regions",
+                            format.as_str()
+                        );
                         self.geodata_tx = Some(req_tx);
                         self.geodata_rx = Some(res_rx);
                     }
@@ -4117,6 +4281,21 @@ impl LivingWorld {
                 Ok(()) => self.tick_geo_goe_barriers_synced = true,
                 Err(err) => eprintln!("[living-world] failed to sync Garden of Eva barriers: {err}"),
             }
+        }
+        if self.tick_geo_format == l2_geodata_core::GeodataFormat::L2g2 {
+            let l2g2 = self
+                .tick_geo_l2g2
+                .get_or_insert_with(l2_geodata_core::L2g2Backend::new);
+            let Some(barriers) = &self.geodata_barriers else {
+                return;
+            };
+            let new_regions =
+                barriers.l2g2_region_snapshot(&self.tick_geo_loaded, &self.tick_geo_failed);
+            for ((rx, ry), region) in new_regions {
+                l2g2.register_shared_region(rx, ry, region);
+                self.tick_geo_loaded.insert((rx, ry));
+            }
+            return;
         }
         let Some(cache) = &self.geodata_cache else {
             return;
@@ -4469,6 +4648,7 @@ impl LivingWorld {
             }
         }
         let act_geo_world = self.tick_geo_world.as_ref();
+        let act_geo_l2g2 = self.tick_geo_l2g2.as_ref();
         let act_loaded = &self.tick_geo_loaded;
         for (idx, bot) in self.bots.iter_mut().enumerate() {
             let near = hot_near[idx];
@@ -4510,7 +4690,7 @@ impl LivingWorld {
                     let region_loaded = act_loaded.contains(&key);
                     let in_virtual = gw.is_in_virtual_obstacle(bot.loc_x, bot.loc_y);
                     if region_loaded || in_virtual {
-                        if snap_bot_to_walkable_stand_point(bot, gw, act_loaded) {
+                        if snap_bot_to_walkable_stand_point_with_l2g2(bot, gw, act_geo_l2g2, act_loaded) {
                             bot.geo_snap_epoch = bot.geo_snap_epoch.wrapping_add(1);
                             let move_owned = self.bot_visibility.is_hot_movement_owned(bot.id);
                             if (bot.target_x, bot.target_y) == old_loc || move_owned {
@@ -4841,6 +5021,7 @@ impl LivingWorld {
             .collect();
         let mut geo_disconnected = false;
         let geo_world = self.tick_geo_world.as_ref();
+        let geo_l2g2 = self.tick_geo_l2g2.as_ref();
         let geo_barriers = self.geodata_barriers.as_deref();
         let avail_regions = &self.available_geo_regions;
         let loaded_regions = &self.tick_geo_loaded;
@@ -4887,7 +5068,13 @@ impl LivingWorld {
                 bot.loc_y = pos.loc_y as i32;
                 let stepped_z = pos.loc_z as i32;
                 bot.loc_z = geo_world
-                    .and_then(|gw| gw.floor_z(bot.loc_x, bot.loc_y, stepped_z))
+                    .and_then(|gw| {
+                        if let Some(b) = geo_l2g2 {
+                            b.floor_z(bot.loc_x, bot.loc_y, stepped_z)
+                        } else {
+                            gw.floor_z(bot.loc_x, bot.loc_y, stepped_z)
+                        }
+                    })
                     .unwrap_or(stepped_z);
                 if sample_move_progress_stalled(bot, now_ms) {
                     stop_bot_movement(bot, now_ms);
@@ -4962,10 +5149,11 @@ impl LivingWorld {
                         bot.next_ambient_move_ms = now_ms.saturating_add(250);
                         continue;
                     }
-                    if let Some((tx, ty, tz)) = pick_ambient_town_point(
+                    if let Some((tx, ty, tz)) = pick_ambient_town_point_with_l2g2(
                         bot,
                         now_ms,
                         geo_world,
+                        geo_l2g2,
                         avail_regions,
                         loaded_regions,
                         geo_barriers,
@@ -4988,8 +5176,9 @@ impl LivingWorld {
                     let cur = (bot.loc_x, bot.loc_y, bot.loc_z);
                     let next_tgt = (bot.target_x, bot.target_y, bot.target_z);
                     let seg = match geo_world {
-                        Some(gw) => check_bot_segment_with_world(
+                        Some(gw) => check_bot_segment_with_world_and_l2g2(
                             gw,
+                            geo_l2g2,
                             avail_regions,
                             loaded_regions,
                             geo_barriers,
@@ -7103,7 +7292,8 @@ impl LivingWorld {
                         let attempts = self.castle_route_attempts.entry(castle_id).or_insert(0);
                         *attempts = attempts.saturating_add(1);
                         let gw = self.tick_geo_world.as_ref();
-                    let geo_barriers = self.geodata_barriers.as_deref();
+                        let geo_l2g2 = self.tick_geo_l2g2.as_ref();
+                        let geo_barriers = self.geodata_barriers.as_deref();
                         let avail = &self.available_geo_regions;
                         let loaded = &self.tick_geo_loaded;
                         for bot in &mut self.bots {
@@ -7112,8 +7302,15 @@ impl LivingWorld {
                             }
                             let cur = (bot.loc_x, bot.loc_y, bot.loc_z);
                             let clear = gw.is_none_or(|w| {
-                                check_bot_segment_with_world(w, avail, loaded, geo_barriers, cur, (hx, hy, hz))
-                                    == SegmentCheck::Clear
+                                check_bot_segment_with_world_and_l2g2(
+                                    w,
+                                    geo_l2g2,
+                                    avail,
+                                    loaded,
+                                    geo_barriers,
+                                    cur,
+                                    (hx, hy, hz),
+                                ) == SegmentCheck::Clear
                             });
                             if !clear {
                                 // Keep the herald target intact while backing off blocked bots
@@ -7135,6 +7332,7 @@ impl LivingWorld {
                     castle.route = Some(route.clone());
                     let mut pathed = 0usize;
                     let gw = self.tick_geo_world.as_ref();
+                    let geo_l2g2 = self.tick_geo_l2g2.as_ref();
                     let geo_barriers = self.geodata_barriers.as_deref();
                     let avail = &self.available_geo_regions;
                     let loaded = &self.tick_geo_loaded;
@@ -7163,8 +7361,15 @@ impl LivingWorld {
                         bot.target_z = first.2;
                         let cur = (bot.loc_x, bot.loc_y, bot.loc_z);
                         let clear = gw.is_none_or(|w| {
-                            check_bot_segment_with_world(w, avail, loaded, geo_barriers, cur, first)
-                                == SegmentCheck::Clear
+                            check_bot_segment_with_world_and_l2g2(
+                                w,
+                                geo_l2g2,
+                                avail,
+                                loaded,
+                                geo_barriers,
+                                cur,
+                                first,
+                            ) == SegmentCheck::Clear
                         });
                         if clear {
                             let hot_speed = (bot.phase == "hot")
@@ -7216,6 +7421,7 @@ impl LivingWorld {
                     };
                     let cur = (bot.loc_x, bot.loc_y, bot.loc_z);
                     let gw = self.tick_geo_world.as_ref();
+                    let geo_l2g2 = self.tick_geo_l2g2.as_ref();
                     let geo_barriers = self.geodata_barriers.as_deref();
                     let avail = &self.available_geo_regions;
                     let loaded = &self.tick_geo_loaded;
@@ -7232,8 +7438,15 @@ impl LivingWorld {
                         ) <= INITIAL_WAYPOINT_SKIP_DISTANCE;
                         let skip_clear = near
                             && gw.is_none_or(|w| {
-                                check_bot_segment_with_world(w, avail, loaded, geo_barriers, cur, next_wp)
-                                    == SegmentCheck::Clear
+                                check_bot_segment_with_world_and_l2g2(
+                                    w,
+                                    geo_l2g2,
+                                    avail,
+                                    loaded,
+                                    geo_barriers,
+                                    cur,
+                                    next_wp,
+                                ) == SegmentCheck::Clear
                             });
                         if skip_clear {
                             pts.remove(0);
@@ -7263,6 +7476,7 @@ impl LivingWorld {
                                 now_ms,
                                 hot_speed,
                                 gw,
+                                geo_l2g2,
                                 avail,
                                 loaded,
                                 geo_barriers,
@@ -7275,7 +7489,15 @@ impl LivingWorld {
                         }
                         let first = pts.remove(0);
                         let seg = match gw {
-                            Some(w) => check_bot_segment_with_world(w, avail, loaded, geo_barriers, cur, first),
+                            Some(w) => check_bot_segment_with_world_and_l2g2(
+                                w,
+                                geo_l2g2,
+                                avail,
+                                loaded,
+                                geo_barriers,
+                                cur,
+                                first,
+                            ),
                             None => SegmentCheck::Clear,
                         };
                         match seg {
@@ -7326,6 +7548,7 @@ impl LivingWorld {
                                 now_ms,
                                 hot_speed,
                                 gw,
+                                geo_l2g2,
                                 avail,
                                 loaded,
                                 geo_barriers,
@@ -7333,7 +7556,15 @@ impl LivingWorld {
                             );
                             continue;
                         }
-                        match check_bot_segment_with_world(w, avail, loaded, geo_barriers, cur, leg_target) {
+                        match check_bot_segment_with_world_and_l2g2(
+                            w,
+                            geo_l2g2,
+                            avail,
+                            loaded,
+                            geo_barriers,
+                            cur,
+                            leg_target,
+                        ) {
                             SegmentCheck::Clear => {
                                 self.geo_failed_until.remove(&bot_id);
                                 bot.target_x = leg_target.0;
@@ -8583,6 +8814,7 @@ impl LivingWorld {
         }
         // Reuse the tick-synced GeodataWorld (never lock/clone the global region cache).
         let geo_floor = self.tick_geo_world.as_ref();
+        let geo_l2g2 = self.tick_geo_l2g2.as_ref();
         let loaded_regions = &self.tick_geo_loaded;
         let needed = TARGET_GIRAN_VISITORS - giran_visitors;
         let pair_count = raw_xy.len() / 2;
@@ -8641,10 +8873,20 @@ impl LivingWorld {
                         l2_geodata_core::region_y_of(y),
                     );
                     if loaded_regions.contains(&key) {
-                        if gw.stand_point_walkable(x, y, plaza.loc_z, 128) == Some(false) {
+                        let walkable = if let Some(b) = geo_l2g2 {
+                            b.stand_point_walkable(x, y, plaza.loc_z, 128, gw)
+                        } else {
+                            gw.stand_point_walkable(x, y, plaza.loc_z, 128)
+                        };
+                        if walkable == Some(false) {
                             continue;
                         }
-                        if let Some(fz) = gw.floor_z(x, y, plaza.loc_z) {
+                        let floor_z = if let Some(b) = geo_l2g2 {
+                            b.floor_z(x, y, plaza.loc_z)
+                        } else {
+                            gw.floor_z(x, y, plaza.loc_z)
+                        };
+                        if let Some(fz) = floor_z {
                             z = fz;
                         }
                     }
@@ -11026,6 +11268,101 @@ mod tests {
         assert_eq!(scanned.len(), 2);
         #[cfg(not(unix))]
         assert_eq!(scanned.len(), 1);
+
+        // 1b. Format-aware scanning indexes `.l2g2` in L2g2 mode and keeps `.l2j` in L2j/AbShadow.
+        let l2g2_dir = dir.join("geo_l2g2");
+        let _ = std::fs::create_dir_all(&l2g2_dir);
+        let target_l2g2 = dir.join("real_20_22.l2g2");
+        std::fs::write(&target_l2g2, b"g").unwrap();
+        std::fs::write(l2g2_dir.join("17_25.l2g2"), b"g").unwrap();
+        std::fs::write(l2g2_dir.join("19_21.l2j"), b"j").unwrap();
+        std::fs::write(l2g2_dir.join("41_10.l2g2"), b"g").unwrap();
+        std::fs::create_dir(l2g2_dir.join("23_18.l2g2")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target_l2g2, l2g2_dir.join("20_22.l2g2")).unwrap();
+        let scanned_g2 =
+            scan_available_geo_regions_for_format(&l2g2_dir, l2_geodata_core::GeodataFormat::L2g2);
+        assert!(scanned_g2.contains(&(17, 25)));
+        #[cfg(unix)]
+        assert!(scanned_g2.contains(&(20, 22)), "symlinked .l2g2 files must be discovered");
+        assert!(!scanned_g2.contains(&(19, 21)), "L2g2 scan must ignore .l2j files");
+        assert!(!scanned_g2.contains(&(41, 10)), "out-of-range .l2g2 must be ignored");
+        assert!(!scanned_g2.contains(&(23, 18)), "directory named XX_YY.l2g2 must be ignored");
+        let scanned_l2j =
+            scan_available_geo_regions_for_format(&l2g2_dir, l2_geodata_core::GeodataFormat::L2j);
+        assert_eq!(scanned_l2j, HashSet::from([(19, 21)]));
+        let scanned_shadow = scan_available_geo_regions_for_format(
+            &l2g2_dir,
+            l2_geodata_core::GeodataFormat::AbShadow,
+        );
+        assert_eq!(scanned_shadow, HashSet::from([(19, 21)]));
+
+        // 1c. L2g2 tick_geo_world sync pulls Arc<L2g2Region> from SharedDynamicBarriers and drives segment checks.
+        let mut l2g2_living = LivingWorld::default();
+        l2g2_living.tick_geo_format = l2_geodata_core::GeodataFormat::L2g2;
+        l2g2_living.available_geo_regions.insert((20, 18));
+        let (_, default_masks) = crate::game_server::geodata::build_siege_castle_barriers();
+        let barriers = Arc::new(
+            crate::game_server::geodata::SharedDynamicBarriers::from_defaults(default_masks),
+        );
+        l2g2_living.geodata_barriers = Some(Arc::clone(&barriers));
+        l2g2_living.sync_tick_geo_world();
+        assert!(l2g2_living.tick_geo_l2g2.is_some());
+        assert!(l2g2_living.tick_geo_loaded.is_empty());
+        assert_eq!(
+            check_bot_segment_with_world_and_l2g2(
+                l2g2_living.tick_geo_world.as_ref().unwrap(),
+                l2g2_living.tick_geo_l2g2.as_ref(),
+                &l2g2_living.available_geo_regions,
+                &l2g2_living.tick_geo_loaded,
+                Some(&barriers),
+                (64, 64, 26),
+                (192, 64, 26),
+            ),
+            SegmentCheck::NeedsRegion,
+            "unloaded available .l2g2 region must request region load"
+        );
+        let tris = [
+            [[0.0f32, 0.0, 0.0], [512.0, 0.0, 0.0], [512.0, 512.0, 0.0]],
+            [[0.0f32, 0.0, 0.0], [512.0, 512.0, 0.0], [0.0, 512.0, 0.0]],
+        ];
+        let quads = [(0u16, 0u16, 32u16, 32u16, 0i16, 0u8)];
+        let syn_reg = crate::game_server::siege::tests::build_synthetic_server_l2g2(
+            20,
+            18,
+            &tris,
+            &quads,
+            0,
+        );
+        barriers.insert_l2g2_region(20, 18, syn_reg);
+        l2g2_living.sync_tick_geo_world();
+        assert!(l2g2_living.tick_geo_loaded.contains(&(20, 18)));
+        assert_eq!(
+            check_bot_segment_with_world_and_l2g2(
+                l2g2_living.tick_geo_world.as_ref().unwrap(),
+                l2g2_living.tick_geo_l2g2.as_ref(),
+                &l2g2_living.available_geo_regions,
+                &l2g2_living.tick_geo_loaded,
+                Some(&barriers),
+                (64, 64, 26),
+                (192, 64, 26),
+            ),
+            SegmentCheck::Clear,
+            "loaded .l2g2 region must clear walkable straight move"
+        );
+        assert_eq!(
+            check_bot_segment_with_world_and_l2g2(
+                l2g2_living.tick_geo_world.as_ref().unwrap(),
+                l2g2_living.tick_geo_l2g2.as_ref(),
+                &l2g2_living.available_geo_regions,
+                &l2g2_living.tick_geo_loaded,
+                Some(&barriers),
+                (64, 64, 26),
+                (900, 64, 26),
+            ),
+            SegmentCheck::Blocked,
+            "loaded .l2g2 region must block walk outside NavMesh"
+        );
 
         // 2. drain_new_missing_regions reports each missing region once (non-vacuous).
         let mut geo = NativeGeodata::new(geo_dir.clone());

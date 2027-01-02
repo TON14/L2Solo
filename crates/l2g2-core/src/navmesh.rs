@@ -730,16 +730,18 @@ impl NavMeshData {
         ]
     }
 
-    /// Runs A* + SSFA funnel pathfinding with an optional candidate polygon predicate and node cap.
-    pub fn find_path_with_filter<F>(
+    /// Runs A* + SSFA funnel pathfinding with optional polygon and directed-edge filters and node cap.
+    pub fn find_path_with_filters<FP, FE>(
         &self,
         from_raw: [f32; 3],
         to_raw: [f32; 3],
         max_nodes: usize,
-        mut allow_poly: F,
+        mut allow_poly: FP,
+        mut allow_edge: FE,
     ) -> Option<NavPathResult>
     where
-        F: FnMut(u32) -> bool,
+        FP: FnMut(u32) -> bool,
+        FE: FnMut([f32; 3], [f32; 3]) -> bool,
     {
         if max_nodes == 0 {
             return None;
@@ -751,6 +753,9 @@ impl NavMeshData {
         }
 
         if start == goal {
+            if !allow_edge(from_raw, to_raw) {
+                return None;
+            }
             let len = dist3(from_raw, to_raw);
             return Some(NavPathResult {
                 waypoints: vec![from_raw, to_raw],
@@ -790,6 +795,7 @@ impl NavMeshData {
                 break;
             }
             let cc = self.poly_centroid(cur.poly);
+            let cur_pt = if cur.poly == start { from_raw } else { cc };
 
             // 1. Direct shared-edge polygon neighbors.
             let a = self.poly_vert_offsets[cur.poly as usize] as usize;
@@ -799,6 +805,10 @@ impl NavMeshData {
                     continue;
                 }
                 let nc = self.poly_centroid(nbr);
+                let nbr_pt = if nbr == goal { to_raw } else { nc };
+                if !allow_edge(cur_pt, nbr_pt) {
+                    continue;
+                }
                 let tent_g = cur.g + dist3(cc, nc);
                 if tent_g + 1e-4 < *g_score.get(&nbr).unwrap_or(&f32::INFINITY) {
                     g_score.insert(nbr, tent_g);
@@ -826,6 +836,11 @@ impl NavMeshData {
                         f32::from(p.z_mid),
                     ];
                     let nc = self.poly_centroid(p.to_poly);
+                    let nbr_pt = if p.to_poly == goal { to_raw } else { nc };
+                    if !allow_edge(cur_pt, anchor) || !allow_edge(anchor, nbr_pt) {
+                        pi += 1;
+                        continue;
+                    }
                     let tent_g = cur.g + dist3(cc, anchor) + dist3(anchor, nc);
                     if tent_g + 1e-4 < *g_score.get(&p.to_poly).unwrap_or(&f32::INFINITY) {
                         g_score.insert(p.to_poly, tent_g);
@@ -866,7 +881,32 @@ impl NavMeshData {
         }
         raw_poly_len += dist3(prev_pt, to_raw);
 
-        let waypoints = self.funnel_smooth(&rev_polys, &rev_portals, from_raw, to_raw);
+        let mut waypoints = self.funnel_smooth(&rev_polys, &rev_portals, from_raw, to_raw);
+        if !waypoints.windows(2).all(|w| allow_edge(w[0], w[1])) {
+            // Funnel smoothing cut across a dynamic barrier; fall back to the
+            // exact A*-validated centerline/portal polyline.
+            let mut safe_pts = Vec::with_capacity(rev_polys.len() + rev_portals.len());
+            safe_pts.push(from_raw);
+            for i in 0..rev_polys.len() - 1 {
+                if let Some(pi) = rev_portals[i] {
+                    let p = self.portals[pi];
+                    safe_pts.push([
+                        ox + f32::from(p.x_cell) * cs_f,
+                        oy + f32::from(p.y_cell) * cs_f,
+                        f32::from(p.z_mid),
+                    ]);
+                }
+                if i + 1 < rev_polys.len() - 1 {
+                    safe_pts.push(self.poly_centroid(rev_polys[i + 1]));
+                }
+            }
+            safe_pts.push(to_raw);
+            safe_pts.dedup_by(|a, b| dist3(*a, *b) < 1e-3);
+            if !safe_pts.windows(2).all(|w| allow_edge(w[0], w[1])) {
+                return None;
+            }
+            waypoints = safe_pts;
+        }
         let mut smoothed_len = 0.0f32;
         for w in waypoints.windows(2) {
             smoothed_len += dist3(w[0], w[1]);
@@ -881,10 +921,126 @@ impl NavMeshData {
         })
     }
 
+    /// Runs A* + SSFA funnel pathfinding with an optional candidate polygon predicate and node cap.
+    #[inline]
+    pub fn find_path_with_filter<F>(
+        &self,
+        from_raw: [f32; 3],
+        to_raw: [f32; 3],
+        max_nodes: usize,
+        allow_poly: F,
+    ) -> Option<NavPathResult>
+    where
+        F: FnMut(u32) -> bool,
+    {
+        self.find_path_with_filters(from_raw, to_raw, max_nodes, allow_poly, |_, _| true)
+    }
+
     /// Runs A* + SSFA funnel pathfinding with default node limit and no extra filter.
     #[inline]
     pub fn find_path(&self, from_raw: [f32; 3], to_raw: [f32; 3]) -> Option<NavPathResult> {
         self.find_path_with_filter(from_raw, to_raw, DEFAULT_MAX_ASTAR_NODES, |_| true)
+    }
+
+    /// Collects up to `max_candidates` walkable polygons near a cardinal region border
+    /// (`axis = 0` for X edge, `axis = 1` for Y edge; `max_edge = false` for min edge,
+    /// `true` for max edge), preferring points closest to `preferred_along` and spacing
+    /// distinct samples along the border.
+    pub fn collect_border_polys(
+        &self,
+        axis: u8,
+        max_edge: bool,
+        preferred_along: f32,
+        max_candidates: usize,
+    ) -> Vec<(u32, [f32; 3], SurfaceTag)> {
+        if self.poly_meta.is_empty() || max_candidates == 0 || self.spatial_grid_side == 0 {
+            return Vec::new();
+        }
+        let (ox, oy) = self.region_origin();
+        let grid_side = self.spatial_grid_side as usize;
+        let region_f = REGION_WORLD_SIZE as f32;
+        let edge_idx = if max_edge { grid_side - 1 } else { 0 };
+        let edge_coord = if axis == 0 {
+            ox + if max_edge { region_f } else { 0.0 }
+        } else {
+            oy + if max_edge { region_f } else { 0.0 }
+        };
+        let border_margin = 256.0_f32;
+
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut raw_cands: Vec<(f32, u32, [f32; 3], SurfaceTag)> = Vec::new();
+        for other in 0..grid_side {
+            let (gx, gy) = if axis == 0 {
+                (edge_idx, other)
+            } else {
+                (other, edge_idx)
+            };
+            let cell = gx * grid_side + gy;
+            let a = self.spatial_offsets[cell] as usize;
+            let b = self.spatial_offsets[cell + 1] as usize;
+            for &pid in &self.spatial_polys[a..b] {
+                if !seen.insert(pid) {
+                    continue;
+                }
+                let Ok(tag) = SurfaceTag::from_u8(self.poly_meta[pid as usize].surface_tag)
+                else {
+                    continue;
+                };
+                if !tag.is_walkable() {
+                    continue;
+                }
+                let c = self.poly_centroid(pid);
+                let probe = if axis == 0 {
+                    [edge_coord, c[1], c[2]]
+                } else {
+                    [c[0], edge_coord, c[2]]
+                };
+                let pt = self.closest_point_on_poly(pid, probe);
+                let perp_dist = if axis == 0 {
+                    (pt[0] - edge_coord).abs()
+                } else {
+                    (pt[1] - edge_coord).abs()
+                };
+                if perp_dist > border_margin {
+                    continue;
+                }
+                let along = if axis == 0 { pt[1] } else { pt[0] };
+                let score = (along - preferred_along).abs();
+                raw_cands.push((score, pid, pt, tag));
+            }
+        }
+        raw_cands.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        let mut out: Vec<(u32, [f32; 3], SurfaceTag)> = Vec::with_capacity(max_candidates);
+        let mut deferred: Vec<(u32, [f32; 3], SurfaceTag)> = Vec::new();
+        let min_spacing_sq = 64.0_f32 * 64.0_f32;
+        for (_, pid, pt, tag) in raw_cands {
+            let too_close = out.iter().any(|(_, prev, _)| {
+                let da = if axis == 0 {
+                    pt[1] - prev[1]
+                } else {
+                    pt[0] - prev[0]
+                };
+                da * da < min_spacing_sq
+            });
+            if too_close {
+                if deferred.len() < max_candidates {
+                    deferred.push((pid, pt, tag));
+                }
+                continue;
+            }
+            out.push((pid, pt, tag));
+            if out.len() >= max_candidates {
+                return out;
+            }
+        }
+        for cand in deferred {
+            if out.len() >= max_candidates {
+                break;
+            }
+            out.push(cand);
+        }
+        out
     }
 
     /// Collects candidate polygons inside the spatial grid cells intersecting `[pos - radius, pos + radius]`.

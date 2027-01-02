@@ -32,6 +32,18 @@ pub const L2G2_DISMOUNT_SEARCH_RADIUS: f32 = 640.0;
 pub const SHADOW_SAMPLE_CAP: usize = 32;
 /// Maximum crossed regions traced in a single segment query (loop guard).
 const MAX_CROSSED_REGIONS: usize = 16;
+/// Maximum regions traversed in a stitched multi-region `.l2g2` path.
+const MAX_MULTI_REGION_HOPS: usize = 8;
+/// Maximum region states expanded during multi-region best-first search.
+const MAX_MULTI_REGION_EXPANDED: usize = 32;
+/// Maximum distinct region chains attempted per multi-region query.
+const MAX_REGION_CHAINS: usize = 4;
+/// Maximum candidate seam portals tested across a single adjacent region border.
+const MAX_SEAM_PORTALS_PER_EDGE: usize = 8;
+/// Maximum single-region A* calls allowed across all candidate multi-region stitches.
+const MAX_MULTI_REGION_STITCH_CALLS: usize = 32;
+/// Inset inside each adjacent region when synthesizing seam portal endpoints (UE2 units).
+const SEAM_INSET_UE2: f32 = 16.0;
 
 /// Selected runtime geodata backend mode (`L2NODE_GEODATA_FORMAT=l2j|l2g2|ab-shadow`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -946,8 +958,8 @@ impl L2g2Backend {
         DismountOutcome::Deny
     }
 
-    /// Server-frame pathfinding over `.l2g2` NavMesh, validating that no segment
-    /// crosses a closed dynamic barrier or virtual obstacle.
+    /// Server-frame pathfinding over `.l2g2` NavMesh with dynamic-barrier edge
+    /// detouring and bounded multi-region stitching across `>= 3` loaded regions.
     pub fn find_path(
         &self,
         from: (i32, i32, i32),
@@ -956,39 +968,58 @@ impl L2g2Backend {
         dynamic_world: &GeodataWorld,
         barriers: DynamicBarriers<'_>,
     ) -> Option<Vec<(i32, i32, i32)>> {
+        if max_nodes == 0 {
+            return None;
+        }
         let (fx, fy, fz) = (f64::from(from.0), f64::from(from.1), f64::from(from.2));
         let (tx, ty, tz) = (f64::from(to.0), f64::from(to.1), f64::from(to.2));
+        let srx = region_x_of(from.0);
+        let sry = region_y_of(from.1);
+        let erx = region_x_of(to.0);
+        let ery = region_y_of(to.1);
         let crossed = collect_crossed_regions(fx, fy, tx, ty);
+
+        let edge_blocked = |a: [f32; 3], b: [f32; 3]| -> bool {
+            dynamic_world.dynamic_barriers_block_segment(
+                f64::from(a[0]),
+                f64::from(a[1]),
+                f64::from(a[2]),
+                f64::from(b[0]),
+                f64::from(b[1]),
+                f64::from(b[2]),
+                barriers,
+                false,
+            ) || dynamic_world.virtual_obstacles_block_segment(
+                f64::from(a[0]),
+                f64::from(a[1]),
+                f64::from(b[0]),
+                f64::from(b[1]),
+            )
+        };
 
         let validate_segments = |pts: &[(i32, i32, i32)]| -> bool {
             pts.windows(2).all(|w| {
                 let (a, b) = (w[0], w[1]);
-                !dynamic_world.dynamic_barriers_block_segment(
-                    f64::from(a.0),
-                    f64::from(a.1),
-                    f64::from(a.2),
-                    f64::from(b.0),
-                    f64::from(b.1),
-                    f64::from(b.2),
-                    barriers,
-                    false,
-                ) && !dynamic_world.virtual_obstacles_block_segment(
-                    f64::from(a.0),
-                    f64::from(a.1),
-                    f64::from(b.0),
-                    f64::from(b.1),
+                !edge_blocked(
+                    [a.0 as f32, a.1 as f32, a.2 as f32],
+                    [b.0 as f32, b.1 as f32, b.2 as f32],
                 )
             })
         };
 
-        if crossed.len() == 1 {
-            let (rx, ry, _, _) = crossed[0];
-            let region = self.get_region(rx, ry)?;
-            let raw_pts = region.find_path_server(
-                [from.0 as f32, from.1 as f32, from.2 as f32],
-                [to.0 as f32, to.1 as f32, to.2 as f32],
+        let from_s = [from.0 as f32, from.1 as f32, from.2 as f32];
+        let to_s = [to.0 as f32, to.1 as f32, to.2 as f32];
+
+        // 1. Single-region pathfinding with dynamic-barrier edge filtering so A*
+        //    actually detours around closed doors/gates instead of failing post-hoc.
+        if srx == erx && sry == ery {
+            let region = self.get_region(srx, sry)?;
+            let raw_pts = region.find_path_with_edge_filter_server(
+                from_s,
+                to_s,
                 self.min_walk_clearance,
                 max_nodes as usize,
+                |a, b| !edge_blocked(a, b),
             )?;
             let out: Vec<(i32, i32, i32)> = raw_pts
                 .into_iter()
@@ -997,54 +1028,349 @@ impl L2g2Backend {
             return validate_segments(&out).then_some(out);
         }
 
-        // Fast cross-region straight-walk check.
-        if self.walk_straight_end(from, to, dynamic_world, barriers).0 {
-            return Some(vec![from, to]);
-        }
+        // Both endpoint regions must be loaded before any cross-region shortcut or stitch.
+        let _start_region = self.get_region(srx, sry)?;
+        let _goal_region = self.get_region(erx, ery)?;
 
-        // Two-region seam stitch when both adjacent regions are loaded.
-        if crossed.len() == 2 {
-            let (rx0, ry0, _, t_seam) = crossed[0];
-            let (rx1, ry1, _, _) = crossed[1];
-            let r0 = self.get_region(rx0, ry0)?;
-            let r1 = self.get_region(rx1, ry1)?;
-            let seg_len = (tx - fx).hypot(ty - fy).max(1.0);
-            let eps = (1.0 / seg_len).min(0.25);
-            let t_a = (t_seam - eps).max(0.0);
-            let t_b = (t_seam + eps).min(1.0);
-            let mid_a = [
-                (fx + (tx - fx) * t_a) as f32,
-                (fy + (ty - fy) * t_a) as f32,
-                (fz + (tz - fz) * t_a) as f32,
-            ];
-            let mid_b = [
-                (fx + (tx - fx) * t_b) as f32,
-                (fy + (ty - fy) * t_b) as f32,
-                (fz + (tz - fz) * t_b) as f32,
-            ];
-            let half_budget = (max_nodes as usize / 2).max(1);
-            let p0 = r0.find_path_server(
-                [from.0 as f32, from.1 as f32, from.2 as f32],
-                mid_a,
-                self.min_walk_clearance,
-                half_budget,
-            )?;
-            let p1 = r1.find_path_server(
-                mid_b,
-                [to.0 as f32, to.1 as f32, to.2 as f32],
-                self.min_walk_clearance,
-                half_budget,
-            )?;
-            let mut out: Vec<(i32, i32, i32)> = p0
-                .into_iter()
-                .chain(p1)
-                .map(|p| (p[0].round() as i32, p[1].round() as i32, p[2].round() as i32))
-                .collect();
-            out.dedup();
+        // 2. Fast cross-region straight-walk only when EVERY crossed region is loaded.
+        if crossed
+            .iter()
+            .all(|&(rx, ry, _, _)| self.get_region(rx, ry).is_some())
+            && self.walk_straight_end(from, to, dynamic_world, barriers).0
+        {
+            let out = vec![from, to];
             return validate_segments(&out).then_some(out);
         }
 
+        // 3. Bounded cardinal best-first search over loaded regions (`2..=MAX_MULTI_REGION_HOPS`).
+        let chains = self.collect_region_chains((srx, sry), (erx, ery));
+        let mut calls_left = MAX_MULTI_REGION_STITCH_CALLS;
+        for chain in chains {
+            if calls_left == 0 {
+                break;
+            }
+            let per_region_budget = (max_nodes as usize / chain.len().max(1)).max(1);
+            let mut stitched: Vec<[f32; 3]> = Vec::new();
+            if self.stitch_region_chain(
+                &chain,
+                0,
+                from_s,
+                to_s,
+                per_region_budget,
+                &mut calls_left,
+                dynamic_world,
+                barriers,
+                &mut stitched,
+            ) {
+                let mut out: Vec<(i32, i32, i32)> = stitched
+                    .into_iter()
+                    .map(|p| (p[0].round() as i32, p[1].round() as i32, p[2].round() as i32))
+                    .collect();
+                out.dedup();
+                if validate_segments(&out) {
+                    return Some(out);
+                }
+            }
+        }
+        let _ = (fx, fy, fz, tx, ty, tz);
         None
+    }
+
+    fn collect_region_chains(
+        &self,
+        start: (i32, i32),
+        goal: (i32, i32),
+    ) -> Vec<Vec<(i32, i32)>> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        let manhattan = |a: (i32, i32), b: (i32, i32)| -> usize {
+            a.0.abs_diff(b.0) as usize + a.1.abs_diff(b.1) as usize
+        };
+
+        type RegionQueueItem = Reverse<(usize, usize, Vec<(i32, i32)>)>;
+        let mut heap: BinaryHeap<RegionQueueItem> = BinaryHeap::new();
+        let mut visit_counts: HashMap<(i32, i32), usize> = HashMap::new();
+        let mut chains: Vec<Vec<(i32, i32)>> = Vec::new();
+        let mut expanded = 0usize;
+
+        heap.push(Reverse((manhattan(start, goal), 1, vec![start])));
+        while let Some(Reverse((_f, _len, chain))) = heap.pop() {
+            if expanded >= MAX_MULTI_REGION_EXPANDED || chains.len() >= MAX_REGION_CHAINS {
+                break;
+            }
+            let cur = *chain.last().expect("non-empty chain");
+            if cur == goal {
+                chains.push(chain);
+                continue;
+            }
+            let seen = visit_counts.entry(cur).or_insert(0);
+            if *seen >= MAX_REGION_CHAINS {
+                continue;
+            }
+            *seen += 1;
+            expanded += 1;
+            if chain.len() >= MAX_MULTI_REGION_HOPS {
+                continue;
+            }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let nbr = (cur.0 + dx, cur.1 + dy);
+                if self.get_region(nbr.0, nbr.1).is_none() || chain.contains(&nbr) {
+                    continue;
+                }
+                let mut next_chain = chain.clone();
+                next_chain.push(nbr);
+                let g = next_chain.len();
+                let h = manhattan(nbr, goal);
+                if g + h <= MAX_MULTI_REGION_HOPS {
+                    heap.push(Reverse((g + h, g, next_chain)));
+                }
+            }
+        }
+        chains
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seam_portals_between(
+        &self,
+        k0: (i32, i32),
+        r0: &L2g2Region,
+        k1: (i32, i32),
+        r1: &L2g2Region,
+        preferred_from: [f32; 3],
+        preferred_to: [f32; 3],
+        dynamic_world: &GeodataWorld,
+        barriers: DynamicBarriers<'_>,
+    ) -> Vec<([f32; 3], [f32; 3])> {
+        let axis: u8 = if k1.0 != k0.0 { 0 } else { 1 };
+        let max_edge_0 = if axis == 0 { k1.0 > k0.0 } else { k1.1 > k0.1 };
+        let max_edge_1 = !max_edge_0;
+        let region_f = REGION_WORLD_SIZE as f32;
+        let ox0 = ((k0.0 - crate::REGION_OFFSET_X) * REGION_WORLD_SIZE) as f32;
+        let oy0 = ((k0.1 - crate::REGION_OFFSET_Y) * REGION_WORLD_SIZE) as f32;
+        let ox1 = ((k1.0 - crate::REGION_OFFSET_X) * REGION_WORLD_SIZE) as f32;
+        let oy1 = ((k1.1 - crate::REGION_OFFSET_Y) * REGION_WORLD_SIZE) as f32;
+
+        let border_w = if axis == 0 {
+            if max_edge_0 { ox0 + region_f } else { ox0 }
+        } else if max_edge_0 {
+            oy0 + region_f
+        } else {
+            oy0
+        };
+        let (min_along, max_along) = if axis == 0 {
+            (oy0 + SEAM_INSET_UE2, oy0 + region_f - SEAM_INSET_UE2)
+        } else {
+            (ox0 + SEAM_INSET_UE2, ox0 + region_f - SEAM_INSET_UE2)
+        };
+        let (a_perp, b_perp, a_along, b_along) = if axis == 0 {
+            (preferred_from[0], preferred_to[0], preferred_from[1], preferred_to[1])
+        } else {
+            (preferred_from[1], preferred_to[1], preferred_from[0], preferred_to[0])
+        };
+        let preferred_along = if (b_perp - a_perp).abs() > 1e-4 {
+            let t = ((border_w - a_perp) / (b_perp - a_perp)).clamp(0.0, 1.0);
+            (a_along + (b_along - a_along) * t).clamp(min_along, max_along)
+        } else {
+            ((a_along + b_along) * 0.5).clamp(min_along, max_along)
+        };
+        let hint_z = (preferred_from[2] + preferred_to[2]) * 0.5;
+
+        let edge_blocked = |a: [f32; 3], b: [f32; 3]| -> bool {
+            dynamic_world.dynamic_barriers_block_segment(
+                f64::from(a[0]),
+                f64::from(a[1]),
+                f64::from(a[2]),
+                f64::from(b[0]),
+                f64::from(b[1]),
+                f64::from(b[2]),
+                barriers,
+                false,
+            ) || dynamic_world.virtual_obstacles_block_segment(
+                f64::from(a[0]),
+                f64::from(a[1]),
+                f64::from(b[0]),
+                f64::from(b[1]),
+            )
+        };
+
+        let mut along_samples: Vec<(f32, f32)> = Vec::new();
+        along_samples.push((preferred_along, hint_z));
+        if let Some(nm0) = r0.navmesh() {
+            for (_pid, pt_raw, _tag) in
+                nm0.collect_border_polys(axis, max_edge_0, preferred_along, MAX_SEAM_PORTALS_PER_EDGE * 2)
+            {
+                let along = if axis == 0 { pt_raw[1] } else { pt_raw[0] };
+                along_samples.push((
+                    along.clamp(min_along, max_along),
+                    l2g2_core::raw_to_server_z(pt_raw[2]),
+                ));
+            }
+        }
+        if let Some(nm1) = r1.navmesh() {
+            for (_pid, pt_raw, _tag) in
+                nm1.collect_border_polys(axis, max_edge_1, preferred_along, MAX_SEAM_PORTALS_PER_EDGE * 2)
+            {
+                let along = if axis == 0 { pt_raw[1] } else { pt_raw[0] };
+                along_samples.push((
+                    along.clamp(min_along, max_along),
+                    l2g2_core::raw_to_server_z(pt_raw[2]),
+                ));
+            }
+        }
+
+        let mut portals: Vec<(f32, [f32; 3], [f32; 3])> = Vec::new();
+        for (along, z_guess) in along_samples {
+            if portals.iter().any(|(prev_a, _, _)| (along - *prev_a).abs() < 48.0) {
+                continue;
+            }
+            let (p0_x, p0_y, p1_x, p1_y) = if axis == 0 {
+                let x0 = if max_edge_0 {
+                    ox0 + region_f - SEAM_INSET_UE2
+                } else {
+                    ox0 + SEAM_INSET_UE2
+                };
+                let x1 = if max_edge_0 {
+                    ox1 + SEAM_INSET_UE2
+                } else {
+                    ox1 + region_f - SEAM_INSET_UE2
+                };
+                (x0, along, x1, along)
+            } else {
+                let y0 = if max_edge_0 {
+                    oy0 + region_f - SEAM_INSET_UE2
+                } else {
+                    oy0 + SEAM_INSET_UE2
+                };
+                let y1 = if max_edge_0 {
+                    oy1 + SEAM_INSET_UE2
+                } else {
+                    oy1 + region_f - SEAM_INSET_UE2
+                };
+                (along, y0, along, y1)
+            };
+            let Some((z0, tag0)) = r0.floor_z_server(p0_x, p0_y, z_guess, 64.0) else {
+                continue;
+            };
+            if !tag0.is_walkable() {
+                continue;
+            }
+            let Some((z1, tag1)) = r1.floor_z_server(p1_x, p1_y, z0, 64.0) else {
+                continue;
+            };
+            if !tag1.is_walkable() || (z1 - z0).abs() > 64.0 {
+                continue;
+            }
+            let p0 = [p0_x, p0_y, z0];
+            let p1 = [p1_x, p1_y, z1];
+            if edge_blocked(p0, p1) {
+                continue;
+            }
+            portals.push((along, p0, p1));
+        }
+
+        portals.sort_unstable_by(|a, b| {
+            (a.0 - preferred_along)
+                .abs()
+                .total_cmp(&(b.0 - preferred_along).abs())
+        });
+        portals
+            .into_iter()
+            .take(MAX_SEAM_PORTALS_PER_EDGE)
+            .map(|(_, p0, p1)| (p0, p1))
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stitch_region_chain(
+        &self,
+        chain: &[(i32, i32)],
+        idx: usize,
+        cur_pt: [f32; 3],
+        goal_pt: [f32; 3],
+        per_region_budget: usize,
+        calls_left: &mut usize,
+        dynamic_world: &GeodataWorld,
+        barriers: DynamicBarriers<'_>,
+        out: &mut Vec<[f32; 3]>,
+    ) -> bool {
+        if *calls_left == 0 {
+            return false;
+        }
+        let k0 = chain[idx];
+        let Some(r0) = self.get_region(k0.0, k0.1) else {
+            return false;
+        };
+        let edge_blocked = |a: [f32; 3], b: [f32; 3]| -> bool {
+            dynamic_world.dynamic_barriers_block_segment(
+                f64::from(a[0]),
+                f64::from(a[1]),
+                f64::from(a[2]),
+                f64::from(b[0]),
+                f64::from(b[1]),
+                f64::from(b[2]),
+                barriers,
+                false,
+            ) || dynamic_world.virtual_obstacles_block_segment(
+                f64::from(a[0]),
+                f64::from(a[1]),
+                f64::from(b[0]),
+                f64::from(b[1]),
+            )
+        };
+        if idx + 1 == chain.len() {
+            *calls_left -= 1;
+            if let Some(seg) = r0.find_path_with_edge_filter_server(
+                cur_pt,
+                goal_pt,
+                self.min_walk_clearance,
+                per_region_budget,
+                |a, b| !edge_blocked(a, b),
+            ) {
+                out.extend(seg);
+                return true;
+            }
+            return false;
+        }
+
+        let k1 = chain[idx + 1];
+        let Some(r1) = self.get_region(k1.0, k1.1) else {
+            return false;
+        };
+        let portals =
+            self.seam_portals_between(k0, r0, k1, r1, cur_pt, goal_pt, dynamic_world, barriers);
+        let saved_len = out.len();
+        for (p_a, p_b) in portals {
+            if *calls_left == 0 {
+                break;
+            }
+            *calls_left -= 1;
+            let Some(seg) = r0.find_path_with_edge_filter_server(
+                cur_pt,
+                p_a,
+                self.min_walk_clearance,
+                per_region_budget,
+                |a, b| !edge_blocked(a, b),
+            ) else {
+                continue;
+            };
+            out.extend(seg);
+            if self.stitch_region_chain(
+                chain,
+                idx + 1,
+                p_b,
+                goal_pt,
+                per_region_budget,
+                calls_left,
+                dynamic_world,
+                barriers,
+                out,
+            ) {
+                return true;
+            }
+            out.truncate(saved_len);
+        }
+        false
     }
 }
 

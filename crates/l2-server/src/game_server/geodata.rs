@@ -150,6 +150,25 @@ impl SharedDynamicBarriers {
         }
     }
 
+    #[cfg_attr(not(feature = "bots"), allow(dead_code))]
+    pub(super) fn l2g2_region_snapshot(
+        &self,
+        loaded: &HashSet<(i32, i32)>,
+        failed: &HashSet<(i32, i32)>,
+    ) -> Vec<((i32, i32), Arc<L2g2Region>)> {
+        match self.l2g2_cache.lock() {
+            Ok(map) => map
+                .iter()
+                .filter(|(k, _)| !loaded.contains(k) && !failed.contains(k))
+                .map(|(k, v)| (*k, Arc::clone(v)))
+                .collect(),
+            Err(err) => {
+                eprintln!("geodata: failed to lock l2g2 cache: {err}");
+                Vec::new()
+            }
+        }
+    }
+
     pub(super) fn set_garden_closed(&self, closed: bool) {
         self.garden_closed.store(closed, Ordering::Release);
     }
